@@ -25,3 +25,12 @@ class SingleBaseSingleLRUInput(BaseModel):
         default="item",
         description="Label for the LRU, used in output tables and plots.",
     )
+    number_of_systems: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Fleet size the LRU is installed across. Not used by the EBO/R/VBO "
+            "recursion itself — only by availability-target lookups, where "
+            "availability = 1 - EBO(s) / number_of_systems."
+        ),
+    )

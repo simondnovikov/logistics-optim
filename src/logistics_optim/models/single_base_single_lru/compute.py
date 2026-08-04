@@ -99,3 +99,36 @@ def basket_for_target(
         raise ValueError("no stock level in the tabulated range satisfies the target(s)")
 
     return candidates.iloc[0] if target_ebo is not None else candidates.iloc[-1]
+
+
+def basket_for_availability_targets(
+    table: pd.DataFrame,
+    number_of_systems: int,
+    availability_targets: list[float],
+) -> pd.DataFrame:
+    """Cheapest basket for each of several availability targets (e.g. [0.8,
+    0.9, 0.95]), one row per target.
+
+    availability = 1 - EBO(s) / number_of_systems, i.e. the expected fraction
+    of the fleet that is mission-capable at a random time. Organizations
+    typically think in these terms rather than in absolute EBO, so this is
+    the usual entry point for target-driven basket selection.
+    """
+    if number_of_systems <= 0:
+        raise ValueError("number_of_systems must be positive")
+    if not availability_targets:
+        raise ValueError("provide at least one availability target")
+
+    records = []
+    for availability in availability_targets:
+        if not 0 < availability < 1:
+            raise ValueError(f"availability target {availability!r} must be in (0, 1)")
+        target_ebo = (1 - availability) * number_of_systems
+        row = basket_for_target(table, target_ebo=target_ebo)
+        record = row.to_dict()
+        record["availability_target"] = availability
+        record["achieved_availability"] = 1 - row["expected_backorders"] / number_of_systems
+        record["stock_level"] = int(row.name)
+        records.append(record)
+
+    return pd.DataFrame.from_records(records).set_index("availability_target")

@@ -1,12 +1,17 @@
 import math
 
+import pandas as pd
 import pytest
+from e2e_helpers import write_end_to_end_outputs
 
 from logistics_optim.models.single_base_single_lru import (
     SingleBaseSingleLRUInput,
+    SingleBaseSingleLRURawInput,
     backorder_table,
+    basket_for_availability_targets,
     basket_for_target,
     optimal_stock_level,
+    resolve,
 )
 from logistics_optim.models.single_base_single_lru.plots import (
     plot_efficient_curve,
@@ -104,9 +109,133 @@ def test_basket_for_target_requires_a_target(params):
         basket_for_target(table)
 
 
+def test_basket_for_availability_targets(params):
+    table = backorder_table(params.model_copy(update={"number_of_systems": 40}))
+    targets = [0.80, 0.90, 0.95]
+    baskets = basket_for_availability_targets(table, number_of_systems=40, availability_targets=targets)
+
+    assert list(baskets.index) == targets
+    for availability in targets:
+        row = baskets.loc[availability]
+        assert row["achieved_availability"] >= availability
+        assert row["expected_backorders"] <= (1 - availability) * 40
+    # higher availability targets should never be cheaper
+    assert baskets["cumulative_cost"].is_monotonic_increasing
+
+
+def test_basket_for_availability_targets_rejects_bad_input(params):
+    table = backorder_table(params)
+    with pytest.raises(ValueError):
+        basket_for_availability_targets(table, number_of_systems=0, availability_targets=[0.9])
+    with pytest.raises(ValueError):
+        basket_for_availability_targets(table, number_of_systems=40, availability_targets=[])
+    with pytest.raises(ValueError):
+        basket_for_availability_targets(table, number_of_systems=40, availability_targets=[1.5])
+
+
 def test_plots_return_figures(params):
     table = backorder_table(params)
     fig1 = plot_efficient_curve(table)
     fig2 = plot_metrics_vs_stock(table)
     assert fig1 is not None
     assert fig2 is not None
+
+
+def test_raw_input_rejects_ambiguous_or_missing_arrival_rate_path():
+    common = {"mean_repair_time": 10.0, "unit_cost": 8500.0}
+    with pytest.raises(ValueError):
+        SingleBaseSingleLRURawInput(**common)  # neither path given
+    with pytest.raises(ValueError):
+        SingleBaseSingleLRURawInput(  # both paths given
+            **common,
+            arrival_rate=1.0,
+            utilization_per_system=6.0,
+            mtbr_hours=1200.0,
+            number_of_systems=40,
+        )
+    with pytest.raises(ValueError):
+        SingleBaseSingleLRURawInput(  # derived path without number_of_systems
+            **common,
+            utilization_per_system=6.0,
+            mtbr_hours=1200.0,
+        )
+
+
+def test_resolve_direct_arrival_rate_converts_units():
+    raw = SingleBaseSingleLRURawInput(
+        arrival_rate=7.0,
+        arrival_rate_time_unit="week",
+        mean_repair_time=240.0,
+        mean_repair_time_unit="hour",
+        unit_cost=8500.0,
+        max_stock_level=15,
+    )
+    resolved = resolve(raw)
+    assert resolved.arrival_rate == pytest.approx(1.0)  # 7/week == 1/day
+    assert resolved.mean_repair_time == pytest.approx(10.0)  # 240h == 10 days
+    assert resolved.max_stock_level == 15
+
+
+def test_resolve_derived_arrival_rate_matches_formula():
+    raw = SingleBaseSingleLRURawInput(
+        number_of_systems=40,
+        utilization_per_system=6.0,
+        utilization_time_unit="day",
+        mtbr_hours=1200.0,
+        mean_repair_time=10.0,
+        mean_repair_time_unit="day",
+        unit_cost=8500.0,
+    )
+    resolved = resolve(raw)
+    expected = 40 * 6.0 / 1200.0  # number_of_systems * utilization / MTBR, per day
+    assert resolved.arrival_rate == pytest.approx(expected)
+    assert resolved.number_of_systems == 40
+
+
+def test_resolve_auto_computes_max_stock_level_when_omitted():
+    raw = SingleBaseSingleLRURawInput(
+        arrival_rate=2.0, mean_repair_time=1.5, unit_cost=100.0
+    )
+    resolved = resolve(raw)
+    lam_t = resolved.arrival_rate * resolved.mean_repair_time
+    table = backorder_table(resolved)
+    # horizon should be generous enough that the tail is negligible
+    assert table["shortage_prob"].iloc[-1] < 1e-6
+    assert resolved.max_stock_level > lam_t
+
+
+def test_end_to_end_pipeline_generates_inspectable_outputs():
+    """Mandatory final test: run the full raw -> resolve -> compute -> output
+    pipeline and write real files under tests/e2e_output/ for hand
+    inspection (input.csv, outputs.xlsx with one sheet per table, and PNG
+    charts)."""
+    raw = SingleBaseSingleLRURawInput(
+        number_of_systems=40,
+        utilization_per_system=6.0,
+        utilization_time_unit="day",
+        mtbr_hours=1200.0,
+        mean_repair_time=10.0,
+        mean_repair_time_unit="day",
+        unit_cost=8500.0,
+        item_name="hydraulic_pump",
+    )
+    params = resolve(raw)
+    table = backorder_table(params)
+    baskets = basket_for_availability_targets(
+        table, number_of_systems=raw.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+    )
+
+    output_dir = write_end_to_end_outputs(
+        "single_base_single_lru",
+        raw_input=pd.DataFrame([raw.model_dump()]),
+        sheets={"backorder_table": table, "availability_targets": baskets},
+        figures={
+            "efficient_curve": plot_efficient_curve(table),
+            "metrics_vs_stock": plot_metrics_vs_stock(table),
+        },
+    )
+
+    assert (output_dir / "input.csv").exists()
+    assert (output_dir / "outputs.xlsx").exists()
+    assert (output_dir / "efficient_curve.png").exists()
+    assert (output_dir / "metrics_vs_stock.png").exists()
