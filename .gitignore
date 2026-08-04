@@ -177,6 +177,9 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
+# Hand-inspectable end-to-end test outputs (regenerated on each test run)
+tests/e2e_output/
+
 # pytype static type analyzer
 .pytype/
 
