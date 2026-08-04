@@ -1,0 +1,27 @@
+from pydantic import BaseModel, Field
+
+
+class SingleBaseSingleLRUInput(BaseModel):
+    """Inputs for Model 1: one base, one repairable line-replaceable unit.
+
+    Field names follow the paper's own symbols in parentheses (see
+    Svanberg, Section 1).
+    """
+
+    arrival_rate: float = Field(
+        gt=0,
+        description="Poisson intensity of defect arrivals (lambda), in units per time unit.",
+    )
+    mean_repair_time: float = Field(
+        gt=0,
+        description="Expected repair time per unit (T), in the same time unit as arrival_rate.",
+    )
+    unit_cost: float = Field(gt=0, description="Cost per spare unit (c).")
+    max_stock_level: int = Field(
+        ge=0,
+        description="Highest stock level to tabulate results up to (s_max).",
+    )
+    item_name: str = Field(
+        default="item",
+        description="Label for the LRU, used in output tables and plots.",
+    )
