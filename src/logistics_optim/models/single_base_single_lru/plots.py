@@ -18,14 +18,22 @@ def plot_efficient_curve(table: pd.DataFrame) -> Figure:
 
 
 def plot_metrics_vs_stock(table: pd.DataFrame) -> Figure:
-    """EBO(s), shortage probability R(s), and Var[BO(s)] vs. stock level, stacked."""
-    fig, axes = plt.subplots(3, 1, sharex=True, figsize=(6, 8))
-    axes[0].plot(table.index, table["expected_backorders"], marker="o")
-    axes[0].set_ylabel("EBO(s)")
-    axes[1].plot(table.index, table["shortage_prob"], marker="o", color="tab:orange")
-    axes[1].set_ylabel("R(s)")
-    axes[2].plot(table.index, table["backorder_variance"], marker="o", color="tab:green")
-    axes[2].set_ylabel("VBO(s)")
-    axes[2].set_xlabel("Stock level, s")
+    """p(s), R(s), EBO(s), and VBO(s) vs. stock level, stacked, log-scaled y-axes.
+
+    All four decay towards zero as s grows; log scale makes the tail
+    behavior legible instead of flattening against the x-axis.
+    """
+    panels = [
+        ("p", "p(s)", "tab:blue"),
+        ("shortage_prob", "R(s)", "tab:orange"),
+        ("expected_backorders", "EBO(s)", "tab:red"),
+        ("backorder_variance", "VBO(s)", "tab:green"),
+    ]
+    fig, axes = plt.subplots(len(panels), 1, sharex=True, figsize=(6, 10))
+    for ax, (column, ylabel, color) in zip(axes, panels, strict=True):
+        ax.plot(table.index, table[column], marker="o", color=color)
+        ax.set_ylabel(ylabel)
+        ax.set_yscale("log")
+    axes[-1].set_xlabel("Stock level, s")
     fig.suptitle(f"Metrics vs. stock level — {table['item'].iloc[0]}")
     return fig
