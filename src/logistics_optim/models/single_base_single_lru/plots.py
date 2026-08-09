@@ -8,12 +8,18 @@ from matplotlib.figure import Figure
 
 
 def plot_efficient_curve(table: pd.DataFrame) -> Figure:
-    """Cumulative cost (x) vs. expected backorders (y) — the METRIC efficient curve."""
+    """Cumulative cost (x) vs. expected backorders (y) — the METRIC efficient curve.
+
+    Generic over any table with `cumulative_cost`/`expected_backorders`
+    columns (single-item or multi-item); the title falls back to a generic
+    label when there's no single `item` to name.
+    """
     fig, ax = plt.subplots()
     ax.plot(table["cumulative_cost"], table["expected_backorders"], marker="o")
     ax.set_xlabel("Cumulative spare-parts cost")
     ax.set_ylabel("Expected backorders, EBO(s)")
-    ax.set_title(f"Efficient curve — {table['item'].iloc[0]}")
+    title = f"Efficient curve — {table['item'].iloc[0]}" if "item" in table.columns else "Efficient curve"
+    ax.set_title(title)
     return fig
 
 

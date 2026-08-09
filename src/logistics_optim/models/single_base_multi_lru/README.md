@@ -1,0 +1,42 @@
+# Model 2: one base, several LRU
+
+`n` independent repairable line-replaceable units (LRUs) at one base,
+allocated spares via the Marginal Allocation Algorithm. This file documents
+the code in this directory — how to use the schemas and what each function
+computes.
+
+## What the code in this directory does
+
+- `schema.py` — `LRUItem`: one LRU's parameters (`item_name`,
+  `arrival_rate` (`lambda_j`), `mean_repair_time` (`T_j`), `unit_cost`
+  (`c_j`), `max_stock_level`) — the same fields as Model 1's final schema,
+  minus `number_of_systems` (that's shared, not per-item). `SingleBaseMultiLRUInput`:
+  `items` (>= 2 LRUs, unique `item_name`s), `cost_cap` (`C^max`, stops the
+  allocation algorithm), and an optional shared `number_of_systems`.
+- `raw_schema.py` — `SingleBaseMultiLRURawInput` + `resolve()`: `items` is a
+  list of Model 1's own `SingleBaseSingleLRURawInput` (one per LRU) — reuses
+  its arrival-rate derivation and unit conversion unchanged, once per item.
+  `cost_cap` is auto-computed (sum of each item's own resolved
+  `max_stock_level * unit_cost`) if omitted.
+- `compute.py`:
+  - `item_tables(params)` — each item's own Model 1-shaped
+    `backorder_table` (items are independent, so this is literally Model 1
+    applied per item).
+  - `efficient_solutions(item_tables, cost_cap)` — the core Marginal
+    Allocation Algorithm. Takes tables directly (not the schema), so the
+    same function runs on analytic or simulated item tables. Returns one row
+    per step: `item_purchased`, `marginal_value` (the canceled quotient),
+    `cumulative_cost`, `expected_backorders`, and one
+    `stock_level_<item_name>` column per item.
+  - `analytic_efficient_solutions(params)` — convenience wrapper:
+    `efficient_solutions(item_tables(params), params.cost_cap)`.
+  - `optimal_solution(table, backorder_cost)` — the efficient solution for a
+    given cost-per-shortage `q`.
+  - `basket_for_target` — re-exported unchanged from Model 1 (generic over
+    `expected_backorders`/`cumulative_cost` columns).
+  - `basket_for_availability_targets` — Model 1's function of the same name,
+    with its output's `stock_level` column renamed to `step` (Model 2 has no
+    single scalar stock level; see the per-item columns on `table` instead).
+- `plots.py` — `plot_efficient_curve` re-exported unchanged from Model 1;
+  `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
+  cost, showing how the algorithm spreads the budget across items.
