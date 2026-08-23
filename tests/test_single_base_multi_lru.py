@@ -234,7 +234,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
                 number_of_systems=40,
                 utilization_per_system=6.0,
                 utilization_time_unit="day",
-                mtbr_hours=1200.0,
+                mtbr_hours=120.0,  # low enough that the 80% target isn't met at s=0
                 mean_repair_time=10.0,
                 mean_repair_time_unit="day",
                 unit_cost=8500.0,
@@ -244,7 +244,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
                 number_of_systems=40,
                 utilization_per_system=6.0,
                 utilization_time_unit="day",
-                mtbr_hours=2400.0,
+                mtbr_hours=240.0,
                 mean_repair_time=5.0,
                 mean_repair_time_unit="day",
                 unit_cost=3000.0,
@@ -254,14 +254,16 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
                 number_of_systems=40,
                 utilization_per_system=6.0,
                 utilization_time_unit="day",
-                mtbr_hours=800.0,
+                mtbr_hours=80.0,
                 mean_repair_time=2.0,
                 mean_repair_time_unit="day",
                 unit_cost=500.0,
                 item_name="sensor_pod",
             ),
         ],
-        cost_cap=200_000.0,
+        # high enough for the algorithm to reach all 3 availability targets
+        # below with every item's stock level > 0 at the lowest one
+        cost_cap=500_000.0,
         number_of_systems=40,
     )
     params = resolve(raw)

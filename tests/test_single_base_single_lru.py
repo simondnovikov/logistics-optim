@@ -213,7 +213,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
         number_of_systems=40,
         utilization_per_system=6.0,
         utilization_time_unit="day",
-        mtbr_hours=1200.0,
+        mtbr_hours=120.0,  # low enough that lambda*T=20 fails even the 80% target at s=0
         mean_repair_time=10.0,
         mean_repair_time_unit="day",
         unit_cost=8500.0,
