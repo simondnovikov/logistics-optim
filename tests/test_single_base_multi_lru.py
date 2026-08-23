@@ -1,0 +1,286 @@
+import heapq
+
+import pandas as pd
+import pytest
+from e2e_helpers import write_end_to_end_outputs
+from pydantic import ValidationError
+
+from logistics_optim.models.single_base_multi_lru import (
+    LRUItem,
+    SingleBaseMultiLRUInput,
+    SingleBaseMultiLRURawInput,
+    analytic_efficient_solutions,
+    basket_for_availability_targets,
+    basket_for_target,
+    efficient_solutions,
+    item_tables,
+    optimal_solution,
+    resolve,
+)
+from logistics_optim.models.single_base_multi_lru.plots import (
+    plot_efficient_curve,
+    plot_stock_levels_by_item,
+)
+from logistics_optim.models.single_base_single_lru import (
+    SingleBaseSingleLRUInput,
+    SingleBaseSingleLRURawInput,
+)
+from logistics_optim.models.single_base_single_lru.compute import backorder_table
+
+
+@pytest.fixture
+def params() -> SingleBaseMultiLRUInput:
+    return SingleBaseMultiLRUInput(
+        items=[
+            LRUItem(item_name="engine", arrival_rate=2.0, mean_repair_time=1.5, unit_cost=100.0, max_stock_level=20),
+            LRUItem(item_name="pump", arrival_rate=0.5, mean_repair_time=3.0, unit_cost=250.0, max_stock_level=15),
+            LRUItem(item_name="sensor", arrival_rate=4.0, mean_repair_time=0.5, unit_cost=20.0, max_stock_level=20),
+        ],
+        cost_cap=2000.0,
+    )
+
+
+def test_item_tables_match_model_1_directly(params):
+    tables = item_tables(params)
+    assert set(tables) == {"engine", "pump", "sensor"}
+    for item in params.items:
+        expected = backorder_table(
+            SingleBaseSingleLRUInput(
+                arrival_rate=item.arrival_rate,
+                mean_repair_time=item.mean_repair_time,
+                unit_cost=item.unit_cost,
+                max_stock_level=item.max_stock_level,
+                item_name=item.item_name,
+            )
+        )
+        pd.testing.assert_frame_equal(tables[item.item_name], expected)
+
+
+def _reference_efficient_solutions(tables: dict[str, pd.DataFrame], cost_cap: float):
+    """Independent heap-based implementation of the same greedy algorithm,
+    used to cross-check `efficient_solutions` without sharing its code."""
+    unit_costs = {name: float(t["unit_cost"].iloc[0]) for name, t in tables.items()}
+    max_level = {name: int(t.index.max()) for name, t in tables.items()}
+
+    heap = []
+    counter = 0
+    for name, table in tables.items():
+        quotient = table.loc[0, "shortage_prob"] / unit_costs[name]
+        heap.append((-quotient, counter, name, 0))
+        counter += 1
+    heapq.heapify(heap)
+
+    total_cost = 0.0
+    total_ebo = sum(t.loc[0, "expected_backorders"] for t in tables.values())
+    steps = [(None, total_cost, total_ebo)]
+
+    while heap:
+        _neg_q, _, name, s = heapq.heappop(heap)
+        total_cost += unit_costs[name]
+        total_ebo -= tables[name].loc[s, "shortage_prob"]
+        steps.append((name, total_cost, total_ebo))
+        if total_cost >= cost_cap:
+            break
+        next_s = s + 1
+        if next_s <= max_level[name]:
+            next_quotient = tables[name].loc[next_s, "shortage_prob"] / unit_costs[name]
+            counter += 1
+            heapq.heappush(heap, (-next_quotient, counter, name, next_s))
+    return steps
+
+
+def test_efficient_solutions_matches_independent_heap_implementation(params):
+    tables = item_tables(params)
+    table = efficient_solutions(tables, params.cost_cap)
+    reference = _reference_efficient_solutions(tables, params.cost_cap)
+
+    assert len(table) == len(reference)
+    for (step, row), (ref_name, ref_cost, ref_ebo) in zip(table.iterrows(), reference, strict=True):
+        purchased = None if pd.isna(row["item_purchased"]) else row["item_purchased"]
+        assert purchased == ref_name, f"step {step}"
+        assert row["cumulative_cost"] == pytest.approx(ref_cost)
+        assert row["expected_backorders"] == pytest.approx(ref_ebo)
+
+
+def test_efficient_solutions_invariants(params):
+    table = analytic_efficient_solutions(params)
+    stock_columns = [c for c in table.columns if c.startswith("stock_level_")]
+
+    assert table["cumulative_cost"].iloc[1:].is_monotonic_increasing
+    assert (table["expected_backorders"].diff().dropna() <= 0).all()
+
+    changes = table[stock_columns].diff().iloc[1:]  # skip step 0 (NaN diffs)
+    # exactly one item's stock level changes, by exactly 1, per step
+    assert ((changes != 0).sum(axis=1) == 1).all()
+    assert (changes.abs().max(axis=1) == 1).all()
+
+
+def test_total_ebo_equals_sum_of_item_ebo_at_each_step(params):
+    tables = item_tables(params)
+    table = analytic_efficient_solutions(params)
+    for step, row in table.iterrows():
+        total = sum(
+            tables[name].loc[row[f"stock_level_{name}"], "expected_backorders"] for name in tables
+        )
+        assert row["expected_backorders"] == pytest.approx(total), f"step {step}"
+
+
+def test_optimal_solution_matches_proposition_2_1(params):
+    table = analytic_efficient_solutions(params)
+    q = 1000.0  # cost per grounded aircraft
+    threshold = 1 / q
+    row = optimal_solution(table, backorder_cost=q)
+    step = int(row.name)
+    assert step > 0  # sanity: q is large enough that some purchases are justified
+    assert row["marginal_value"] >= threshold
+    if step + 1 in table.index:
+        assert table.loc[step + 1, "marginal_value"] < threshold
+
+
+def test_optimal_solution_returns_step_zero_when_no_purchase_is_justified(params):
+    table = analytic_efficient_solutions(params)
+    row = optimal_solution(table, backorder_cost=1.0)  # tiny q: nothing clears the bar
+    assert int(row.name) == 0
+    assert pd.isna(row["marginal_value"])
+
+
+def test_optimal_solution_rejects_non_positive_cost(params):
+    table = analytic_efficient_solutions(params)
+    with pytest.raises(ValueError):
+        optimal_solution(table, backorder_cost=0)
+
+
+def test_basket_for_target_reused_from_model_1(params):
+    table = analytic_efficient_solutions(params)
+    target = 0.2
+    row = basket_for_target(table, target_ebo=target)
+    assert row["expected_backorders"] <= target
+
+
+def test_basket_for_availability_targets_renames_stock_level_to_step(params):
+    params = params.model_copy(update={"number_of_systems": 40})
+    table = analytic_efficient_solutions(params)
+    baskets = basket_for_availability_targets(table, number_of_systems=40, availability_targets=[0.9, 0.95])
+    assert "step" in baskets.columns
+    assert "stock_level" not in baskets.columns
+    assert baskets["cumulative_cost"].is_monotonic_increasing
+
+
+def test_rejects_duplicate_item_names():
+    with pytest.raises(ValidationError):
+        SingleBaseMultiLRUInput(
+            items=[
+                LRUItem(item_name="engine", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=10.0, max_stock_level=10),
+                LRUItem(item_name="engine", arrival_rate=2.0, mean_repair_time=1.0, unit_cost=20.0, max_stock_level=10),
+            ],
+            cost_cap=100.0,
+        )
+
+
+def test_rejects_single_item():
+    with pytest.raises(ValidationError):
+        SingleBaseMultiLRUInput(
+            items=[LRUItem(item_name="engine", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=10.0, max_stock_level=10)],
+            cost_cap=100.0,
+        )
+
+
+def test_plots_return_figures(params):
+    table = analytic_efficient_solutions(params)
+    assert plot_efficient_curve(table) is not None
+    assert plot_stock_levels_by_item(table) is not None
+
+
+def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
+    raw = SingleBaseMultiLRURawInput(
+        items=[
+            SingleBaseSingleLRURawInput(
+                arrival_rate=7.0,
+                arrival_rate_time_unit="week",
+                mean_repair_time=240.0,
+                mean_repair_time_unit="hour",
+                unit_cost=8500.0,
+                max_stock_level=15,
+                item_name="hydraulic_pump",
+            ),
+            SingleBaseSingleLRURawInput(
+                number_of_systems=40,
+                utilization_per_system=6.0,
+                utilization_time_unit="day",
+                mtbr_hours=1200.0,
+                mean_repair_time=10.0,
+                mean_repair_time_unit="day",
+                unit_cost=3000.0,
+                item_name="avionics_module",
+            ),
+        ],
+    )
+    resolved = resolve(raw)
+    assert {item.item_name for item in resolved.items} == {"hydraulic_pump", "avionics_module"}
+    pump = next(item for item in resolved.items if item.item_name == "hydraulic_pump")
+    assert pump.arrival_rate == pytest.approx(1.0)  # 7/week == 1/day
+    assert pump.mean_repair_time == pytest.approx(10.0)  # 240h == 10 days
+    assert pump.max_stock_level == 15
+    expected_cost_cap = sum(item.max_stock_level * item.unit_cost for item in resolved.items)
+    assert resolved.cost_cap == pytest.approx(expected_cost_cap)
+
+
+def test_end_to_end_pipeline_generates_inspectable_outputs():
+    """Mandatory final test: raw -> resolve -> per-item tables + marginal
+    allocation -> outputs, written to real files for hand inspection."""
+    raw = SingleBaseMultiLRURawInput(
+        items=[
+            SingleBaseSingleLRURawInput(
+                number_of_systems=40,
+                utilization_per_system=6.0,
+                utilization_time_unit="day",
+                mtbr_hours=120.0,  # low enough that the 80% target isn't met at s=0
+                mean_repair_time=10.0,
+                mean_repair_time_unit="day",
+                unit_cost=8500.0,
+                item_name="hydraulic_pump",
+            ),
+            SingleBaseSingleLRURawInput(
+                number_of_systems=40,
+                utilization_per_system=6.0,
+                utilization_time_unit="day",
+                mtbr_hours=240.0,
+                mean_repair_time=5.0,
+                mean_repair_time_unit="day",
+                unit_cost=3000.0,
+                item_name="avionics_module",
+            ),
+            SingleBaseSingleLRURawInput(
+                number_of_systems=40,
+                utilization_per_system=6.0,
+                utilization_time_unit="day",
+                mtbr_hours=80.0,
+                mean_repair_time=2.0,
+                mean_repair_time_unit="day",
+                unit_cost=500.0,
+                item_name="sensor_pod",
+            ),
+        ],
+        # high enough for the algorithm to reach all 3 availability targets
+        # below with every item's stock level > 0 at the lowest one
+        cost_cap=500_000.0,
+        number_of_systems=40,
+    )
+    params = resolve(raw)
+    table = analytic_efficient_solutions(params)
+    baskets = basket_for_availability_targets(table, number_of_systems=40, availability_targets=[0.80, 0.90, 0.95])
+
+    output_dir = write_end_to_end_outputs(
+        "single_base_multi_lru",
+        raw_input=pd.DataFrame([item.model_dump() for item in raw.items]),
+        sheets={"efficient_solutions": table, "availability_targets": baskets},
+        figures={
+            "efficient_curve": plot_efficient_curve(table),
+            "stock_levels_by_item": plot_stock_levels_by_item(table),
+        },
+    )
+
+    assert (output_dir / "input.csv").exists()
+    assert (output_dir / "outputs.xlsx").exists()
+    assert (output_dir / "efficient_curve.png").exists()
+    assert (output_dir / "stock_levels_by_item.png").exists()
