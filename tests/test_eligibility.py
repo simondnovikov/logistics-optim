@@ -94,6 +94,31 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
     )
 
 
+@pytest.mark.parametrize("empty_first", [True, False])
+def test_nothing_is_concluded_from_a_sheet_that_occurs_twice(empty_first):
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    items, empty = frames["items"], frames["items"].iloc[:0]
+    first, second = (empty, items) if empty_first else (items, empty)
+
+    results = by_model(frames | {"items": first, " Items": second})
+
+    for result in results.values():
+        assert result.missing == ()
+        assert [(p.sheet, p.kind) for p in result.problems] == [("items", "duplicate_sheet")]
+
+
+def test_nothing_is_concluded_from_a_column_that_occurs_twice():
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames["items"]["Unit_Cost "] = frames["items"]["unit_cost"]
+    frames["items"]["unit_cost"] = None
+
+    results = by_model(frames)
+
+    for result in results.values():
+        assert result.missing == ()
+        assert [(p.column, p.kind) for p in result.problems] == [("unit_cost", "duplicate_column")]
+
+
 @pytest.mark.parametrize("drop", [[], ["mtbr_hours"], ["unit_cost"], ["mtbr_hours", "unit_cost", "mean_repair_time"]])
 def test_missing_inputs_agree_with_validation(drop):
     items = three_items().iloc[:2].drop(columns=drop)

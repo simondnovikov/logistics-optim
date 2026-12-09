@@ -170,6 +170,17 @@ def test_two_columns_with_the_same_name_are_a_problem_not_a_choice():
     ]
 
 
+def test_nothing_is_validated_from_a_column_that_occurs_twice():
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
+    frame["Unit_Cost "] = frame["unit_cost"]
+    frame["unit_cost"] = -5.0
+
+    with pytest.raises(TabularInputError) as error:
+        MODEL_1.from_frames({"items": frame})
+
+    assert [(p.column, p.kind) for p in error.value.problems] == [("unit_cost", "duplicate_column")]
+
+
 def test_two_sheets_with_the_same_name_are_a_problem_not_a_choice():
     frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
 
@@ -177,6 +188,15 @@ def test_two_sheets_with_the_same_name_are_a_problem_not_a_choice():
         MODEL_2.from_frames(frames | {" Items": frames["items"].iloc[:0], "Notes": frames["items"], "notes": frames["items"]})
 
     assert [(p.sheet, p.column, p.kind) for p in error.value.problems] == [("items", None, "duplicate_sheet")]
+
+
+def test_a_sheet_name_occurring_three_times_is_reported_once():
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+
+    with pytest.raises(TabularInputError) as error:
+        MODEL_2.from_frames(frames | {"ITEMS": frames["items"], "Items ": frames["items"]})
+
+    assert [(p.sheet, p.kind) for p in error.value.problems] == [("items", "duplicate_sheet")]
 
 
 def test_single_row_sheet_cannot_supply_a_row_sheet_through_a_column():

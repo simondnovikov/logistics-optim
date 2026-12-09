@@ -98,10 +98,10 @@ def test_table_is_refused_where_the_recursion_cannot_start(lam_t):
 
 def test_resolve_refuses_a_rate_that_is_not_finite_in_the_common_time_unit():
     raw = SingleBaseSingleLRURawInput(
-        arrival_rate=1e308, arrival_rate_time_unit="hour", mean_repair_time=1.0, unit_cost=1.0
+        item_name="pump", arrival_rate=1e308, arrival_rate_time_unit="hour", mean_repair_time=1.0, unit_cost=1.0
     )
 
-    with pytest.raises(ValueError, match="not a finite number"):
+    with pytest.raises(ValueError, match="pump: .* not a finite number"):
         resolve(raw)
 
 
