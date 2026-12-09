@@ -155,6 +155,45 @@ def test_items_sharing_a_name_are_rejected_on_the_items_sheet():
     assert problem.message == "item_name must differ between items; repeated: item"
 
 
+def test_two_columns_with_the_same_name_are_a_problem_not_a_choice():
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
+    frame["Unit_Cost "] = 1.0
+    frame["My Notes"] = "x"
+    frame["my notes "] = "y"
+
+    with pytest.raises(TabularInputError) as error:
+        MODEL_1.from_frames({"items": frame})
+
+    assert [(p.column, p.kind) for p in error.value.problems] == [
+        ("unit_cost", "duplicate_column"),
+        ("my notes", "unknown_column"),
+    ]
+
+
+def test_two_sheets_with_the_same_name_are_a_problem_not_a_choice():
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+
+    with pytest.raises(TabularInputError) as error:
+        MODEL_2.from_frames(frames | {" Items": frames["items"].iloc[:0], "Notes": frames["items"], "notes": frames["items"]})
+
+    assert [(p.sheet, p.column, p.kind) for p in error.value.problems] == [("items", None, "duplicate_sheet")]
+
+
+def test_single_row_sheet_cannot_supply_a_row_sheet_through_a_column():
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames["settings"]["items"] = "anything"
+
+    assert problems(MODEL_2, frames) == [("settings", None, "items")]
+
+
+def test_non_finite_number_is_rejected_on_the_single_row_sheet():
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames["settings"] = frames["settings"].astype({"cost_cap": object})
+    frames["settings"].loc[0, "cost_cap"] = "Infinity"
+
+    assert problems(MODEL_2, frames) == [("settings", 0, "cost_cap")]
+
+
 PATH_VALUES = {"arrival_rate": 2.0, "utilization_per_system": 6.0, "mtbr_hours": 120.0, "number_of_systems": 40}
 
 

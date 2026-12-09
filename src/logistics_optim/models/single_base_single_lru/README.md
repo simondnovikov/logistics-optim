@@ -24,12 +24,15 @@ use the schemas and what each function computes.
     purchased unit, this table also *is* the purchase order/cumulative-cost
     table. **Valid range:** the recursion starts from
     `exp(-arrival_rate * mean_repair_time)`, so it raises `ValueError` once
-    that product exceeds about 708 (the value is no longer representable as
-    a double). The repeated subtractions leave an absolute rounding error
-    that grows with that product — near the limit about `1e-12` in
-    `expected_backorders` and `1e-9` in `backorder_variance` — so entries
-    that small at high stock levels carry no meaningful digits and can be
-    slightly negative.
+    that product exceeds about 708 (the value is then below the smallest
+    normal double). The repeated subtractions leave an absolute rounding
+    error that grows with that product and with `max_stock_level`: at a
+    product of 700 and the default `max_stock_level` about `1e-12` in
+    `expected_backorders` and `3e-10` in `backorder_variance`, at a product
+    of 20 about `1e-15` in `shortage_prob`. Entries smaller than the error
+    carry no meaningful digits, and at high stock levels `shortage_prob`,
+    `expected_backorders` and `backorder_variance` can be slightly negative
+    (`fill_rate` slightly above 1).
   - `optimal_stock_level(table, backorder_cost)` — the cost-minimizing stock
     level for a given cost-per-spare vs. cost-per-shortage tradeoff.
   - `basket_for_target(table, *, target_ebo=None, budget=None)` — cheapest

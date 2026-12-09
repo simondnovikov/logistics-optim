@@ -114,9 +114,14 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
         raw.mean_repair_time, from_unit=raw.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT
     )
 
+    lam_t = arrival_rate * mean_repair_time
+    if not math.isfinite(lam_t):
+        raise ValueError(
+            f"{raw.item_name}: arrival_rate * mean_repair_time is not a finite number "
+            "once converted to a common time unit"
+        )
     max_stock_level = raw.max_stock_level
     if max_stock_level is None:
-        lam_t = arrival_rate * mean_repair_time
         # generous horizon: well past where the Poisson tail is negligible
         max_stock_level = math.ceil(lam_t + 10 * math.sqrt(lam_t) + 10)
 

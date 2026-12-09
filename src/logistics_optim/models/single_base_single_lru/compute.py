@@ -25,21 +25,23 @@ def backorder_table(params: SingleBaseSingleLRUInput) -> pd.DataFrame:
     lam_t = params.arrival_rate * params.mean_repair_time
     s_max = params.max_stock_level
 
+    # The recursion has nothing to start from once exp(-lambda*T) drops below
+    # the smallest normal double: every p(s) would be 0 or imprecise, leaving
+    # shortage_prob at 1 and expected_backorders falling below zero.
+    p_0 = math.exp(-lam_t)
+    if p_0 < sys.float_info.min:
+        raise ValueError(
+            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is beyond the "
+            "range of this recursion, which starts from "
+            "exp(-arrival_rate * mean_repair_time) (limit about 708)"
+        )
+
     p = [0.0] * (s_max + 1)
     r = [0.0] * (s_max + 1)
     ebo = [0.0] * (s_max + 1)
     vbo = [0.0] * (s_max + 1)
 
-    p[0] = math.exp(-lam_t)
-    # The recursion has nothing to start from once exp(-lambda*T) drops below
-    # the smallest normal double: every p(s) would be 0 or imprecise, leaving
-    # shortage_prob at 1 and expected_backorders falling below zero.
-    if p[0] < sys.float_info.min:
-        raise ValueError(
-            f"arrival_rate * mean_repair_time = {lam_t:g} is beyond the range of this "
-            "recursion, which starts from exp(-arrival_rate * mean_repair_time) "
-            "(limit about 708)"
-        )
+    p[0] = p_0
     r[0] = 1 - p[0]
     ebo[0] = lam_t
     vbo[0] = lam_t

@@ -56,7 +56,7 @@ def test_table_matches_direct_computation(params):
 
 
 def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
-    """Equations (1.14)-(1.23) as printed, in 80-digit arithmetic so that
+    """Recursions (1.5), (1.7), (1.11) and (1.18) as printed, in 80-digit arithmetic so that
     neither exp(-lambda*T) nor the repeated subtractions lose anything."""
     with localcontext() as context:
         context.prec = 80
@@ -74,7 +74,7 @@ def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
         return pd.DataFrame({name: [float(v) for v in values] for name, values in columns.items()})
 
 
-@pytest.mark.parametrize(("lam_t", "s_max"), [(0.001, 15), (3.0, 40), (20.0, 80), (700.0, 1100)])
+@pytest.mark.parametrize(("lam_t", "s_max"), [(0.001, 15), (3.0, 40), (20.0, 80), (700.0, 1100), (708.0, 1100)])
 def test_recursion_in_floats_matches_it_in_high_precision(lam_t, s_max):
     table = backorder_table(
         SingleBaseSingleLRUInput(arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=s_max)
@@ -85,12 +85,32 @@ def test_recursion_in_floats_matches_it_in_high_precision(lam_t, s_max):
         assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-9, abs=1e-9), column
 
 
-@pytest.mark.parametrize("lam_t", [709.0, 1000.0, 1e6])
+@pytest.mark.parametrize("lam_t", [709.0, 1000.0, 1e6, 1e201])
 def test_table_is_refused_where_the_recursion_cannot_start(lam_t):
-    params = SingleBaseSingleLRUInput(arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=10)
+    # a horizon this long could not be allocated: the refusal has to come first
+    params = SingleBaseSingleLRUInput(
+        arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=10**15, item_name="pump"
+    )
 
-    with pytest.raises(ValueError, match="beyond the range of this recursion"):
+    with pytest.raises(ValueError, match="pump: .* beyond the range of this recursion"):
         backorder_table(params)
+
+
+def test_resolve_refuses_a_rate_that_is_not_finite_in_the_common_time_unit():
+    raw = SingleBaseSingleLRURawInput(
+        arrival_rate=1e308, arrival_rate_time_unit="hour", mean_repair_time=1.0, unit_cost=1.0
+    )
+
+    with pytest.raises(ValueError, match="not a finite number"):
+        resolve(raw)
+
+
+@pytest.mark.parametrize("field", ["arrival_rate", "mean_repair_time", "unit_cost"])
+def test_final_input_rejects_non_finite_numbers(field):
+    values = {"arrival_rate": 2.0, "mean_repair_time": 1.5, "unit_cost": 100.0, "max_stock_level": 5}
+
+    with pytest.raises(ValueError, match="finite"):
+        SingleBaseSingleLRUInput(**values | {field: float("inf")})
 
 
 def test_ebo_is_decreasing_and_nonnegative(params):
