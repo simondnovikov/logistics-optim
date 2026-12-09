@@ -1,7 +1,7 @@
 [project]
 name = "logistics-optim"
 version = "0.1.0"
-description = "Add your description here"
+description = "Analytic spare-parts inventory optimization models"
 readme = "README.md"
 authors = [
     { name = "Simon Novikov", email = "simon.dnovikov@gmail.com" }
