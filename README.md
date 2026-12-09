@@ -43,10 +43,30 @@ one per sheet (no file I/O — read and write the frames however you like):
 
 A `list` field of the raw input becomes a sheet with one row per element
 (Model 2: `items`); the remaining fields are the columns of a single-row
-sheet (Model 1: `item`, Model 2: `settings`). Blank cells and missing columns
-fall back to the schema defaults. `from_frames` raises `TabularInputError`,
-whose `problems` name the sheet, row and column of everything it rejected,
-including columns it does not recognise.
+sheet (Model 1: `items`, Model 2: `settings`). A sheet that lists the same
+kind of thing has the same name in every model, so one set of tables can be
+offered to all of them. Blank cells and missing columns fall back to the
+schema defaults. `from_frames` raises `TabularInputError`, whose `problems`
+name the sheet, row, column and kind of everything it rejected, including
+columns it does not recognise.
+
+## Which models can run on my data
+
+```python
+from logistics_optim.eligibility import check_eligibility
+
+for result in check_eligibility(frames):       # frames: {sheet name: DataFrame}
+    print(result.model.name, result.can_run)
+    for gap in result.missing:                  # data that would have to be added
+        print(gap.sheet, gap.rows, gap.target, gap.alternatives)
+    for problem in result.problems:             # invalid values, wrong row count, ...
+        print(problem)
+```
+
+Each `missing` entry names what is absent and every alternative way to supply
+it: for an arrival rate with only a utilization given, `alternatives` is
+`(("arrival_rate",), ("mtbr_hours", "number_of_systems"))` — add the first
+column, or the two others.
 
 ## Versioning
 
