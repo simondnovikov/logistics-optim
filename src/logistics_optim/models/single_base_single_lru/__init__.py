@@ -11,7 +11,9 @@ from .compute import (
     backorder_table,
     basket_for_availability_targets,
     basket_for_target,
+    input_warnings,
     optimal_stock_level,
+    table_rows,
 )
 from .plots import plot_efficient_curve, plot_metrics_vs_stock
 from .raw_schema import SingleBaseSingleLRURawInput, resolve
@@ -23,6 +25,8 @@ SPEC = ModelSpec(
     final_input=SingleBaseSingleLRUInput,
     resolve=resolve,
     core_table=backorder_table,
+    table_rows=table_rows,
+    input_warnings=input_warnings,
     availability_baskets=basket_for_availability_targets,
     plots={"efficient_curve": plot_efficient_curve, "metrics_vs_stock": plot_metrics_vs_stock},
     tabular=TabularLayout(SingleBaseSingleLRURawInput, scalar_sheet="items"),
@@ -35,6 +39,8 @@ __all__ = [
     "backorder_table",
     "basket_for_availability_targets",
     "basket_for_target",
+    "input_warnings",
     "optimal_stock_level",
     "resolve",
+    "table_rows",
 ]

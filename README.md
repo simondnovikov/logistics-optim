@@ -23,6 +23,8 @@ for spec in list_models():
 
 spec = get_model("single_base_multi_lru")
 params = spec.resolve(raw)                 # raw is a spec.raw_input instance
+rows = spec.table_rows(params)             # size of the table, before computing it
+warnings = spec.input_warnings(params)     # limitations that apply but do not stop the model
 table = spec.core_table(params)            # has cumulative_cost, expected_backorders
 baskets = spec.availability_baskets(table, 40, [0.80, 0.90, 0.95])
 figures = {name: plot(table) for name, plot in spec.plots.items()}
@@ -30,6 +32,11 @@ figures = {name: plot(table) for name, plot in spec.plots.items()}
 
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.
+
+A model's limitations come in two kinds. One that does not stop the model is
+a sentence in `input_warnings(params)`: the table is still computed, and
+whoever shows it should show the warning with it. One that does stop it
+makes `core_table` raise `ValueError` before computing anything.
 
 ## Raw input as tables
 

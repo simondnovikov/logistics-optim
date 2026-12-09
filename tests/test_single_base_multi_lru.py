@@ -13,9 +13,11 @@ from logistics_optim.models.single_base_multi_lru import (
     basket_for_availability_targets,
     basket_for_target,
     efficient_solutions,
+    input_warnings,
     item_tables,
     optimal_solution,
     resolve,
+    table_rows,
 )
 from logistics_optim.models.single_base_multi_lru.plots import (
     plot_efficient_curve,
@@ -225,14 +227,46 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
     assert resolved.cost_cap == pytest.approx(expected_cost_cap)
 
 
-def test_item_beyond_model_1s_range_is_refused_by_name():
+def with_rotor(arrival_rate: float, max_stock_level: int) -> SingleBaseMultiLRUInput:
     items = [
         LRUItem(item_name="pump", arrival_rate=2.0, mean_repair_time=1.0, unit_cost=10.0, max_stock_level=5),
-        LRUItem(item_name="rotor", arrival_rate=1000.0, mean_repair_time=1.0, unit_cost=10.0, max_stock_level=5),
+        LRUItem(
+            item_name="rotor", arrival_rate=arrival_rate, mean_repair_time=1.0, unit_cost=10.0,
+            max_stock_level=max_stock_level,
+        ),
     ]
+    return SingleBaseMultiLRUInput(items=items, cost_cap=1e9)
 
+
+def test_item_beyond_the_double_range_is_computed_and_warned_about_by_name():
+    params = with_rotor(1000.0, 1300)
+
+    table = analytic_efficient_solutions(params)
+    (warning,) = input_warnings(params)
+
+    assert warning.startswith("rotor: arrival_rate * mean_repair_time = 1000 ")
+    assert table["expected_backorders"].iloc[0] == pytest.approx(1002.0)
+    bought_out = sum(item["expected_backorders"].iloc[-1] for item in item_tables(params).values())
+    assert table["expected_backorders"].iloc[-1] == pytest.approx(bought_out, abs=1e-9)
+    assert 0 < bought_out < 0.05
+    assert table["stock_level_rotor"].iloc[-1] == 1300
+    assert (table["expected_backorders"].diff().dropna() <= 1e-12).all()
+
+
+def test_no_warning_for_items_within_the_double_range(params):
+    assert input_warnings(params) == []
+
+
+def test_item_beyond_any_arithmetic_is_refused_by_name():
     with pytest.raises(ValueError, match="rotor: .* beyond the range"):
-        analytic_efficient_solutions(SingleBaseMultiLRUInput(items=items, cost_cap=100.0))
+        analytic_efficient_solutions(with_rotor(1e19, 5))
+
+
+def test_table_rows_bounds_the_table_without_computing_it(params):
+    assert table_rows(params) == 20 + 15 + 20 + 1
+    assert len(analytic_efficient_solutions(params)) <= table_rows(params)
+    uncapped = params.model_copy(update={"cost_cap": 1e9})
+    assert len(analytic_efficient_solutions(uncapped)) == table_rows(uncapped)
 
 
 @pytest.mark.parametrize("field", ["arrival_rate", "mean_repair_time", "unit_cost"])

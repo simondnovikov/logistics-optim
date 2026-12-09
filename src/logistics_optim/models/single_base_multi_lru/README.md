@@ -21,8 +21,13 @@ computes.
 - `compute.py`:
   - `item_tables(params)` — each item's own Model 1-shaped
     `backorder_table` (items are independent, so this is literally Model 1
-    applied per item — including its valid range: an item whose
-    `arrival_rate * mean_repair_time` exceeds about 708 raises `ValueError`).
+    applied per item — including its range and precision: an item whose
+    `arrival_rate * mean_repair_time` exceeds about 708 is tabulated in
+    decimal arithmetic, and one beyond about `2.3e18` raises `ValueError`).
+  - `input_warnings(params)` — every item's Model 1 warnings.
+  - `table_rows(params)` — the most rows `analytic_efficient_solutions` can
+    have (one step per stock level of every item, plus step 0), without
+    computing it; `cost_cap` may end the table earlier.
   - `efficient_solutions(item_tables, cost_cap)` — the core Marginal
     Allocation Algorithm. Takes tables directly (not the schema), so the
     same function runs on analytic or simulated item tables. Returns one row
@@ -42,7 +47,8 @@ computes.
   `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
   cost, showing how the algorithm spreads the budget across items.
 - `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
-  (`core_table` is `analytic_efficient_solutions`). As tables, the raw input
+  (`core_table` is `analytic_efficient_solutions`; `table_rows` and
+  `input_warnings` are the functions above). As tables, the raw input
   is two sheets: `items`, one row per LRU with Model 1's columns, and
   `settings`, a single optional row holding `cost_cap` and
   `number_of_systems`.
