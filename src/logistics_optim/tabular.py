@@ -79,7 +79,7 @@ def _is_blank(value: Any) -> bool:
 def _normalised(frames: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], list[TabularProblem]]:
     """Sheet and column names trimmed and lower-cased, as hand-edited
     spreadsheets rarely keep them exact, and a problem for every name that
-    then occurs twice."""
+    then occurs twice (for a repeated sheet, that alone)."""
     normalised: dict[str, pd.DataFrame] = {}
     problems = []
     for name, frame in frames.items():
@@ -94,7 +94,8 @@ def _normalised(frames: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame
             for column in frame.columns[repeated]
         ]
         normalised[sheet] = frame.loc[:, ~repeated]
-    return normalised, list(dict.fromkeys(problems))
+    repeated_sheets = {p.sheet for p in problems if p.column is None}
+    return normalised, [p for p in dict.fromkeys(problems) if p.column is None or p.sheet not in repeated_sheets]
 
 
 def _as_text(value: Any) -> str:
@@ -188,8 +189,9 @@ class TabularLayout:
         """Build and validate the raw input. Sheets other than this layout's
         are ignored; a missing sheet counts as empty; sheet and column names
         are matched ignoring case and surrounding spaces, and two of this
-        layout's that then match are a problem, with nothing read from that
-        sheet. Raises `TabularInputError` listing every problem found."""
+        layout's that then match are a problem: nothing is read from that
+        sheet and the input is not validated. Raises `TabularInputError`
+        listing every problem found."""
         frames, duplicates = _normalised(frames)
         problems = self._ambiguities(duplicates)
         ambiguous = {p.sheet for p in problems}
