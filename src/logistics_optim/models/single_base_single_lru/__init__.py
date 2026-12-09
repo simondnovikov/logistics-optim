@@ -25,7 +25,7 @@ SPEC = ModelSpec(
     core_table=backorder_table,
     availability_baskets=basket_for_availability_targets,
     plots={"efficient_curve": plot_efficient_curve, "metrics_vs_stock": plot_metrics_vs_stock},
-    tabular=TabularLayout(SingleBaseSingleLRURawInput, scalar_sheet="item"),
+    tabular=TabularLayout(SingleBaseSingleLRURawInput, scalar_sheet="items"),
 )
 
 __all__ = [

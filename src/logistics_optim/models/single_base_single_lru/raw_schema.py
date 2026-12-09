@@ -13,6 +13,7 @@ import math
 from typing import ClassVar
 
 from pydantic import BaseModel, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from logistics_optim.units import TimeUnit, convert_duration, convert_rate
 
@@ -91,17 +92,21 @@ class SingleBaseSingleLRURawInput(BaseModel):
         has_derived_inputs = self.utilization_per_system is not None and self.mtbr_hours is not None
 
         if has_direct and has_derived_inputs:
-            raise ValueError(
+            raise PydanticCustomError(
+                "conflicting_input_paths",
                 "provide either arrival_rate directly, or utilization_per_system + "
-                "mtbr_hours to derive it — not both"
+                "mtbr_hours to derive it — not both",
             )
         if not has_direct and not has_derived_inputs:
-            raise ValueError(
+            raise PydanticCustomError(
+                "missing_input_path",
                 "provide either arrival_rate directly, or both utilization_per_system "
-                "and mtbr_hours to derive it"
+                "and mtbr_hours to derive it",
             )
         if has_derived_inputs and self.number_of_systems is None:
-            raise ValueError("number_of_systems is required to derive arrival_rate")
+            raise PydanticCustomError(
+                "missing_input_path", "number_of_systems is required to derive arrival_rate"
+            )
         return self
 
 

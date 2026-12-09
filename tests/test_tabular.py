@@ -31,7 +31,7 @@ def test_sheets_are_one_row_per_list_element_plus_one_row_of_scalars():
     assert list(frames) == ["items", "settings"]
     assert len(frames["items"]) == 3
     assert frames["settings"].to_dict("records") == [{"cost_cap": 500_000.0, "number_of_systems": 40}]
-    assert list(MODEL_1.template_frames()) == ["item"]
+    assert list(MODEL_1.template_frames()) == ["items"]
 
 
 def test_filled_template_converts_with_spreadsheet_quirks():
@@ -90,11 +90,11 @@ def test_input_path_errors_name_the_row_and_keep_its_position_past_blank_rows():
 
 
 def test_structural_problems_are_reported_before_validation():
-    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["item"]
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
 
-    assert problems(MODEL_1, {"item": frame.rename(columns={"mtbr_hours": "mtbr"})}) == [("item", None, "mtbr")]
-    assert problems(MODEL_1, {"item": pd.concat([frame, frame])}) == [("item", None, None)]
-    assert ("item", None, "unit_cost") in problems(MODEL_1, {})
+    assert problems(MODEL_1, {"items": frame.rename(columns={"mtbr_hours": "mtbr"})}) == [("items", None, "mtbr")]
+    assert problems(MODEL_1, {"items": pd.concat([frame, frame])}) == [("items", None, None)]
+    assert ("items", None, "unit_cost") in problems(MODEL_1, {})
     assert problems(MODEL_2, {"items": frame}) == [("items", None, None)]
 
 
