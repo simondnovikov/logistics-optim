@@ -1,0 +1,18 @@
+---
+name: New model
+about: Analytic implementation of one more inventory model
+title: "Model N: <short description>"
+labels: epic, dim:model
+---
+
+Source: <author, title, section>.
+
+Checklist, following the per-model layout under `src/logistics_optim/models/<model_name>/`:
+
+- [ ] `schema.py`: the final `<Model>Input`, the minimal fields the computation needs
+- [ ] `raw_schema.py`: `<Model>RawInput` with alternative input paths validated as exactly one, and `resolve()` using `logistics_optim.units`
+- [ ] `compute.py`: pure functions returning pandas objects; core table has `cumulative_cost` and `expected_backorders`; target lookups accept several targets at once
+- [ ] `plots.py`: figure builders, re-exporting earlier models' plots where they fit
+- [ ] `README.md`: field and function documentation
+- [ ] `tests/test_<model_name>.py`: correctness against an independent computation, ending with the end-to-end test
+- [ ] Example parameters chosen so the lowest target needs stock of every item
