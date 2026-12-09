@@ -1,6 +1,6 @@
 """Model 1 backorder recursion, purchase plan, and target lookups.
 
-Reference: literature/svanberg-sweden.md (private repo), Section 1,
+Reference: Svanberg, Section 1,
 equations (1.3)-(1.23).
 """
 

@@ -3,9 +3,7 @@
 `n` independent repairable line-replaceable units (LRUs) at one base,
 allocated spares via the Marginal Allocation Algorithm. This file documents
 the code in this directory — how to use the schemas and what each function
-computes. For the physical setup and governing equations, see the private
-site's math page (developer-only):
-`logistics-optim-web/site/content/single_base_multi_lru/math.md`.
+computes.
 
 ## What the code in this directory does
 
@@ -42,6 +40,3 @@ site's math page (developer-only):
 - `plots.py` — `plot_efficient_curve` re-exported unchanged from Model 1;
   `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
   cost, showing how the algorithm spreads the budget across items.
-
-See `logistics-optim-web/simulation/single_base_multi_lru/README.md` for how
-this is cross-checked against a Monte Carlo simulation.

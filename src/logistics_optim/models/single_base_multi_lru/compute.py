@@ -1,6 +1,6 @@
 """Model 2 per-item tables and marginal allocation algorithm.
 
-Reference: literature/svanberg-sweden.md (private repo), Section 2,
+Reference: Svanberg, Section 2,
 equations (2.1)-(2.11), Steps 0-2 of the Marginal Allocation Algorithm.
 """
 
