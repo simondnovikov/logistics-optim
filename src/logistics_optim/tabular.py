@@ -185,6 +185,9 @@ class TabularLayout:
         message = error["msg"].removeprefix("Value error, ")
         if loc and loc[0] in self.row_models:
             sheet = loc[0]
+            if kind == "too_short" and len(loc) == 1:
+                ctx = error["ctx"]
+                message = f"expected at least {ctx['min_length']} rows, found {ctx['actual_length']}"
             row = positions[sheet][loc[1]] if len(loc) > 1 else None
             column = loc[2] if len(loc) > 2 else None
             return TabularProblem(sheet, row, column, message, kind)

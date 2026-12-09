@@ -25,6 +25,7 @@ def test_one_complete_item_runs_model_1_but_not_model_2():
     assert not multi.can_run
     assert multi.missing == ()
     assert [(p.sheet, p.row, p.kind) for p in multi.problems] == [("items", None, "too_short")]
+    assert str(multi.problems[0]) == "items: expected at least 2 rows, found 1"
 
 
 def test_several_complete_items_run_model_2_but_not_model_1():
