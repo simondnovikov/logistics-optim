@@ -21,7 +21,8 @@ computes.
 - `compute.py`:
   - `item_tables(params)` — each item's own Model 1-shaped
     `backorder_table` (items are independent, so this is literally Model 1
-    applied per item).
+    applied per item — including its valid range: an item whose
+    `arrival_rate * mean_repair_time` exceeds about 708 raises `ValueError`).
   - `efficient_solutions(item_tables, cost_cap)` — the core Marginal
     Allocation Algorithm. Takes tables directly (not the schema), so the
     same function runs on analytic or simulated item tables. Returns one row

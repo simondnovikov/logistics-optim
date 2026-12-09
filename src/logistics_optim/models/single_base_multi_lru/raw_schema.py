@@ -8,7 +8,10 @@ per-item unit conversion and arrival-rate derivation are identical to Model
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from collections import Counter
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
 from ..single_base_single_lru.raw_schema import resolve as resolve_item
@@ -21,6 +24,8 @@ class SingleBaseMultiLRURawInput(BaseModel):
     plus a shared cost cap and fleet size.
     """
 
+    model_config = ConfigDict(allow_inf_nan=False)
+
     items: list[SingleBaseSingleLRURawInput] = Field(min_length=2)
     cost_cap: float | None = Field(
         default=None,
@@ -32,6 +37,21 @@ class SingleBaseMultiLRURawInput(BaseModel):
         gt=0,
         description="Shared fleet size, used only by availability-target lookups.",
     )
+
+    @field_validator("items")
+    @classmethod
+    def _item_names_differ(
+        cls, items: list[SingleBaseSingleLRURawInput]
+    ) -> list[SingleBaseSingleLRURawInput]:
+        counts = Counter(item.item_name for item in items)
+        repeated = sorted(name for name, count in counts.items() if count > 1)
+        if repeated:
+            raise PydanticCustomError(
+                "repeated_item_name",
+                "item_name must differ between items; repeated: {names}",
+                {"names": ", ".join(repeated)},
+            )
+        return items
 
 
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:

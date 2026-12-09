@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SingleBaseSingleLRUInput(BaseModel):
@@ -7,6 +7,8 @@ class SingleBaseSingleLRUInput(BaseModel):
     Field names follow the paper's own symbols in parentheses (Svanberg,
     Section 1).
     """
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     arrival_rate: float = Field(
         gt=0,

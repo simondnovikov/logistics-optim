@@ -18,10 +18,18 @@ use the schemas and what each function computes.
   per-field time units normalized via `logistics_optim.units`.
 - `compute.py`:
   - `backorder_table(params)` — builds a table of backorder metrics (`p`,
-    `shortage_prob`, `expected_backorders`, `backorder_variance`, cost) for
-    `s = 0..max_stock_level`, one row per stock level. Because each row `s`
-    differs from row `s-1` by exactly one purchased unit, this table also
-    *is* the purchase order/cumulative-cost table.
+    `shortage_prob`, `fill_rate`, `expected_backorders`,
+    `backorder_variance`, cost) for `s = 0..max_stock_level`, one row per
+    stock level. Because each row `s` differs from row `s-1` by exactly one
+    purchased unit, this table also *is* the purchase order/cumulative-cost
+    table. **Valid range:** the recursion starts from
+    `exp(-arrival_rate * mean_repair_time)`, so it raises `ValueError` once
+    that product exceeds about 708 (the value is no longer representable as
+    a double). The repeated subtractions leave an absolute rounding error
+    that grows with that product — near the limit about `1e-12` in
+    `expected_backorders` and `1e-9` in `backorder_variance` — so entries
+    that small at high stock levels carry no meaningful digits and can be
+    slightly negative.
   - `optimal_stock_level(table, backorder_cost)` — the cost-minimizing stock
     level for a given cost-per-spare vs. cost-per-shortage tradeoff.
   - `basket_for_target(table, *, target_ebo=None, budget=None)` — cheapest
