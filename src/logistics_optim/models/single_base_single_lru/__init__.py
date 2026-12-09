@@ -4,16 +4,32 @@ levels"): one base, one line-replaceable unit (LRU).
 Source: Section 1 of the paper.
 """
 
+from logistics_optim.registry import ModelSpec
+from logistics_optim.tabular import TabularLayout
+
 from .compute import (
     backorder_table,
     basket_for_availability_targets,
     basket_for_target,
     optimal_stock_level,
 )
+from .plots import plot_efficient_curve, plot_metrics_vs_stock
 from .raw_schema import SingleBaseSingleLRURawInput, resolve
 from .schema import SingleBaseSingleLRUInput
 
+SPEC = ModelSpec(
+    name="single_base_single_lru",
+    raw_input=SingleBaseSingleLRURawInput,
+    final_input=SingleBaseSingleLRUInput,
+    resolve=resolve,
+    core_table=backorder_table,
+    availability_baskets=basket_for_availability_targets,
+    plots={"efficient_curve": plot_efficient_curve, "metrics_vs_stock": plot_metrics_vs_stock},
+    tabular=TabularLayout(SingleBaseSingleLRURawInput, scalar_sheet="item"),
+)
+
 __all__ = [
+    "SPEC",
     "SingleBaseSingleLRUInput",
     "SingleBaseSingleLRURawInput",
     "backorder_table",

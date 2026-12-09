@@ -1,0 +1,63 @@
+import pkgutil
+
+import pytest
+from examples import RAW_EXAMPLES
+from matplotlib.figure import Figure
+from pydantic import ValidationError
+
+import logistics_optim.models
+from logistics_optim.registry import get_model, list_models
+
+SPECS = {spec.name: spec for spec in list_models()}
+
+
+def test_every_model_subpackage_is_registered_under_its_own_name():
+    subpackages = {m.name for m in pkgutil.iter_modules(logistics_optim.models.__path__) if m.ispkg}
+    assert set(SPECS) == subpackages
+    assert set(RAW_EXAMPLES) == subpackages
+
+
+def test_get_model_returns_the_spec_and_rejects_unknown_names():
+    assert get_model("single_base_single_lru") is SPECS["single_base_single_lru"]
+    with pytest.raises(KeyError, match="unknown model"):
+        get_model("no_such_model")
+
+
+def test_title_is_the_readme_heading():
+    assert SPECS["single_base_single_lru"].title == "Model 1: single base, single LRU"
+    assert SPECS["single_base_multi_lru"].title == "Model 2: one base, several LRU"
+
+
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_spec_pointers_run_the_model_end_to_end(name):
+    spec = SPECS[name]
+    raw = RAW_EXAMPLES[name]
+    assert isinstance(raw, spec.raw_input)
+
+    params = spec.resolve(raw)
+    assert isinstance(params, spec.final_input)
+
+    table = spec.core_table(params)
+    assert {"cumulative_cost", "expected_backorders"} <= set(table.columns)
+
+    baskets = spec.availability_baskets(table, 40, [0.80, 0.90, 0.95])
+    assert list(baskets.index) == [0.80, 0.90, 0.95]
+
+    assert spec.plots
+    for plot in spec.plots.values():
+        assert isinstance(plot(table), Figure)
+
+
+def test_input_paths_match_what_the_validator_accepts():
+    raw_input = SPECS["single_base_single_lru"].raw_input
+    required = {"mean_repair_time": 10.0, "unit_cost": 8500.0}
+    values = {"arrival_rate": 2.0, "utilization_per_system": 6.0, "mtbr_hours": 120.0, "number_of_systems": 40}
+
+    (paths,) = raw_input.INPUT_PATHS.values()
+    for columns in paths.values():
+        raw_input(**required, **{column: values[column] for column in columns})
+        for dropped in columns:
+            with pytest.raises(ValidationError):
+                raw_input(**required, **{c: values[c] for c in columns if c != dropped})
+    with pytest.raises(ValidationError):
+        raw_input(**required, **values)

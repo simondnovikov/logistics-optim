@@ -14,5 +14,6 @@ Checklist, following the per-model layout under `src/logistics_optim/models/<mod
 - [ ] `compute.py`: pure functions returning pandas objects; core table has `cumulative_cost` and `expected_backorders`; target lookups accept several targets at once
 - [ ] `plots.py`: figure builders, re-exporting earlier models' plots where they fit
 - [ ] `README.md`: field and function documentation
+- [ ] `SPEC` in `__init__.py` (registry entry and tabular layout), and an entry in `tests/examples.py`
 - [ ] `tests/test_<model_name>.py`: correctness against an independent computation, ending with the end-to-end test
 - [ ] Example parameters chosen so the lowest target needs stock of every item
