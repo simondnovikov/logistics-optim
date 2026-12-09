@@ -23,7 +23,8 @@ class TabularProblem:
     0-based position in the sheet's frame; `row`/`column` are None when the
     problem concerns the whole row or sheet. `kind` is the Pydantic error
     type (`missing`, `greater_than`, `missing_input_path`, ...), or
-    `unknown_column` / `row_count` for the checks made before validation.
+    `unknown_column` / `row_count` / `duplicate_sheet` / `duplicate_column`
+    for the checks made before validation.
 
     `str()` counts data rows from 1; in a spreadsheet with a header row that
     is one less than the row number shown there."""
@@ -75,13 +76,25 @@ def _is_blank(value: Any) -> bool:
     return bool(pd.isna(value))
 
 
-def _normalised(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+def _normalised(frames: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], list[TabularProblem]]:
     """Sheet and column names trimmed and lower-cased, as hand-edited
-    spreadsheets rarely keep them exact."""
-    return {
-        str(sheet).strip().lower(): frame.rename(columns=lambda column: str(column).strip().lower())
-        for sheet, frame in frames.items()
-    }
+    spreadsheets rarely keep them exact, and a problem for every name that
+    then occurs twice (of two such sheets or columns the first is kept)."""
+    normalised: dict[str, pd.DataFrame] = {}
+    problems = []
+    for name, frame in frames.items():
+        sheet = str(name).strip().lower()
+        if sheet in normalised:
+            problems.append(TabularProblem(sheet, None, None, "more than one sheet has this name", "duplicate_sheet"))
+            continue
+        frame = frame.rename(columns=lambda column: str(column).strip().lower())
+        repeated = frame.columns.duplicated()
+        problems += [
+            TabularProblem(sheet, None, column, "more than one column has this name", "duplicate_column")
+            for column in dict.fromkeys(frame.columns[repeated])
+        ]
+        normalised[sheet] = frame.loc[:, ~repeated]
+    return normalised, problems
 
 
 def _as_text(value: Any) -> str:
@@ -90,17 +103,19 @@ def _as_text(value: Any) -> str:
     return str(value)
 
 
-def _records(frame: pd.DataFrame, model: type[BaseModel]) -> tuple[list[dict[str, Any]], list[int]]:
-    """Non-blank rows as dicts of their non-blank cells in `model`'s
-    columns, with each row's position in `frame`."""
+def _records(
+    frame: pd.DataFrame, model: type[BaseModel], columns: list[str]
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Non-blank rows as dicts of their non-blank cells in `columns`, with
+    each row's position in `frame`."""
     # a spreadsheet reader types a part number such as 4711 as a number
-    text_columns = {name for name, field in model.model_fields.items() if field.annotation is str}
+    text_columns = {name for name in columns if model.model_fields[name].annotation is str}
     records, positions = [], []
     for position, row in enumerate(frame.to_dict("records")):
         record = {
             column: value.item() if hasattr(value, "item") else value
             for column, value in row.items()
-            if column in model.model_fields and not _is_blank(value)
+            if column in columns and not _is_blank(value)
         }
         record.update({c: _as_text(v) for c, v in record.items() if c in text_columns})
         if record:
@@ -174,20 +189,22 @@ class TabularLayout:
         are ignored; a missing sheet counts as empty; sheet and column names
         are matched ignoring case and surrounding spaces. Raises
         `TabularInputError` listing every problem found."""
-        frames = _normalised(frames)
-        problems: list[TabularProblem] = []
+        frames, duplicates = _normalised(frames)
+        sheets = self._sheet_models()
+        # a repeated name is ambiguous only if it is one this layout reads
+        problems = [p for p in duplicates if p.sheet in sheets and p.column in (None, *sheets[p.sheet][1])]
         data: dict[str, Any] = {}
         positions: dict[str, list[int]] = {}
-        validate = True
+        validate = not problems
 
-        for sheet, (model, columns) in self._sheet_models().items():
+        for sheet, (model, columns) in sheets.items():
             frame = frames.get(sheet, pd.DataFrame())
             problems += [
                 TabularProblem(sheet, None, str(column), "unknown column", "unknown_column")
                 for column in frame.columns
                 if column not in columns
             ]
-            records, positions[sheet] = _records(frame, model)
+            records, positions[sheet] = _records(frame, model, columns)
             if sheet in self.row_models:
                 data[sheet] = records
             elif len(records) > 1:
@@ -227,12 +244,12 @@ class TabularLayout:
         """What the sheets lack: required columns, and for each alternative
         input path (the row model's `INPUT_PATHS`) with no complete path,
         the columns still needed to complete each one."""
-        frames = _normalised(frames)
+        frames, _ = _normalised(frames)
         missing: dict[tuple[str, str, tuple[tuple[str, ...], ...]], list[int] | None] = {}
         for sheet, (model, columns) in self._sheet_models().items():
             required = [c for c in columns if model.model_fields[c].is_required()]
             paths = getattr(model, "INPUT_PATHS", {})
-            records, positions = _records(frames.get(sheet, pd.DataFrame()), model)
+            records, positions = _records(frames.get(sheet, pd.DataFrame()), model, columns)
             if not records and (required or paths):
                 for column in required:
                     missing[sheet, column, ((column,),)] = None

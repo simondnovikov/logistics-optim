@@ -225,6 +225,26 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
     assert resolved.cost_cap == pytest.approx(expected_cost_cap)
 
 
+def test_item_beyond_model_1s_range_is_refused_by_name():
+    items = [
+        LRUItem(item_name="pump", arrival_rate=2.0, mean_repair_time=1.0, unit_cost=10.0, max_stock_level=5),
+        LRUItem(item_name="rotor", arrival_rate=1000.0, mean_repair_time=1.0, unit_cost=10.0, max_stock_level=5),
+    ]
+
+    with pytest.raises(ValueError, match="rotor: .* beyond the range"):
+        analytic_efficient_solutions(SingleBaseMultiLRUInput(items=items, cost_cap=100.0))
+
+
+@pytest.mark.parametrize("field", ["arrival_rate", "mean_repair_time", "unit_cost"])
+def test_final_input_rejects_non_finite_numbers(field):
+    values = {"item_name": "pump", "arrival_rate": 2.0, "mean_repair_time": 1.0, "unit_cost": 10.0, "max_stock_level": 5}
+
+    with pytest.raises(ValidationError, match="finite"):
+        LRUItem(**values | {field: float("inf")})
+    with pytest.raises(ValidationError, match="finite"):
+        SingleBaseMultiLRUInput(items=[LRUItem(**values), LRUItem(**values | {"item_name": "rotor"})], cost_cap=float("inf"))
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> per-item tables + marginal
     allocation -> outputs, written to real files for hand inspection."""
