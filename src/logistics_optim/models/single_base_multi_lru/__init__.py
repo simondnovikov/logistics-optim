@@ -2,8 +2,7 @@
 levels"): one base, several independent line-replaceable units (LRUs),
 allocated via the Marginal Allocation Algorithm.
 
-Source: literature/svanberg-sweden.md, Section 2, in the private
-logistics-optim-web repo.
+Source: Section 2 of the paper.
 """
 
 from .compute import (

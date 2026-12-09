@@ -10,10 +10,16 @@ the same pattern:
   `DataFrame`/`Series` objects.
 - **Charts** are generated with [matplotlib](https://matplotlib.org/).
 
-This package is the analytic counterpart to a private Monte Carlo simulation
-suite and website (not part of this repo) that explains each model, validates
-the simulation against these analytic results, and hosts a chatbot for model
-selection guidance.
+## Versioning
+
+Releases are git tags `vX.Y.Z` on `main`, matching `version` in
+`pyproject.toml`. The minor version goes up when a model or public function is
+added, the patch version for fixes. The package is not on PyPI; install a
+tagged version straight from git:
+
+```bash
+uv add "logistics-optim @ git+https://github.com/simondnovikov/logistics-optim@<tag>"
+```
 
 ## Development
 

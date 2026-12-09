@@ -2,9 +2,7 @@
 
 One base, one workshop, one type of repairable item ("LRU" — line
 replaceable unit). This file documents the code in this directory — how to
-use the schemas and what each function computes. For the physical setup and
-governing equations behind the numbers, see the private site's math page
-(developer-only): `logistics-optim-web/site/content/single_base_single_lru/math.md`.
+use the schemas and what each function computes.
 
 ## What the code in this directory does
 
@@ -36,6 +34,3 @@ governing equations behind the numbers, see the private site's math page
   classic METRIC tradeoff curve) and `plot_metrics_vs_stock` (`p`,
   `shortage_prob`, `expected_backorders`, `backorder_variance` vs. `s`,
   log-scaled since all four decay towards zero).
-
-See `logistics-optim-web/simulation/single_base_single_lru/README.md` for
-how this is cross-checked against a Monte Carlo simulation.

@@ -1,8 +1,7 @@
 """Model 1 (Svanberg, "Optimization of spare part inventories on several
 levels"): one base, one line-replaceable unit (LRU).
 
-Source: literature/svanberg-sweden.md, Section 1, in the private
-logistics-optim-web repo.
+Source: Section 1 of the paper.
 """
 
 from .compute import (

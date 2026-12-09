@@ -25,7 +25,7 @@ class LRUItem(BaseModel):
 class SingleBaseMultiLRUInput(BaseModel):
     """Inputs for Model 2: one base, several independent repairable LRUs.
 
-    See literature/svanberg-sweden.md, Section 2. Model 1 is the n=1
+    See Svanberg, Section 2. Model 1 is the n=1
     degenerate case; use it directly for a single item.
     """
 
