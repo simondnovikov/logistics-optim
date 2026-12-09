@@ -11,6 +11,7 @@ import pandas as pd
 from ..single_base_single_lru.compute import (
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
+    check_computable,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -38,14 +39,19 @@ def table_rows(params: SingleBaseMultiLRUInput) -> int:
 
 def input_warnings(params: SingleBaseMultiLRUInput) -> list[str]:
     """What a reader of this input's result has to be told: every item's
-    Model 1 limitations that apply without stopping the model."""
+    Model 1 limitations that apply without stopping the model. `ValueError`
+    if one of them does stop it."""
     return [warning for item in params.items for warning in _item_warnings(_as_model_1(item))]
 
 
 def item_tables(params: SingleBaseMultiLRUInput) -> dict[str, pd.DataFrame]:
     """Each item's own Model 1-shaped backorder table (items are
-    independent, so each is just Model 1 applied per item)."""
-    return {item.item_name: backorder_table(_as_model_1(item)) for item in params.items}
+    independent, so each is just Model 1 applied per item). `ValueError`,
+    before any table is computed, if one of them cannot be."""
+    model_1_inputs = [_as_model_1(item) for item in params.items]
+    for item in model_1_inputs:
+        check_computable(item)
+    return {item.item_name: backorder_table(item) for item in model_1_inputs}
 
 
 def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:

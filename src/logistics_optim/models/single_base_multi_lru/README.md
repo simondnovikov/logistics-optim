@@ -23,7 +23,8 @@ computes.
     `backorder_table` (items are independent, so this is literally Model 1
     applied per item — including its range and precision: an item whose
     `arrival_rate * mean_repair_time` exceeds about 708 is tabulated in
-    decimal arithmetic, and one beyond about `2.3e18` raises `ValueError`).
+    decimal arithmetic, and one beyond about `2.3e18` raises `ValueError`
+    before any item is tabulated).
   - `input_warnings(params)` — every item's Model 1 warnings.
   - `table_rows(params)` — the most rows `analytic_efficient_solutions` can
     have (one step per stock level of every item, plus step 0), without
@@ -33,7 +34,11 @@ computes.
     same function runs on analytic or simulated item tables. Returns one row
     per step: `item_purchased`, `marginal_value` (the canceled quotient),
     `cumulative_cost`, `expected_backorders`, and one
-    `stock_level_<item_name>` column per item.
+    `stock_level_<item_name>` column per item. `expected_backorders` is
+    accumulated in doubles step by step from the items' total, whatever
+    arithmetic the item tables came from, so it carries a rounding error
+    that grows with that total (about `3e-13` for a total near 1000,
+    `3e-12` near 20000) and can end slightly below zero.
   - `analytic_efficient_solutions(params)` — convenience wrapper:
     `efficient_solutions(item_tables(params), params.cost_cap)`.
   - `optimal_solution(table, backorder_cost)` — the efficient solution for a
