@@ -22,7 +22,8 @@ DECIMAL_DIGITS = 50
 def _recursion(lam_t: Any, p_0: Any, s_max: int) -> tuple[list, list, list, list]:
     """p, R, EBO and VBO for s = 0..s_max by recursions (1.5), (1.7), (1.11)
     and (1.18), in the arithmetic of its arguments (float or Decimal)."""
-    # allocated whole, so that a table with no room for it fails here at once
+    # allocated whole: a size no machine has the address space for fails here,
+    # not after hours of filling
     p = [p_0] * (s_max + 1)
     r = [1 - p_0] * (s_max + 1)
     ebo = [lam_t] * (s_max + 1)
@@ -41,9 +42,29 @@ def _starts_in_doubles(lam_t: float) -> bool:
     return math.exp(-lam_t) >= sys.float_info.min
 
 
+def _decimal_context() -> Context:
+    # no traps, whatever the host application has set as its default
+    return Context(prec=DECIMAL_DIGITS, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[])
+
+
+def check_computable(params: SingleBaseSingleLRUInput) -> None:
+    """`ValueError` if no table can be computed for this input: the
+    recursion's starting value is not representable in either arithmetic."""
+    lam_t = params.arrival_rate * params.mean_repair_time
+    context = _decimal_context()
+    if not _starts_in_doubles(lam_t) and not Decimal(-lam_t).exp(context).is_normal(context):
+        raise ValueError(
+            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is beyond "
+            "the range of this recursion, which starts from "
+            f"exp(-arrival_rate * mean_repair_time), even in {DECIMAL_DIGITS}-digit arithmetic"
+        )
+
+
 def input_warnings(params: SingleBaseSingleLRUInput) -> list[str]:
     """What a reader of this input's table has to be told: the limitations
-    that apply to it without stopping the model."""
+    that apply to it without stopping the model. `ValueError` for an input
+    that does stop it."""
+    check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
     if _starts_in_doubles(lam_t):
         return []
@@ -72,24 +93,19 @@ def backorder_table(params: SingleBaseSingleLRUInput) -> pd.DataFrame:
     The recursion starts from exp(-lambda*T). Where that is not a normal
     double it is run in `DECIMAL_DIGITS`-digit arithmetic instead and the
     results are rounded to doubles (`input_warnings` says so); where it is
-    not representable even then, `ValueError`.
+    not representable even then, `ValueError` (`check_computable`).
     """
+    check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
     s_max = params.max_stock_level
 
     if _starts_in_doubles(lam_t):
         p, r, ebo, vbo = _recursion(lam_t, math.exp(-lam_t), s_max)
     else:
-        with localcontext(Context(prec=DECIMAL_DIGITS, Emin=MIN_EMIN, Emax=MAX_EMAX)):
-            p_0 = Decimal(-lam_t).exp()
-            if not p_0.is_normal():
-                raise ValueError(
-                    f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is beyond "
-                    "the range of this recursion, which starts from "
-                    f"exp(-arrival_rate * mean_repair_time), even in {DECIMAL_DIGITS}-digit arithmetic"
-                )
+        with localcontext(_decimal_context()):
             p, r, ebo, vbo = (
-                [float(value) for value in column] for column in _recursion(Decimal(lam_t), p_0, s_max)
+                [float(value) for value in column]
+                for column in _recursion(Decimal(lam_t), Decimal(-lam_t).exp(), s_max)
             )
 
     stock_level = pd.RangeIndex(s_max + 1, name="stock_level")

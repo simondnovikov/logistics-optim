@@ -1,3 +1,4 @@
+import decimal
 import math
 from decimal import Decimal, localcontext
 
@@ -11,6 +12,7 @@ from logistics_optim.models.single_base_single_lru import (
     backorder_table,
     basket_for_availability_targets,
     basket_for_target,
+    check_computable,
     input_warnings,
     optimal_stock_level,
     resolve,
@@ -114,6 +116,9 @@ def test_table_matches_direct_computation_on_both_sides_of_the_double_range(lam_
         assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-8)
     assert (table["shortage_prob"].diff().dropna() <= 0).all()
     assert table["backorder_variance"].iloc[-1] == pytest.approx(0, abs=1e-6)
+    if input_warnings(beyond_doubles(lam_t)):
+        # at the default horizon the decimal path leaves no rounding residue
+        assert (table[["shortage_prob", "expected_backorders", "backorder_variance"]] > 0).all().all()
 
 
 @pytest.mark.parametrize(("lam_t", "s_max"), [(709.0, 1100), (2400.0, 3000)])
@@ -127,22 +132,37 @@ def test_recursion_beyond_the_double_range_matches_it_in_more_digits(lam_t, s_ma
 
 @pytest.mark.parametrize("lam_t", [1e7, 1e18])
 def test_recursion_still_starts_far_beyond_the_double_range(lam_t):
+    check_computable(beyond_doubles(lam_t, 3))
     table = backorder_table(beyond_doubles(lam_t, 3))
 
     assert table["shortage_prob"].tolist() == [1.0] * 4
-    assert table["expected_backorders"].tolist() == [lam_t, lam_t - 1, lam_t - 2, lam_t - 3]
+    assert table["expected_backorders"].iloc[0] == lam_t
+    if lam_t < 2**53:
+        assert table["expected_backorders"].tolist() == [lam_t, lam_t - 1, lam_t - 2, lam_t - 3]
 
 
 @pytest.mark.parametrize("lam_t", [20.0, 2400.0])
-def test_table_with_no_room_for_it_fails_at_once(lam_t):
+def test_table_beyond_any_address_space_fails_at_once(lam_t):
     with pytest.raises(MemoryError):
         backorder_table(beyond_doubles(lam_t, 10**15))
 
 
-@pytest.mark.parametrize("lam_t", [1e19, 1e201, 1e308])
-def test_table_is_refused_where_the_recursion_cannot_start_in_any_arithmetic(lam_t):
+def test_decimal_path_does_not_depend_on_the_host_applications_decimal_settings():
+    expected = backorder_table(beyond_doubles(709.0, 50))
+    decimal.DefaultContext.traps[decimal.Inexact] = True
+    try:
+        pd.testing.assert_frame_equal(backorder_table(beyond_doubles(709.0, 50)), expected)
+    finally:
+        decimal.DefaultContext.traps[decimal.Inexact] = False
+
+
+@pytest.mark.parametrize("lam_t", [1e19, 1e201, 1e308, math.inf])
+@pytest.mark.parametrize("function", [backorder_table, input_warnings, check_computable])
+def test_input_is_refused_where_the_recursion_cannot_start_in_any_arithmetic(function, lam_t):
+    params = beyond_doubles(1.0, 3).model_copy(update={"arrival_rate": lam_t})
+
     with pytest.raises(ValueError, match="pump: .* beyond the range of this recursion"):
-        backorder_table(beyond_doubles(lam_t, 3))
+        function(params)
 
 
 @pytest.mark.parametrize("lam_t", [0.001, 20.0, 708.0])

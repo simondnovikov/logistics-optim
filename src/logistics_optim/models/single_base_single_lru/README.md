@@ -38,10 +38,25 @@ use the schemas and what each function computes.
       digits and its results are rounded to doubles; `p` is then `0.0`
       wherever the true value is below the double range. This is slower
       (about a second per 150,000 stock levels) and `input_warnings` reports
-      it.
+      it. The rounding error is of the same kind, some thirty orders of
+      magnitude smaller: up to the default `max_stock_level` (ten standard
+      deviations above the product) every entry is the correctly rounded
+      double. An explicit longer table reaches entries below about `1e-43`,
+      from roughly fourteen standard deviations up, which again carry no
+      meaningful digits and can be slightly negative.
     - Beyond a product of about `2.3e18` the starting value is not
       representable in that arithmetic either, and `ValueError` is raised
       before anything is tabulated.
+
+    The table needs several hundred bytes per stock level while it is
+    built. A `max_stock_level` beyond the machine's address space fails at
+    once with `MemoryError`; one that merely exceeds its memory does not, so
+    check `table_rows` first. The `max_stock_level` that `resolve()` picks
+    when none is given grows with the product
+    (`product + 10 * sqrt(product) + 10`), so a large product means a large
+    table without anyone having asked for one.
+  - `check_computable(params)` — raises the `ValueError` above, and does
+    nothing else. `backorder_table` and `input_warnings` call it first.
   - `input_warnings(params)` — the limitations that apply to this input
     without stopping the model, one sentence each, starting with the item
     name. Empty in the double range.

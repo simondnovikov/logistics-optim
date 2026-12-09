@@ -12,6 +12,7 @@ from logistics_optim.models.single_base_multi_lru import (
     analytic_efficient_solutions,
     basket_for_availability_targets,
     basket_for_target,
+    compute,
     efficient_solutions,
     input_warnings,
     item_tables,
@@ -257,9 +258,15 @@ def test_no_warning_for_items_within_the_double_range(params):
     assert input_warnings(params) == []
 
 
-def test_item_beyond_any_arithmetic_is_refused_by_name():
+@pytest.mark.parametrize("function", [analytic_efficient_solutions, item_tables, input_warnings])
+def test_item_beyond_any_arithmetic_is_refused_by_name_before_any_table_is_computed(monkeypatch, function):
+    def computed(params):
+        raise AssertionError(f"{params.item_name} was tabulated")
+
+    monkeypatch.setattr(compute, "backorder_table", computed)
+
     with pytest.raises(ValueError, match="rotor: .* beyond the range"):
-        analytic_efficient_solutions(with_rotor(1e19, 5))
+        function(with_rotor(1e19, 5))
 
 
 def test_table_rows_bounds_the_table_without_computing_it(params):
