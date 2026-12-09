@@ -190,6 +190,19 @@ def test_two_sheets_with_the_same_name_are_a_problem_not_a_choice():
     assert [(p.sheet, p.column, p.kind) for p in error.value.problems] == [("items", None, "duplicate_sheet")]
 
 
+@pytest.mark.parametrize("column", ["Unit_Cost ", "my notes"])
+@pytest.mark.parametrize("odd_copy_first", [True, False])
+def test_a_repeated_sheet_is_reported_alone_whatever_its_copies_hold(column, odd_copy_first):
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    odd = frames["items"].assign(**{column: 1.0})
+    first, second = (odd, frames["items"]) if odd_copy_first else (frames["items"], odd)
+
+    with pytest.raises(TabularInputError) as error:
+        MODEL_2.from_frames({"items": first, "settings": frames["settings"], "Items ": second})
+
+    assert [(p.sheet, p.column, p.kind) for p in error.value.problems] == [("items", None, "duplicate_sheet")]
+
+
 def test_a_sheet_name_occurring_three_times_is_reported_once():
     frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
 
