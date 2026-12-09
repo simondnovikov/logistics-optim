@@ -10,6 +10,17 @@ the same pattern:
   `DataFrame`/`Series` objects.
 - **Charts** are generated with [matplotlib](https://matplotlib.org/).
 
+## Versioning
+
+Releases are git tags `vX.Y.Z` on `main`, matching `version` in
+`pyproject.toml`. The minor version goes up when a model or public function is
+added, the patch version for fixes. The package is not on PyPI; install a
+tagged version straight from git:
+
+```bash
+uv add "logistics-optim @ git+https://github.com/simondnovikov/logistics-optim@<tag>"
+```
+
 ## Development
 
 ```bash
