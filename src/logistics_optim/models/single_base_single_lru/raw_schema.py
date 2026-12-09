@@ -10,6 +10,7 @@ everything (via `logistics_optim.units`) before computing.
 from __future__ import annotations
 
 import math
+from typing import ClassVar
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -33,11 +34,20 @@ class SingleBaseSingleLRURawInput(BaseModel):
     between removals).
     """
 
+    # final field -> the alternative sets of raw fields that can supply it;
+    # `_check_arrival_rate_path` enforces that exactly one set is given
+    INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
+        "arrival_rate": {
+            "direct": ("arrival_rate",),
+            "derived": ("utilization_per_system", "mtbr_hours", "number_of_systems"),
+        }
+    }
+
     # --- direct arrival-rate path ---
     arrival_rate: float | None = Field(
         default=None, gt=0, description="Defect arrivals per arrival_rate_time_unit, if already known."
     )
-    arrival_rate_time_unit: TimeUnit = Field(default="day")
+    arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
 
     # --- derived arrival-rate path ---
     utilization_per_system: float | None = Field(
@@ -45,24 +55,30 @@ class SingleBaseSingleLRURawInput(BaseModel):
         gt=0,
         description="Operating/flight hours per system per utilization_time_unit.",
     )
-    utilization_time_unit: TimeUnit = Field(default="day")
+    utilization_time_unit: TimeUnit = Field(
+        default="day", description="Time unit of utilization_per_system."
+    )
     mtbr_hours: float | None = Field(
         default=None, gt=0, description="Mean time between removals, in operating hours."
     )
 
     # --- fleet size (required for the derived path; optional otherwise,
     #     used for availability-target lookups downstream) ---
-    number_of_systems: int | None = Field(default=None, gt=0)
+    number_of_systems: int | None = Field(
+        default=None, gt=0, description="Fleet size the item is installed across."
+    )
 
     # --- repair time ---
-    mean_repair_time: float = Field(gt=0)
-    mean_repair_time_unit: TimeUnit = Field(default="day")
+    mean_repair_time: float = Field(
+        gt=0, description="Expected repair time per unit, in mean_repair_time_unit."
+    )
+    mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
 
     # --- cost ---
     unit_cost: float = Field(gt=0, description="Cost per spare unit.")
 
     # --- misc ---
-    item_name: str = Field(default="item")
+    item_name: str = Field(default="item", description="Label used in output tables and plots.")
     max_stock_level: int | None = Field(
         default=None,
         ge=0,

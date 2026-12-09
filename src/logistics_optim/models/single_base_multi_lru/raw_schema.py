@@ -27,7 +27,11 @@ class SingleBaseMultiLRURawInput(BaseModel):
         gt=0,
         description="C^max; auto-computed from each item's own resolved horizon if omitted.",
     )
-    number_of_systems: int | None = Field(default=None, gt=0)
+    number_of_systems: int | None = Field(
+        default=None,
+        gt=0,
+        description="Shared fleet size, used only by availability-target lookups.",
+    )
 
 
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
