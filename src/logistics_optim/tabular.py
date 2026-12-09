@@ -23,7 +23,10 @@ class TabularProblem:
     0-based position in the sheet's frame; `row`/`column` are None when the
     problem concerns the whole row or sheet. `kind` is the Pydantic error
     type (`missing`, `greater_than`, `missing_input_path`, ...), or
-    `unknown_column` / `row_count` for the checks made before validation."""
+    `unknown_column` / `row_count` for the checks made before validation.
+
+    `str()` counts data rows from 1; in a spreadsheet with a header row that
+    is one less than the row number shown there."""
 
     sheet: str
     row: int | None
@@ -72,16 +75,34 @@ def _is_blank(value: Any) -> bool:
     return bool(pd.isna(value))
 
 
-def _records(frame: pd.DataFrame) -> tuple[list[dict[str, Any]], list[int]]:
-    """Non-blank rows as dicts of their non-blank cells, with each row's
-    position in `frame`."""
+def _normalised(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Sheet and column names trimmed and lower-cased, as hand-edited
+    spreadsheets rarely keep them exact."""
+    return {
+        str(sheet).strip().lower(): frame.rename(columns=lambda column: str(column).strip().lower())
+        for sheet, frame in frames.items()
+    }
+
+
+def _as_text(value: Any) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _records(frame: pd.DataFrame, model: type[BaseModel]) -> tuple[list[dict[str, Any]], list[int]]:
+    """Non-blank rows as dicts of their non-blank cells in `model`'s
+    columns, with each row's position in `frame`."""
+    # a spreadsheet reader types a part number such as 4711 as a number
+    text_columns = {name for name, field in model.model_fields.items() if field.annotation is str}
     records, positions = [], []
     for position, row in enumerate(frame.to_dict("records")):
         record = {
             column: value.item() if hasattr(value, "item") else value
             for column, value in row.items()
-            if not _is_blank(value)
+            if column in model.model_fields and not _is_blank(value)
         }
+        record.update({c: _as_text(v) for c, v in record.items() if c in text_columns})
         if record:
             records.append(record)
             positions.append(position)
@@ -150,35 +171,42 @@ class TabularLayout:
 
     def from_frames(self, frames: dict[str, pd.DataFrame]) -> BaseModel:
         """Build and validate the raw input. Sheets other than this layout's
-        are ignored; a missing sheet counts as empty. Raises
+        are ignored; a missing sheet counts as empty; sheet and column names
+        are matched ignoring case and surrounding spaces. Raises
         `TabularInputError` listing every problem found."""
+        frames = _normalised(frames)
         problems: list[TabularProblem] = []
         data: dict[str, Any] = {}
         positions: dict[str, list[int]] = {}
+        validate = True
 
-        for sheet, (_, columns) in self._sheet_models().items():
+        for sheet, (model, columns) in self._sheet_models().items():
             frame = frames.get(sheet, pd.DataFrame())
             problems += [
                 TabularProblem(sheet, None, str(column), "unknown column", "unknown_column")
                 for column in frame.columns
                 if column not in columns
             ]
-            records, positions[sheet] = _records(frame)
+            records, positions[sheet] = _records(frame, model)
             if sheet in self.row_models:
                 data[sheet] = records
             elif len(records) > 1:
                 problems.append(
                     TabularProblem(sheet, None, None, f"expected one row, found {len(records)}", "row_count")
                 )
+                validate = False
             elif records:
                 data.update(records[0])
+
+        raw = None
+        if validate:
+            try:
+                raw = self.raw_input.model_validate(data)
+            except ValidationError as error:
+                problems += [self._locate(e, positions) for e in error.errors()]
         if problems:
             raise TabularInputError(problems)
-
-        try:
-            return self.raw_input.model_validate(data)
-        except ValidationError as error:
-            raise TabularInputError([self._locate(e, positions) for e in error.errors()]) from error
+        return raw
 
     def _locate(self, error: Any, positions: dict[str, list[int]]) -> TabularProblem:
         loc, kind = error["loc"], error["type"]
@@ -199,11 +227,12 @@ class TabularLayout:
         """What the sheets lack: required columns, and for each alternative
         input path (the row model's `INPUT_PATHS`) with no complete path,
         the columns still needed to complete each one."""
+        frames = _normalised(frames)
         missing: dict[tuple[str, str, tuple[tuple[str, ...], ...]], list[int] | None] = {}
         for sheet, (model, columns) in self._sheet_models().items():
             required = [c for c in columns if model.model_fields[c].is_required()]
             paths = getattr(model, "INPUT_PATHS", {})
-            records, positions = _records(frames.get(sheet, pd.DataFrame()))
+            records, positions = _records(frames.get(sheet, pd.DataFrame()), model)
             if not records and (required or paths):
                 for column in required:
                     missing[sheet, column, ((column,),)] = None

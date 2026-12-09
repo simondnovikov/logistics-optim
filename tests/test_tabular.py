@@ -85,17 +85,103 @@ def test_input_path_errors_name_the_row_and_keep_its_position_past_blank_rows():
 
     (problem,) = error.value.problems
     assert (problem.sheet, problem.row, problem.column) == ("items", 2, None)
-    assert problem.message.startswith("provide either arrival_rate directly")
-    assert str(problem).startswith("items, row 3: provide either")
+    assert problem.message == "give arrival_rate, or utilization_per_system + mtbr_hours + number_of_systems"
+    assert str(problem).startswith("items, row 3: give arrival_rate")
 
 
-def test_structural_problems_are_reported_before_validation():
+def test_wrong_row_count_is_reported_instead_of_validating():
     frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
 
-    assert problems(MODEL_1, {"items": frame.rename(columns={"mtbr_hours": "mtbr"})}) == [("items", None, "mtbr")]
     assert problems(MODEL_1, {"items": pd.concat([frame, frame])}) == [("items", None, None)]
-    assert ("items", None, "unit_cost") in problems(MODEL_1, {})
     assert problems(MODEL_2, {"items": frame}) == [("items", None, None)]
+    assert ("items", None, "unit_cost") in problems(MODEL_1, {})
+
+
+def test_unknown_column_is_reported_together_with_invalid_values():
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
+    frame = frame.rename(columns={"item_name": "notes"})
+    frame.loc[0, "unit_cost"] = -1.0
+
+    assert problems(MODEL_1, {"items": frame}) == [("items", None, "notes"), ("items", 0, "unit_cost")]
+
+
+def test_scalar_sheet_problem_keeps_its_position_past_a_blank_row():
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    blank = pd.DataFrame([{}], columns=frames["settings"].columns)
+    frames["settings"] = pd.concat([blank, frames["settings"]], ignore_index=True)
+    frames["settings"].loc[1, "cost_cap"] = 0.0
+
+    assert problems(MODEL_2, frames) == [("settings", 1, "cost_cap")]
+
+
+def test_sheet_and_column_names_match_ignoring_case_and_spaces():
+    raw = RAW_EXAMPLES["single_base_multi_lru"]
+    frames = MODEL_2.to_frames(raw)
+    renamed = {
+        " Items": frames["items"].rename(columns={"unit_cost": "Unit_Cost ", "item_name": " ITEM_NAME"}),
+        "Settings ": frames["settings"],
+    }
+
+    assert MODEL_2.from_frames(renamed) == raw
+    assert MODEL_2.missing_inputs(renamed) == []
+
+
+@pytest.mark.parametrize(("cell", "name"), [(4711, "4711"), (4711.0, "4711"), (47.5, "47.5"), (True, "True")])
+def test_item_name_typed_as_a_number_is_read_as_text(cell, name):
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"].astype({"item_name": object})
+    frame.loc[0, "item_name"] = cell
+
+    assert MODEL_1.from_frames({"items": frame}).item_name == name
+
+
+@pytest.mark.parametrize("cell", [float("inf"), "Infinity", "inf", "-inf", "nan"])
+@pytest.mark.parametrize("column", ["arrival_rate", "unit_cost", "mean_repair_time"])
+def test_non_finite_numbers_are_rejected(cell, column):
+    frame = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])["items"].astype({column: object})
+    frame.loc[2, column] = cell
+
+    assert problems(MODEL_2, {"items": frame}) == [("items", 2, column)]
+
+
+def test_items_sharing_a_name_are_rejected_on_the_items_sheet():
+    frame = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])["items"]
+    frame.loc[[0, 2], "item_name"] = None
+
+    with pytest.raises(TabularInputError) as error:
+        MODEL_2.from_frames({"items": frame})
+
+    (problem,) = error.value.problems
+    assert (problem.sheet, problem.row, problem.column, problem.kind) == ("items", None, None, "repeated_item_name")
+    assert problem.message == "item_name must differ between items; repeated: item"
+
+
+PATH_VALUES = {"arrival_rate": 2.0, "utilization_per_system": 6.0, "mtbr_hours": 120.0, "number_of_systems": 40}
+
+
+@pytest.mark.parametrize(
+    "given",
+    [tuple(c for i, c in enumerate(PATH_VALUES) if mask >> i & 1) for mask in range(16)],
+    ids=lambda given: "+".join(given) or "nothing",
+)
+def test_every_alternative_missing_inputs_offers_is_accepted_once_added(given):
+    row = {"mean_repair_time": 10.0, "unit_cost": 8500.0} | {c: PATH_VALUES[c] for c in given}
+    frames = {"items": pd.DataFrame([row])}
+    direct = "arrival_rate" in given
+    derived = {"utilization_per_system", "mtbr_hours", "number_of_systems"} <= set(given)
+
+    missing = MODEL_1.missing_inputs(frames)
+
+    assert bool(missing) == (not direct and not derived)
+    if direct != derived:
+        MODEL_1.from_frames(frames)
+    else:
+        with pytest.raises(TabularInputError) as error:
+            MODEL_1.from_frames(frames)
+        expected = "conflicting_input_paths" if direct else "missing_input_path"
+        assert [p.kind for p in error.value.problems] == [expected]
+    for alternative in missing[0].alternatives if missing else ():
+        completed = {"items": pd.DataFrame([row | {c: PATH_VALUES[c] for c in alternative}])}
+        MODEL_1.from_frames(completed)
 
 
 @pytest.mark.parametrize("spec", list_models(), ids=lambda spec: spec.name)

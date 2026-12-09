@@ -1,4 +1,5 @@
 import math
+from decimal import Decimal, localcontext
 
 import pandas as pd
 import pytest
@@ -42,7 +43,7 @@ def params() -> SingleBaseSingleLRUInput:
     )
 
 
-def test_recursion_matches_direct_computation(params):
+def test_table_matches_direct_computation(params):
     table = backorder_table(params)
     lam_t = params.arrival_rate * params.mean_repair_time
     for s in table.index:
@@ -52,6 +53,44 @@ def test_recursion_matches_direct_computation(params):
         assert table.loc[s, "shortage_prob"] == pytest.approx(
             direct_shortage_prob(lam_t, s), abs=1e-9
         )
+
+
+def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
+    """Equations (1.14)-(1.23) as printed, in 80-digit arithmetic so that
+    neither exp(-lambda*T) nor the repeated subtractions lose anything."""
+    with localcontext() as context:
+        context.prec = 80
+        lam = Decimal(lam_t)
+        p = [(-lam).exp()]
+        r = [1 - p[0]]
+        ebo = [lam]
+        vbo = [lam]
+        for s in range(s_max):
+            p.append(lam * p[s] / (s + 1))
+            r.append(r[s] - p[s + 1])
+            ebo.append(ebo[s] - r[s])
+            vbo.append(vbo[s] - (ebo[s] + ebo[s + 1]) * (1 - r[s]))
+        columns = {"p": p, "shortage_prob": r, "expected_backorders": ebo, "backorder_variance": vbo}
+        return pd.DataFrame({name: [float(v) for v in values] for name, values in columns.items()})
+
+
+@pytest.mark.parametrize(("lam_t", "s_max"), [(0.001, 15), (3.0, 40), (20.0, 80), (700.0, 1100)])
+def test_recursion_in_floats_matches_it_in_high_precision(lam_t, s_max):
+    table = backorder_table(
+        SingleBaseSingleLRUInput(arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=s_max)
+    )
+    expected = paper_recursion(lam_t, s_max)
+
+    for column in expected.columns:
+        assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-9, abs=1e-9), column
+
+
+@pytest.mark.parametrize("lam_t", [709.0, 1000.0, 1e6])
+def test_table_is_refused_where_the_recursion_cannot_start(lam_t):
+    params = SingleBaseSingleLRUInput(arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=10)
+
+    with pytest.raises(ValueError, match="beyond the range of this recursion"):
+        backorder_table(params)
 
 
 def test_ebo_is_decreasing_and_nonnegative(params):

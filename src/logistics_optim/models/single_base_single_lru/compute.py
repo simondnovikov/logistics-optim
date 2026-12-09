@@ -7,6 +7,7 @@ equations (1.3)-(1.23).
 from __future__ import annotations
 
 import math
+import sys
 
 import pandas as pd
 
@@ -30,6 +31,15 @@ def backorder_table(params: SingleBaseSingleLRUInput) -> pd.DataFrame:
     vbo = [0.0] * (s_max + 1)
 
     p[0] = math.exp(-lam_t)
+    # The recursion has nothing to start from once exp(-lambda*T) drops below
+    # the smallest normal double: every p(s) would be 0 or imprecise, leaving
+    # shortage_prob at 1 and expected_backorders falling below zero.
+    if p[0] < sys.float_info.min:
+        raise ValueError(
+            f"arrival_rate * mean_repair_time = {lam_t:g} is beyond the range of this "
+            "recursion, which starts from exp(-arrival_rate * mean_repair_time) "
+            "(limit about 708)"
+        )
     r[0] = 1 - p[0]
     ebo[0] = lam_t
     vbo[0] = lam_t
