@@ -34,3 +34,7 @@ use the schemas and what each function computes.
   classic METRIC tradeoff curve) and `plot_metrics_vs_stock` (`p`,
   `shortage_prob`, `expected_backorders`, `backorder_variance` vs. `s`,
   log-scaled since all four decay towards zero).
+- `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
+  (`core_table` is `backorder_table`). As tables, the raw input is one sheet,
+  `item`, with a single row. `SingleBaseSingleLRURawInput.INPUT_PATHS` lists
+  the alternative column sets that can supply `arrival_rate`.

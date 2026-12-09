@@ -5,6 +5,9 @@ allocated via the Marginal Allocation Algorithm.
 Source: Section 2 of the paper.
 """
 
+from logistics_optim.registry import ModelSpec
+from logistics_optim.tabular import TabularLayout
+
 from .compute import (
     analytic_efficient_solutions,
     basket_for_availability_targets,
@@ -13,10 +16,23 @@ from .compute import (
     item_tables,
     optimal_solution,
 )
+from .plots import plot_efficient_curve, plot_stock_levels_by_item
 from .raw_schema import SingleBaseMultiLRURawInput, resolve
 from .schema import LRUItem, SingleBaseMultiLRUInput
 
+SPEC = ModelSpec(
+    name="single_base_multi_lru",
+    raw_input=SingleBaseMultiLRURawInput,
+    final_input=SingleBaseMultiLRUInput,
+    resolve=resolve,
+    core_table=analytic_efficient_solutions,
+    availability_baskets=basket_for_availability_targets,
+    plots={"efficient_curve": plot_efficient_curve, "stock_levels_by_item": plot_stock_levels_by_item},
+    tabular=TabularLayout(SingleBaseMultiLRURawInput, scalar_sheet="settings"),
+)
+
 __all__ = [
+    "SPEC",
     "LRUItem",
     "SingleBaseMultiLRUInput",
     "SingleBaseMultiLRURawInput",

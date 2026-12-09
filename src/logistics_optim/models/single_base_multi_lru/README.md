@@ -40,3 +40,8 @@ computes.
 - `plots.py` — `plot_efficient_curve` re-exported unchanged from Model 1;
   `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
   cost, showing how the algorithm spreads the budget across items.
+- `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
+  (`core_table` is `analytic_efficient_solutions`). As tables, the raw input
+  is two sheets: `items`, one row per LRU with Model 1's columns, and
+  `settings`, a single optional row holding `cost_cap` and
+  `number_of_systems`.
