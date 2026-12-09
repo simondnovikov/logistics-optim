@@ -11,8 +11,10 @@ from logistics_optim.models.single_base_single_lru import (
     backorder_table,
     basket_for_availability_targets,
     basket_for_target,
+    input_warnings,
     optimal_stock_level,
     resolve,
+    table_rows,
 )
 from logistics_optim.models.single_base_single_lru.plots import (
     plot_efficient_curve,
@@ -22,6 +24,13 @@ from logistics_optim.models.single_base_single_lru.plots import (
 
 def direct_pmf(lam_t: float, k: int) -> float:
     return math.exp(k * math.log(lam_t) - lam_t - math.lgamma(k + 1))
+
+
+def direct_tail(lam_t: float, s: int) -> tuple[float, float]:
+    """P(X > s) and E[(X - s)+] for X ~ Poisson(lam_t), summed term by term
+    over a tail long enough for any lam_t."""
+    ks = range(s + 1, s + 60 + int(14 * math.sqrt(lam_t)))
+    return sum(direct_pmf(lam_t, k) for k in ks), sum((k - s) * direct_pmf(lam_t, k) for k in ks)
 
 
 def direct_ebo(lam_t: float, s: int, n_terms: int = 60) -> float:
@@ -85,15 +94,72 @@ def test_recursion_in_floats_matches_it_in_high_precision(lam_t, s_max):
         assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-9, abs=1e-9), column
 
 
-@pytest.mark.parametrize("lam_t", [709.0, 1000.0, 1e6, 1e201])
-def test_table_is_refused_where_the_recursion_cannot_start(lam_t):
-    # a horizon this long could not be allocated: the refusal has to come first
-    params = SingleBaseSingleLRUInput(
-        arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=10**15, item_name="pump"
+def beyond_doubles(lam_t: float, max_stock_level: int | None = None) -> SingleBaseSingleLRUInput:
+    if max_stock_level is None:
+        max_stock_level = math.ceil(lam_t + 10 * math.sqrt(lam_t) + 10)
+    return SingleBaseSingleLRUInput(
+        arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=max_stock_level, item_name="pump"
     )
 
+
+@pytest.mark.parametrize("lam_t", [708.0, 709.0, 746.0, 2400.0, 50000.0])
+def test_table_matches_direct_computation_on_both_sides_of_the_double_range(lam_t):
+    table = backorder_table(beyond_doubles(lam_t))
+    sd = math.sqrt(lam_t)
+
+    assert table.loc[0, ["shortage_prob", "expected_backorders", "backorder_variance"]].tolist() == [1.0, lam_t, lam_t]
+    for s in [int(lam_t - 3 * sd), int(lam_t), int(lam_t + 3 * sd)]:
+        shortage_prob, ebo = direct_tail(lam_t, s)
+        assert table.loc[s, "shortage_prob"] == pytest.approx(shortage_prob, rel=1e-8)
+        assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-8)
+    assert (table["shortage_prob"].diff().dropna() <= 0).all()
+    assert table["backorder_variance"].iloc[-1] == pytest.approx(0, abs=1e-6)
+
+
+@pytest.mark.parametrize(("lam_t", "s_max"), [(709.0, 1100), (2400.0, 3000)])
+def test_recursion_beyond_the_double_range_matches_it_in_more_digits(lam_t, s_max):
+    table = backorder_table(beyond_doubles(lam_t, s_max))
+    expected = paper_recursion(lam_t, s_max)
+
+    for column in expected.columns:
+        assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-12, abs=1e-30), column
+
+
+@pytest.mark.parametrize("lam_t", [1e7, 1e18])
+def test_recursion_still_starts_far_beyond_the_double_range(lam_t):
+    table = backorder_table(beyond_doubles(lam_t, 3))
+
+    assert table["shortage_prob"].tolist() == [1.0] * 4
+    assert table["expected_backorders"].tolist() == [lam_t, lam_t - 1, lam_t - 2, lam_t - 3]
+
+
+@pytest.mark.parametrize("lam_t", [20.0, 2400.0])
+def test_table_with_no_room_for_it_fails_at_once(lam_t):
+    with pytest.raises(MemoryError):
+        backorder_table(beyond_doubles(lam_t, 10**15))
+
+
+@pytest.mark.parametrize("lam_t", [1e19, 1e201, 1e308])
+def test_table_is_refused_where_the_recursion_cannot_start_in_any_arithmetic(lam_t):
     with pytest.raises(ValueError, match="pump: .* beyond the range of this recursion"):
-        backorder_table(params)
+        backorder_table(beyond_doubles(lam_t, 3))
+
+
+@pytest.mark.parametrize("lam_t", [0.001, 20.0, 708.0])
+def test_no_warning_where_the_recursion_starts_in_doubles(lam_t):
+    assert input_warnings(beyond_doubles(lam_t)) == []
+
+
+@pytest.mark.parametrize("lam_t", [709.0, 2400.0])
+def test_warning_names_the_item_computed_in_more_digits(lam_t):
+    (warning,) = input_warnings(beyond_doubles(lam_t))
+
+    assert warning.startswith(f"pump: arrival_rate * mean_repair_time = {lam_t:g} is more than")
+    assert "50-digit arithmetic" in warning
+
+
+def test_table_rows_is_known_without_the_table(params):
+    assert table_rows(params) == len(backorder_table(params)) == 21
 
 
 def test_resolve_refuses_a_rate_that_is_not_finite_in_the_common_time_unit():

@@ -15,25 +15,37 @@ from ..single_base_single_lru.compute import (
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
 )
+from ..single_base_single_lru.compute import input_warnings as _item_warnings
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
-from .schema import SingleBaseMultiLRUInput
+from .schema import LRUItem, SingleBaseMultiLRUInput
+
+
+def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
+    return SingleBaseSingleLRUInput(
+        arrival_rate=item.arrival_rate,
+        mean_repair_time=item.mean_repair_time,
+        unit_cost=item.unit_cost,
+        max_stock_level=item.max_stock_level,
+        item_name=item.item_name,
+    )
+
+
+def table_rows(params: SingleBaseMultiLRUInput) -> int:
+    """The most rows `analytic_efficient_solutions` can have, known without
+    computing it: one step per stock level of every item, and step 0."""
+    return sum(item.max_stock_level for item in params.items) + 1
+
+
+def input_warnings(params: SingleBaseMultiLRUInput) -> list[str]:
+    """What a reader of this input's result has to be told: every item's
+    Model 1 limitations that apply without stopping the model."""
+    return [warning for item in params.items for warning in _item_warnings(_as_model_1(item))]
 
 
 def item_tables(params: SingleBaseMultiLRUInput) -> dict[str, pd.DataFrame]:
     """Each item's own Model 1-shaped backorder table (items are
     independent, so each is just Model 1 applied per item)."""
-    return {
-        item.item_name: backorder_table(
-            SingleBaseSingleLRUInput(
-                arrival_rate=item.arrival_rate,
-                mean_repair_time=item.mean_repair_time,
-                unit_cost=item.unit_cost,
-                max_stock_level=item.max_stock_level,
-                item_name=item.item_name,
-            )
-        )
-        for item in params.items
-    }
+    return {item.item_name: backorder_table(_as_model_1(item)) for item in params.items}
 
 
 def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
