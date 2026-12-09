@@ -21,12 +21,15 @@ from pydantic_core import PydanticUndefined
 class TabularProblem:
     """One reason a set of sheets could not become a raw input. `row` is the
     0-based position in the sheet's frame; `row`/`column` are None when the
-    problem concerns the whole row or sheet."""
+    problem concerns the whole row or sheet. `kind` is the Pydantic error
+    type (`missing`, `greater_than`, `missing_input_path`, ...), or
+    `unknown_column` / `row_count` for the checks made before validation."""
 
     sheet: str
     row: int | None
     column: str | None
     message: str
+    kind: str
 
     def __str__(self) -> str:
         where = self.sheet
@@ -35,6 +38,18 @@ class TabularProblem:
         if self.column is not None:
             where += f", column {self.column}"
         return f"{where}: {self.message}"
+
+
+@dataclass(frozen=True)
+class MissingInput:
+    """Data whose absence stops the model from running: adding the columns
+    of any one of `alternatives` supplies `target`. `rows` are the 0-based
+    frame positions lacking it; None means the sheet has no rows at all."""
+
+    sheet: str
+    target: str
+    alternatives: tuple[tuple[str, ...], ...]
+    rows: tuple[int, ...] | None
 
 
 class TabularInputError(ValueError):
@@ -144,7 +159,7 @@ class TabularLayout:
         for sheet, (_, columns) in self._sheet_models().items():
             frame = frames.get(sheet, pd.DataFrame())
             problems += [
-                TabularProblem(sheet, None, str(column), "unknown column")
+                TabularProblem(sheet, None, str(column), "unknown column", "unknown_column")
                 for column in frame.columns
                 if column not in columns
             ]
@@ -153,7 +168,7 @@ class TabularLayout:
                 data[sheet] = records
             elif len(records) > 1:
                 problems.append(
-                    TabularProblem(sheet, None, None, f"expected one row, found {len(records)}")
+                    TabularProblem(sheet, None, None, f"expected one row, found {len(records)}", "row_count")
                 )
             elif records:
                 data.update(records[0])
@@ -163,17 +178,45 @@ class TabularLayout:
         try:
             return self.raw_input.model_validate(data)
         except ValidationError as error:
-            raise TabularInputError(
-                [self._locate(e["loc"], e["msg"], positions) for e in error.errors()]
-            ) from error
+            raise TabularInputError([self._locate(e, positions) for e in error.errors()]) from error
 
-    def _locate(self, loc: tuple, message: str, positions: dict[str, list[int]]) -> TabularProblem:
-        message = message.removeprefix("Value error, ")
+    def _locate(self, error: Any, positions: dict[str, list[int]]) -> TabularProblem:
+        loc, kind = error["loc"], error["type"]
+        message = error["msg"].removeprefix("Value error, ")
         if loc and loc[0] in self.row_models:
             sheet = loc[0]
             row = positions[sheet][loc[1]] if len(loc) > 1 else None
             column = loc[2] if len(loc) > 2 else None
-            return TabularProblem(sheet, row, column, message)
+            return TabularProblem(sheet, row, column, message, kind)
         scalar_positions = positions.get(self.scalar_sheet, [])
         row = scalar_positions[0] if scalar_positions else None
-        return TabularProblem(self.scalar_sheet, row, loc[0] if loc else None, message)
+        return TabularProblem(self.scalar_sheet, row, loc[0] if loc else None, message, kind)
+
+    def missing_inputs(self, frames: dict[str, pd.DataFrame]) -> list[MissingInput]:
+        """What the sheets lack: required columns, and for each alternative
+        input path (the row model's `INPUT_PATHS`) with no complete path,
+        the columns still needed to complete each one."""
+        missing: dict[tuple[str, str, tuple[tuple[str, ...], ...]], list[int] | None] = {}
+        for sheet, (model, columns) in self._sheet_models().items():
+            required = [c for c in columns if model.model_fields[c].is_required()]
+            paths = getattr(model, "INPUT_PATHS", {})
+            records, positions = _records(frames.get(sheet, pd.DataFrame()))
+            if not records and (required or paths):
+                for column in required:
+                    missing[sheet, column, ((column,),)] = None
+                for target, alternatives in paths.items():
+                    missing[sheet, target, tuple(alternatives.values())] = None
+            for record, position in zip(records, positions):
+                for column in required:
+                    if column not in record:
+                        missing.setdefault((sheet, column, ((column,),)), []).append(position)
+                for target, alternatives in paths.items():
+                    if not any(all(c in record for c in path) for path in alternatives.values()):
+                        still_needed = tuple(
+                            tuple(c for c in path if c not in record) for path in alternatives.values()
+                        )
+                        missing.setdefault((sheet, target, still_needed), []).append(position)
+        return [
+            MissingInput(sheet, target, alternatives, None if rows is None else tuple(rows))
+            for (sheet, target, alternatives), rows in missing.items()
+        ]
