@@ -4,8 +4,8 @@ from pydantic import BaseModel, Field
 class SingleBaseSingleLRUInput(BaseModel):
     """Inputs for Model 1: one base, one repairable line-replaceable unit.
 
-    Field names follow the paper's own symbols in parentheses (see
-    Svanberg, Section 1).
+    Field names follow the paper's own symbols in parentheses (Svanberg,
+    Section 1).
     """
 
     arrival_rate: float = Field(
