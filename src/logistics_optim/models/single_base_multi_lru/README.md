@@ -25,7 +25,9 @@ computes.
     `arrival_rate * mean_repair_time` exceeds about 708 is tabulated in
     decimal arithmetic, and one beyond about `2.3e18` raises `ValueError`
     before any item is tabulated).
-  - `input_warnings(params)` — every item's Model 1 warnings.
+  - `input_warnings(params)` — every item's Model 1 warnings; raises
+    Model 1's `ValueError` for an item beyond its range, like
+    `item_tables` does.
   - `table_rows(params)` — the most rows `analytic_efficient_solutions` can
     have (one step per stock level of every item, plus step 0), without
     computing it; `cost_cap` may end the table earlier.
@@ -37,8 +39,9 @@ computes.
     `stock_level_<item_name>` column per item. `expected_backorders` is
     accumulated in doubles step by step from the items' total, whatever
     arithmetic the item tables came from, so it carries a rounding error
-    that grows with that total (about `3e-13` for a total near 1000,
-    `3e-12` near 20000) and can end slightly below zero.
+    that grows with that total and with the number of items (up to about
+    `1e-12` for a total near 1000, `4e-11` near 20000) and can end slightly
+    below zero.
   - `analytic_efficient_solutions(params)` — convenience wrapper:
     `efficient_solutions(item_tables(params), params.cost_cap)`.
   - `optimal_solution(table, backorder_cost)` — the efficient solution for a

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import sys
-from decimal import MAX_EMAX, MIN_EMIN, Context, Decimal, localcontext
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Any
 
 import pandas as pd
@@ -43,8 +43,11 @@ def _starts_in_doubles(lam_t: float) -> bool:
 
 
 def _decimal_context() -> Context:
-    # no traps, whatever the host application has set as its default
-    return Context(prec=DECIMAL_DIGITS, Emin=MIN_EMIN, Emax=MAX_EMAX, traps=[])
+    # every setting given: what is left out is copied from decimal.DefaultContext,
+    # which the host application may have changed
+    return Context(
+        prec=DECIMAL_DIGITS, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, capitals=1, clamp=0, flags=[], traps=[]
+    )
 
 
 def check_computable(params: SingleBaseSingleLRUInput) -> None:
