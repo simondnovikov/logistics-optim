@@ -24,8 +24,9 @@ for spec in list_models():
 spec = get_model("single_base_multi_lru")
 params = spec.resolve(raw)                 # raw is a spec.raw_input instance
 rows = spec.table_rows(params)             # size of the table, before computing it
-warnings = spec.input_warnings(params)     # limitations that apply but do not stop the model
+before = spec.precompute(raw, params)      # how it will be computed; ValueError if it cannot be
 table = spec.core_table(params)            # has cumulative_cost, expected_backorders
+after = spec.postcheck(params, table)      # what the table shows that its reader has to know
 baskets = spec.availability_baskets(table, 40, [0.80, 0.90, 0.95])
 figures = {name: plot(table) for name, plot in spec.plots.items()}
 ```
@@ -33,10 +34,21 @@ figures = {name: plot(table) for name, plot in spec.plots.items()}
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.
 
-A model's limitations come in two kinds. One that does not stop the model is
-a sentence in `input_warnings(params)`: the table is still computed, and
-whoever shows it should show the warning with it. One that does stop it
-makes `core_table` raise `ValueError` before computing anything.
+Every model records what it decides and finds, as `logistics_optim.checks.Check`s
+(stage, item, finding, decision, level):
+
+- `precompute(raw, params)` inspects the input before anything is computed
+  and decides how to compute it, for example in more digits where double
+  precision would fail. An input the model cannot be computed for at all
+  makes it, and `core_table`, raise `ValueError` before computing anything.
+- `postcheck(params, table)` inspects the computed table for values outside
+  their valid range. A finding is a warning that says what would remove it;
+  `suggests_raised_precision` marks the ones that computing the same model
+  with `raised_precision=True` (accepted by `core_table`, `precompute` and
+  `postcheck`) removes.
+
+Whoever shows a table should show the `warning`-level checks with it.
+`checks_frame(checks)` turns the record into a `DataFrame`.
 
 ## Raw input as tables
 

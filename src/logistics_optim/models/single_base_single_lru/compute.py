@@ -13,10 +13,24 @@ from typing import Any
 
 import pandas as pd
 
+from ...checks import Check, out_of_range
 from .schema import SingleBaseSingleLRUInput
 
-# Decimal digits the recursion is run in where it cannot start in doubles.
+# Decimal digits the recursion is run in at raised precision.
 DECIMAL_DIGITS = 50
+
+# arrival_rate * mean_repair_time above which the recursion runs at raised
+# precision, with a margin below the ~708 where doubles stop representing
+# its starting value exp(-arrival_rate * mean_repair_time)
+RAISED_PRECISION_ABOVE = 500.0
+
+_BOUNDS: dict[str, tuple[float | None, float | None]] = {
+    "p": (0.0, 1.0),
+    "shortage_prob": (0.0, 1.0),
+    "fill_rate": (0.0, 1.0),
+    "expected_backorders": (0.0, None),
+    "backorder_variance": (0.0, None),
+}
 
 
 def _recursion(lam_t: Any, p_0: Any, s_max: int) -> tuple[list, list, list, list]:
@@ -42,7 +56,7 @@ def _starts_in_doubles(lam_t: float) -> bool:
     return math.exp(-lam_t) >= sys.float_info.min
 
 
-def _decimal_context() -> Context:
+def decimal_context() -> Context:
     # every setting given: what is left out is copied from decimal.DefaultContext,
     # which the host application may have changed
     return Context(
@@ -54,7 +68,7 @@ def check_computable(params: SingleBaseSingleLRUInput) -> None:
     """`ValueError` if no table can be computed for this input: the
     recursion's starting value is not representable in either arithmetic."""
     lam_t = params.arrival_rate * params.mean_repair_time
-    context = _decimal_context()
+    context = decimal_context()
     if not _starts_in_doubles(lam_t) and not Decimal(-lam_t).exp(context).is_normal(context):
         raise ValueError(
             f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is beyond "
@@ -63,21 +77,70 @@ def check_computable(params: SingleBaseSingleLRUInput) -> None:
         )
 
 
-def input_warnings(params: SingleBaseSingleLRUInput) -> list[str]:
-    """What a reader of this input's table has to be told: the limitations
-    that apply to it without stopping the model. `ValueError` for an input
-    that does stop it."""
+def raised_precision_needed(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> bool:
+    """Whether `backorder_table` runs in `DECIMAL_DIGITS`-digit arithmetic."""
+    return raised_precision or params.arrival_rate * params.mean_repair_time > RAISED_PRECISION_ABOVE
+
+
+def precompute(
+    raw: object, params: SingleBaseSingleLRUInput, *, raised_precision: bool = False
+) -> list[Check]:
+    """How this input's table will be computed, as a record. `ValueError` if
+    it cannot be computed at all (`check_computable`)."""
     check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
-    if _starts_in_doubles(lam_t):
-        return []
+    if raised_precision:
+        return [
+            Check(
+                "precompute",
+                params.item_name,
+                "Raised precision was requested.",
+                f"The recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded to doubles.",
+                "info",
+            )
+        ]
+    if raised_precision_needed(params):
+        return [
+            Check(
+                "precompute",
+                params.item_name,
+                f"arrival_rate * mean_repair_time = {lam_t:g} is above {RAISED_PRECISION_ABOVE:g}: the recursion "
+                f"starts from exp(-{lam_t:g}), which double precision cannot represent beyond about 708.",
+                f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded "
+                "to doubles.",
+                "warning",
+            )
+        ]
     return [
-        (
-            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is more than the "
-            "recursion can start from in double precision (about 708); the table is computed "
-            f"with the same recursion in {DECIMAL_DIGITS}-digit arithmetic."
+        Check(
+            "precompute",
+            params.item_name,
+            f"arrival_rate * mean_repair_time = {lam_t:g} is at most {RAISED_PRECISION_ABOVE:g}.",
+            "The recursion is run in double precision.",
+            "info",
         )
     ]
+
+
+def postcheck(
+    params: SingleBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
+) -> list[Check]:
+    """What the computed table shows that its reader has to know: values
+    outside their valid range, with what would remove them."""
+    findings = out_of_range(table, _BOUNDS)
+    if not findings:
+        return [Check("postcheck", params.item_name, "Every value is within its valid range.", "", "info")]
+    if raised_precision_needed(params, raised_precision=raised_precision):
+        decision = (
+            "These entries lie below what the recursion resolves even in "
+            f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean; read them as zero, or lower max_stock_level."
+        )
+        return [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
+    decision = (
+        "This is rounding residue of double-precision arithmetic at stock levels where the true value is "
+        f"close to its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
+    )
+    return [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
 
 
 def table_rows(params: SingleBaseSingleLRUInput) -> int:
@@ -85,7 +148,9 @@ def table_rows(params: SingleBaseSingleLRUInput) -> int:
     return params.max_stock_level + 1
 
 
-def backorder_table(params: SingleBaseSingleLRUInput) -> pd.DataFrame:
+def backorder_table(
+    params: SingleBaseSingleLRUInput, *, raised_precision: bool = False, decimal_values: bool = False
+) -> pd.DataFrame:
     """Backorder/purchase table for stock levels s = 0..max_stock_level.
 
     Row s is the state after s units are owned; buying the s-th unit is what
@@ -93,31 +158,40 @@ def backorder_table(params: SingleBaseSingleLRUInput) -> pd.DataFrame:
     purchase order (this is the single-item degenerate case of the general
     "which item to buy next" sequence later models will produce).
 
-    The recursion starts from exp(-lambda*T). Where that is not a normal
-    double it is run in `DECIMAL_DIGITS`-digit arithmetic instead and the
-    results are rounded to doubles (`input_warnings` says so); where it is
-    not representable even then, `ValueError` (`check_computable`).
+    The recursion starts from exp(-lambda*T). Above
+    `RAISED_PRECISION_ABOVE`, or with `raised_precision`, it is run in
+    `DECIMAL_DIGITS`-digit arithmetic and the results are rounded to doubles
+    (`precompute` records which); `decimal_values` keeps them as `Decimal`
+    instead. Where the starting value is not representable even then,
+    `ValueError` (`check_computable`).
     """
     check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
     s_max = params.max_stock_level
 
-    if _starts_in_doubles(lam_t):
+    if not raised_precision_needed(params, raised_precision=raised_precision):
         p, r, ebo, vbo = _recursion(lam_t, math.exp(-lam_t), s_max)
     else:
-        with localcontext(_decimal_context()):
-            p, r, ebo, vbo = (
-                [float(value) for value in column]
-                for column in _recursion(Decimal(lam_t), Decimal(-lam_t).exp(), s_max)
-            )
+        with localcontext(decimal_context()):
+            columns = _recursion(Decimal(lam_t), Decimal(-lam_t).exp(), s_max)
+            fill = [1 - x for x in columns[1]]
+        if not decimal_values:
+            columns = tuple([float(value) for value in column] for column in columns)
+            fill = [float(value) for value in fill]
+        p, r, ebo, vbo = columns
+        return _table(params, p, r, fill, ebo, vbo)
+    return _table(params, p, r, [1 - x for x in r], ebo, vbo)
 
+
+def _table(params: SingleBaseSingleLRUInput, p: list, r: list, fill: list, ebo: list, vbo: list) -> pd.DataFrame:
+    s_max = params.max_stock_level
     stock_level = pd.RangeIndex(s_max + 1, name="stock_level")
     return pd.DataFrame(
         {
             "item": params.item_name,
             "p": p,
             "shortage_prob": r,
-            "fill_rate": [1 - x for x in r],
+            "fill_rate": fill,
             "expected_backorders": ebo,
             "backorder_variance": vbo,
             "unit_cost": params.unit_cost,
