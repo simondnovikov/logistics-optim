@@ -235,6 +235,27 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
     assert resolved.cost_cap == pytest.approx(expected_cost_cap)
 
 
+def test_a_refusal_while_resolving_an_item_names_the_item():
+    pump = SingleBaseSingleLRURawInput(
+        arrival_rate=1.0, mean_repair_time=10.0, unit_cost=10.0, max_stock_level=5, item_name="pump"
+    )
+    # the derived arrival rate underflows to 0, which the final input refuses
+    valve = SingleBaseSingleLRURawInput(
+        number_of_systems=40,
+        utilization_per_system=1e-300,
+        mtbr_hours=1e308,
+        mean_repair_time=10.0,
+        unit_cost=10.0,
+        max_stock_level=5,
+        item_name="valve",
+    )
+
+    with pytest.raises(ValidationError) as caught:
+        resolve(SingleBaseMultiLRURawInput(items=[pump, valve]))
+
+    assert [error["loc"] for error in caught.value.errors()] == [("items", 1, "arrival_rate")]
+
+
 def with_rotor(arrival_rate: float, max_stock_level: int) -> SingleBaseMultiLRUInput:
     items = [
         LRUItem(item_name="pump", arrival_rate=2.0, mean_repair_time=1.0, unit_cost=10.0, max_stock_level=5),

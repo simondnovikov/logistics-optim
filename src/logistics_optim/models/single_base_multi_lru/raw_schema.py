@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from collections import Counter
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_core import PydanticCustomError
 
 from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
 from ..single_base_single_lru.raw_schema import resolve as resolve_item
+from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
 from .schema import LRUItem, SingleBaseMultiLRUInput
 
 
@@ -54,11 +55,26 @@ class SingleBaseMultiLRURawInput(BaseModel):
         return items
 
 
+def _resolve_item(index: int, item: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
+    """Model 1's `resolve()`, with a refusal located at the item, as a
+    validation error of the raw input would be."""
+    try:
+        return resolve_item(item)
+    except ValidationError as error:
+        raise ValidationError.from_exception_data(
+            error.title,
+            [
+                {"type": e["type"], "loc": ("items", index, *e["loc"]), "input": e["input"], "ctx": e.get("ctx", {})}
+                for e in error.errors()
+            ],
+        ) from error
+
+
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
     """Resolve each item via Model 1's `resolve()`, then assemble the
     Model 2 input, auto-computing `cost_cap` (sum of each item's own
     generous-horizon cost) if omitted."""
-    resolved_items = [resolve_item(item) for item in raw.items]
+    resolved_items = [_resolve_item(index, item) for index, item in enumerate(raw.items)]
 
     cost_cap = raw.cost_cap
     if cost_cap is None:
