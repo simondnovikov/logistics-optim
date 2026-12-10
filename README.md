@@ -72,8 +72,8 @@ one per sheet (no file I/O — read and write the frames however you like):
 - `to_frames(raw)` / `from_frames(frames)` — the conversion itself.
 
 A `list` field of the raw input becomes a sheet with one row per element
-(Model 2: `items`); the remaining fields are the columns of a single-row
-sheet (Model 1: `items`, Model 2: `settings`). A sheet that lists the same
+(Model 2: `items`; Model 3: `items`, `bases`); the remaining fields are the
+columns of a single-row sheet (Model 1: `items`, Models 2 and 3: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
 schema defaults; sheet and column names are matched ignoring case and
@@ -105,6 +105,17 @@ for result in check_eligibility(frames):       # frames: {sheet name: DataFrame}
     for problem in result.problems:             # invalid values, wrong row count, ...
         print(problem)
 ```
+
+One set of tables can hold every model's data. A column that another
+registered model reads on the same sheet is ignored for a model that does
+not (a `settings` sheet holding Model 3's transport times can still run
+Model 2); a column that no model reads is reported as `unknown_column`, as
+it is most likely a typo. To read such tables for one model, use
+`read_frames(spec, frames)` from `logistics_optim.eligibility` rather than
+`spec.tabular.from_frames(frames)`, which rejects every column the model
+does not read: a model that `check_eligibility` says can run is one whose
+`read_frames` succeeds. `own_columns(spec, frames)` gives the tables it
+reads.
 
 Each `missing` entry names what is absent and every alternative way to supply
 it: for an arrival rate with only a utilization given, `alternatives` is

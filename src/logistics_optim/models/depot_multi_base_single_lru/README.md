@@ -1,0 +1,191 @@
+# Model 3: a central depot and several bases, one LRU
+
+One type of repairable item ("LRU") held at a central depot, which has the
+only workshop, and at several bases, which send their defect units to it.
+The result is the efficient curve: for every number of spares bought, the
+best split between the depot and the bases, and which of those splits are
+efficient. This file documents the code in this directory — how to use the
+schemas and what each function computes.
+
+## Final input (`schema.py`)
+
+`DepotMultiBaseSingleLRUInput`, every time in the time unit of the arrival
+rates:
+
+- `item_name` — label for the LRU.
+- `unit_cost` — cost of one spare, the same at the depot and every base.
+- `mean_repair_time` — expected repair time at the depot workshop.
+- `transport_time_base_to_depot` — time to send a defect unit from a base
+  to the depot; may be 0.
+- `transport_time_depot_to_base` — time to send a functioning unit from the
+  depot to a base; may be 0.
+- `bases` — at least one `Base`: `base_name` and the `arrival_rate` of
+  defects at that base. Names are unique, and none may be `depot`, which
+  names the depot's column in the result.
+- `cost_cap` — the table covers every total number of spares up to the
+  largest one costing at most this.
+- `approximation` — `vari-metric` (default) or `metric`: the distribution
+  taken for the number of units in a base's pipeline (see `base_tables`).
+- `number_of_systems` — optional fleet size across all bases, used only by
+  availability-target lookups.
+
+## Raw input (`raw_schema.py`)
+
+`DepotMultiBaseSingleLRURawInput` and `resolve()`. As tables it is three
+sheets:
+
+- `items` — exactly one `ItemRawInput` row: `item_name`, `unit_cost`,
+  `mean_repair_time` and `mean_repair_time_unit`, the same columns as Models
+  1 and 2 have on their `items` sheet.
+- `bases` — one `BaseRawInput` row per base: `base_name`, and the base's
+  arrival rate in any of Model 1's four ways, with Model 1's column names,
+  units and meaning (`INPUT_PATHS` is Model 1's). `number_of_systems` here
+  is the fleet at that base. `as_model_1()` turns the row into Model 1's
+  raw input, with placeholder repair time and cost; the arrival rate is
+  Model 1's `arrival_rate_from_path`, and `path_checks()` is Model 1's.
+- `settings` — one row: both transport times, each with its own `_unit`
+  column; `cost_cap`; `approximation`, read in any letter case;
+  `number_of_systems`.
+
+`resolve()` converts every time to days and every rate to per day. When
+`cost_cap` is omitted it is the cost of Model 1's `default_max_stock_level`
+for the whole fleet's pipeline with no stock at the depot. When
+`number_of_systems` is omitted and every base gives its fleet, it is their
+sum.
+
+## Computation (`compute.py`)
+
+- `max_total_stock(params)` — the largest number of spares, depot and bases
+  together, costing at most `cost_cap`; a cap within `COST_CAP_TOLERANCE`
+  (a billionth of a spare) of a whole number of spares' cost buys that number.
+  `table_rows(params)` is one more, computed without the table.
+- `depot_arrival_rate(params)` — the bases' arrival rates added up.
+- `depot_time(params)` — transport to the depot plus repair there.
+- `depot_table(params, *, raised_precision=False)` — Model 1's
+  `backorder_table` for the depot's pipeline, for every depot stock up to
+  `max_total_stock`. Its `expected_backorders` and `backorder_variance` are
+  the depot's backorders' mean and variance.
+- `pipeline_moments(params, depot_ebo, depot_vbo)` — for one depot stock,
+  each base's pipeline mean, variance and pipeline time, in the arithmetic
+  of the depot values given (`float` or `Decimal`).
+- `negative_binomial_table(name, mean, ratio, unit_cost, max_stock_level)`
+  — a base's backorder table (`p`, `shortage_prob`, `expected_backorders`,
+  `unit_cost`, `cumulative_cost`, index `stock_level`) when its pipeline is
+  negative binomial with this mean and variance-to-mean `ratio`, above 1.
+- `empty_pipeline_table(name, mean, unit_cost, max_stock_level)` — the same
+  table for a pipeline that holds nothing: no backorders at any stock.
+- `base_tables(params, depot_stock, depot_ebo, depot_vbo, *,
+  raised_precision=False)` — every base's backorder table for each base
+  stock the remaining budget allows. Which distribution a base's pipeline
+  takes:
+    - Poisson under `metric`, and under `vari-metric` when the depot holds no
+      stock: Model 1's `backorder_table` with the base's arrival rate and its
+      pipeline time.
+    - Negative binomial (`negative_binomial_table`) under `vari-metric` when
+      the depot holds stock.
+    - Poisson again, the negative binomial's limit, where the variance-to-mean
+      ratio comes out at most 1 although the depot holds stock: the depot
+      then holds so much that its backorders' variance and mean no longer
+      differ in the arithmetic used (`postcheck` reports it).
+    - Empty (`empty_pipeline_table`) where the pipeline mean is not positive:
+      no transport time from the depot, and the depot's expected backorders
+      at or below zero in the arithmetic used (`postcheck` reports it).
+- `fixed_depot_solutions(params, depot_stock, *, raised_precision=False)`
+  — the allocation over the bases with the depot's stock held fixed: Model
+  2's `efficient_solutions` on `base_tables`. One row per total stock
+  (index `total_stock`), with columns:
+    - `stock_level_depot` and one `stock_level_<base_name>` per base;
+    - `base_purchased` and `marginal_value`, Model 2's `item_purchased` and
+      quotient;
+    - `cumulative_cost` and `expected_backorders`, the bases' total;
+    - `depot_expected_backorders` and `depot_backorder_variance`.
+- `restricted_curves(params, *, raised_precision=False)` — those tables for
+  every depot stock from 0 up, one at a time (a generator: they are not all
+  held at once).
+- `efficient_curve(restricted)` — the core algorithm. It takes the
+  restricted curves, not the schema, so it runs on tables computed any
+  other way. At each total stock it keeps the row with the fewest expected
+  backorders (of equal ones, the first given, which is the least depot
+  stock) and drops `base_purchased` and `marginal_value`, since consecutive
+  rows may come from different depot stocks. Its `efficient` column says
+  whether the row's point (cost, expected backorders) lies on the
+  southwestern boundary of the convex hull of all of them: a vertex, or on
+  an edge within `COLLINEAR_TOLERANCE`, from total stock 0 to the first row
+  with the fewest expected backorders.
+- `analytic_efficient_curve(params, *, raised_precision=False)` —
+  `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
+  It has a row for every total stock, not only the efficient ones: a row
+  that is not efficient is still the cheapest split found for its expected
+  backorders.
+- `basket_for_target` — re-exported unchanged from Model 1.
+- `basket_for_availability_targets(table, number_of_systems,
+  availability_targets)` — Model 1's function of the same name on the full
+  table, with availability counted from the bases' expected backorders and
+  its `stock_level` column renamed to `total_stock`: for each target, the
+  cheapest total stock whose best split meets it, which need not be an
+  efficient row.
+
+## Range, precision and checks
+
+`pipeline_means(params)` gives the largest mean each pipeline has: the
+depot's, and each base's with no stock at the depot. Every pipeline
+distribution's recursion starts from its probability of zero, which is no
+smaller than the exponential of minus that mean.
+
+- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE`, Model 1's), the
+  whole computation runs in doubles, with Model 1's and Model 2's rounding
+  behaviour: at the default `cost_cap` the last rows' expected backorders
+  can be slightly negative, near `-1e-15`.
+- Above 500, or with `raised_precision=True`, it runs in 50-digit decimal
+  arithmetic (`DECIMAL_DIGITS`): the depot and base tables keep their
+  `Decimal` values, Model 2's running totals are kept in decimal, and the
+  results are rounded to doubles. `raised_precision_needed(params, *,
+  raised_precision=False)` says which. A base's pipeline time is passed to
+  Model 1's `backorder_table` as a double, so it carries a relative error
+  of about `1e-16` either way.
+- Beyond a mean of about `2.3e18` the starting probability is not
+  representable in that arithmetic either: `check_computable(params)`
+  raises `ValueError` naming the depot or the base, before anything is
+  computed. `analytic_efficient_curve`, `restricted_curves`,
+  `fixed_depot_solutions` and `precompute` call it.
+- Time and memory grow with the square of `max_total_stock` times the
+  number of bases (one allocation over the bases per depot stock): about a
+  second for the example's 88 rows and three bases.
+
+`precompute(raw, params, *, raised_precision=False)` records the bases'
+input path checks (Model 1's, under the base's name) when `raw` has them; a
+`warning` for the depot and each base whose largest mean is above 500, or
+one `info` check saying the computation runs in doubles or, when asked, in
+decimal; and an `info` check naming the approximation.
+
+`postcheck(params, table, *, raised_precision=False)` gives a `warning` for
+each of:
+
+- `expected_backorders`, `depot_expected_backorders` or
+  `depot_backorder_variance` below zero;
+- `expected_backorders` going up with the total stock;
+- under `vari-metric`, rows where the depot holds stock but
+  `depot_backorder_variance` is not above `depot_expected_backorders`
+  (where the Poisson limit was used);
+- with no transport time from the depot, rows where the depot holds stock
+  but `depot_expected_backorders` is not above zero (where the bases'
+  pipelines were taken as empty).
+
+It suggests raised precision when the table was computed in doubles, and
+gives one `info` check when it finds nothing.
+
+## Plots, example, registry
+
+- `plots.py` — `plot_efficient_curve` (every row as a point, the efficient
+  rows joined as the efficient curve) and `plot_stock_levels_by_location`
+  (Model 2's `plot_stock_levels_by_item` over the depot's and the bases'
+  stock columns).
+- `example.py` — `EXAMPLE`, one filled-in raw input (three bases, 36
+  systems, the 80% target needing stock at the depot and at every base),
+  the one in `examples/depot_multi_base_single_lru.xlsx`; it is
+  `SPEC.example`.
+- `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
+  (`core_table` is `analytic_efficient_curve`), with the `items`, `bases`
+  and `settings` sheets above.
+
+Several LRU types at a depot and its bases are not covered here.

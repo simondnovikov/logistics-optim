@@ -1,0 +1,556 @@
+import itertools
+import math
+
+import pandas as pd
+import pytest
+from e2e_helpers import write_end_to_end_outputs
+from pydantic import ValidationError
+
+from logistics_optim.models.depot_multi_base_single_lru import (
+    EXAMPLE,
+    Base,
+    BaseRawInput,
+    DepotMultiBaseSingleLRUInput,
+    DepotMultiBaseSingleLRURawInput,
+    ItemRawInput,
+    analytic_efficient_curve,
+    base_tables,
+    basket_for_availability_targets,
+    compute,
+    depot_table,
+    efficient_curve,
+    fixed_depot_solutions,
+    max_total_stock,
+    negative_binomial_table,
+    pipeline_moments,
+    postcheck,
+    precompute,
+    resolve,
+    restricted_curves,
+    table_rows,
+)
+from logistics_optim.models.depot_multi_base_single_lru.plots import (
+    plot_efficient_curve,
+    plot_stock_levels_by_location,
+)
+from logistics_optim.models.single_base_single_lru import (
+    SingleBaseSingleLRUInput,
+    backorder_table,
+)
+from logistics_optim.registry import get_model
+from logistics_optim.tabular import TabularInputError
+
+
+def poisson_pmf(mean: float, k: int) -> float:
+    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
+
+
+def negative_binomial_pmf(mean: float, ratio: float, k: int) -> float:
+    """Number of failures before r = mean / (ratio - 1) successes of
+    probability 1 / ratio: mean `mean`, variance `ratio * mean`."""
+    r = mean / (ratio - 1)
+    return math.exp(
+        math.lgamma(k + r) - math.lgamma(r) - math.lgamma(k + 1) - r * math.log(ratio) + k * math.log1p(-1 / ratio)
+    )
+
+
+def tail_moments(pmf, s: int, terms: int = 400) -> tuple[float, float, float]:
+    """P(X > s), E[(X - s)+] and Var[(X - s)+], summed term by term."""
+    ks = range(s + 1, s + terms)
+    shortage = sum(pmf(k) for k in ks)
+    ebo = sum((k - s) * pmf(k) for k in ks)
+    second = sum((k - s) ** 2 * pmf(k) for k in ks)
+    return shortage, ebo, second - ebo**2
+
+
+def small(approximation: str = "vari-metric", cost_cap: float = 7.0) -> DepotMultiBaseSingleLRUInput:
+    return DepotMultiBaseSingleLRUInput(
+        unit_cost=1.0,
+        mean_repair_time=3.0,
+        transport_time_base_to_depot=1.0,
+        transport_time_depot_to_base=1.0,
+        bases=[Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=0.3)],
+        cost_cap=cost_cap,
+        approximation=approximation,
+    )
+
+
+def direct_base_ebo(params: DepotMultiBaseSingleLRUInput, depot_stock: int, base: Base, stock: int) -> float:
+    """EBO_j(s_0, s_j) from the source's definitions, by direct summation:
+    the depot's backorders, the binomial split of them to the base (3.3)-(3.6),
+    and the base's pipeline distribution."""
+    lam_0 = sum(b.arrival_rate for b in params.bases)
+    depot_mean = lam_0 * (params.transport_time_base_to_depot + params.mean_repair_time)
+    _, ebo_0, vbo_0 = tail_moments(lambda k: poisson_pmf(depot_mean, k), depot_stock)
+    share = base.arrival_rate / lam_0
+    in_transit = base.arrival_rate * params.transport_time_depot_to_base
+    mean = in_transit + share * ebo_0
+    variance = in_transit + share * (1 - share) * ebo_0 + share**2 * vbo_0
+    if params.approximation == "metric" or depot_stock == 0:
+        return tail_moments(lambda k: poisson_pmf(mean, k), stock)[1]
+    return tail_moments(lambda k: negative_binomial_pmf(mean, variance / mean, k), stock)[1]
+
+
+def test_depot_table_is_the_poisson_pipeline_of_all_bases():
+    params = small()
+    table = depot_table(params)
+
+    assert list(table.index) == list(range(max_total_stock(params) + 1))
+    for s in table.index:
+        _, ebo, vbo = tail_moments(lambda k: poisson_pmf(0.8 * 4.0, k), s)
+        assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-12)
+        assert table.loc[s, "backorder_variance"] == pytest.approx(vbo, rel=1e-9)
+
+
+@pytest.mark.parametrize("depot_stock", [0, 1, 3, 6])
+def test_pipeline_moments_match_the_binomial_split_of_depot_backorders(depot_stock):
+    params = small()
+    depot = depot_table(params)
+
+    moments = pipeline_moments(
+        params, depot.loc[depot_stock, "expected_backorders"], depot.loc[depot_stock, "backorder_variance"]
+    )
+
+    _, ebo_0, vbo_0 = tail_moments(lambda k: poisson_pmf(3.2, k), depot_stock)
+    for base in params.bases:
+        share = base.arrival_rate / 0.8
+        mean = base.arrival_rate * 1.0 + share * ebo_0
+        variance = base.arrival_rate * 1.0 + share * (1 - share) * ebo_0 + share**2 * vbo_0
+        assert moments.loc[base.base_name, "mean"] == pytest.approx(mean, rel=1e-12)
+        assert moments.loc[base.base_name, "variance"] == pytest.approx(variance, rel=1e-9)
+    if depot_stock == 0:
+        # (3.13): with no stock at the depot, variance and mean are both lambda_j (T_db + T_bd + T_rep)
+        expected = [base.arrival_rate * 5.0 for base in params.bases]
+        assert moments["mean"].tolist() == pytest.approx(expected)
+        assert moments["variance"].tolist() == pytest.approx(expected)
+    else:
+        assert (moments["variance"] > moments["mean"]).all()
+
+
+@pytest.mark.parametrize(("mean", "ratio"), [(0.7, 1.3), (4.0, 2.5), (25.0, 1.05)])
+def test_negative_binomial_table_matches_its_pmf_summed_directly(mean, ratio):
+    table = negative_binomial_table("x", mean, ratio, 10.0, 40)
+
+    for s in table.index:
+        pmf = negative_binomial_pmf(mean, ratio, s)
+        shortage, ebo, _ = tail_moments(lambda k: negative_binomial_pmf(mean, ratio, k), s)
+        assert table.loc[s, "p"] == pytest.approx(pmf, rel=1e-10, abs=1e-300)
+        # the recursion's subtractions leave an absolute residue near 1e-14
+        assert table.loc[s, "shortage_prob"] == pytest.approx(shortage, rel=1e-8, abs=1e-13)
+        assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-8, abs=1e-13)
+    assert table["cumulative_cost"].tolist() == [10.0 * s for s in table.index]
+
+
+def test_negative_binomial_table_tends_to_poisson_as_the_ratio_tends_to_one():
+    poisson = backorder_table(
+        SingleBaseSingleLRUInput(arrival_rate=4.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=20)
+    )
+    near = negative_binomial_table("x", 4.0, 1 + 1e-9, 1.0, 20)
+
+    for column in ("p", "shortage_prob", "expected_backorders"):
+        assert near[column].tolist() == pytest.approx(poisson[column].tolist(), rel=1e-6, abs=1e-15)
+
+
+def test_vari_metric_is_metric_when_the_depot_holds_no_stock():
+    vari = fixed_depot_solutions(small("vari-metric"), 0)
+    metric = fixed_depot_solutions(small("metric"), 0)
+
+    pd.testing.assert_frame_equal(vari, metric)
+    assert not fixed_depot_solutions(small("vari-metric"), 2).equals(fixed_depot_solutions(small("metric"), 2))
+
+
+def test_a_variance_ratio_at_most_one_with_depot_stock_takes_the_poisson_limit():
+    params = small()
+    tables = base_tables(params, 2, 0.4, 0.4)
+
+    for base in params.bases:
+        poisson = backorder_table(
+            SingleBaseSingleLRUInput(
+                arrival_rate=base.arrival_rate,
+                mean_repair_time=1.0 + 0.4 / 0.8,
+                unit_cost=1.0,
+                max_stock_level=5,
+                item_name=base.base_name,
+            )
+        )
+        pd.testing.assert_frame_equal(tables[base.base_name], poisson)
+
+
+@pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
+def test_each_row_is_the_sum_of_its_bases_expected_backorders(approximation):
+    params = small(approximation)
+    for restricted in restricted_curves(params):
+        depot_stock = int(restricted["stock_level_depot"].iloc[0])
+        for total, row in restricted.iterrows():
+            assert row["cumulative_cost"] == total * params.unit_cost
+            assert sum(row[f"stock_level_{b.base_name}"] for b in params.bases) == total - depot_stock
+            direct = sum(
+                direct_base_ebo(params, depot_stock, b, row[f"stock_level_{b.base_name}"]) for b in params.bases
+            )
+            assert row["expected_backorders"] == pytest.approx(direct, rel=1e-9)
+
+
+def brute_force(params: DepotMultiBaseSingleLRUInput) -> dict[int, float]:
+    """The fewest expected backorders over every split of each total stock."""
+    ebo = {
+        (s_0, b.base_name, s): direct_base_ebo(params, s_0, b, s)
+        for s_0 in range(max_total_stock(params) + 1)
+        for b in params.bases
+        for s in range(max_total_stock(params) + 1 - s_0)
+    }
+    best: dict[int, float] = {}
+    for split in itertools.product(range(max_total_stock(params) + 1), repeat=len(params.bases) + 1):
+        total = sum(split)
+        if total <= max_total_stock(params):
+            value = sum(ebo[split[0], b.base_name, s] for b, s in zip(params.bases, split[1:], strict=True))
+            best[total] = min(best.get(total, math.inf), value)
+    return best
+
+
+def southwest_boundary(y: list[float]) -> list[bool]:
+    """A point (i, y[i]) is on the southwestern boundary when it lies on or
+    below every segment between a point to its left and one to its right,
+    and no point before it is lower or as low."""
+    n = len(y)
+    end = y.index(min(y))
+    return [
+        i <= end
+        and all(
+            y[i] <= y[j] + (y[k] - y[j]) * (i - j) / (k - j) + 1e-12 for j in range(i) for k in range(i + 1, n)
+        )
+        for i in range(n)
+    ]
+
+
+@pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
+def test_efficient_curve_is_the_brute_force_best_split_and_its_lower_convex_hull(approximation):
+    params = small(approximation)
+    table = analytic_efficient_curve(params)
+    best = brute_force(params)
+
+    assert list(table.index) == sorted(best)
+    assert table["expected_backorders"].tolist() == pytest.approx([best[t] for t in sorted(best)], rel=1e-9)
+    assert table["efficient"].tolist() == southwest_boundary([best[t] for t in sorted(best)])
+    assert table["efficient"].iloc[0]
+
+
+def test_efficient_curve_prefers_the_least_depot_stock_among_equal_splits():
+    first = pd.DataFrame(
+        {"stock_level_depot": [0, 0], "cumulative_cost": [0.0, 1.0], "expected_backorders": [3.0, 2.0]},
+        index=pd.Index([0, 1], name="total_stock"),
+    )
+    second = pd.DataFrame(
+        {"stock_level_depot": [1, 1], "cumulative_cost": [1.0, 2.0], "expected_backorders": [2.0, 0.5]},
+        index=pd.Index([1, 2], name="total_stock"),
+    )
+
+    table = efficient_curve([first, second])
+
+    assert table["stock_level_depot"].tolist() == [0, 0, 1]
+    assert table["efficient"].tolist() == [True, False, True]
+
+
+def test_a_point_on_an_edge_of_the_hull_is_efficient():
+    points = pd.DataFrame(
+        {
+            "stock_level_depot": [0, 0, 0, 0],
+            "cumulative_cost": [0.0, 1.0, 2.0, 3.0],
+            "expected_backorders": [3.0, 2.0, 1.0 + 1e-15, 0.0],
+        },
+        index=pd.Index([0, 1, 2, 3], name="total_stock"),
+    )
+
+    assert efficient_curve([points])["efficient"].tolist() == [True, True, True, True]
+    above = points.assign(expected_backorders=[3.0, 2.0, 1.01, 0.0])
+    assert efficient_curve([above])["efficient"].tolist() == [True, True, False, True]
+
+
+def test_example_needs_stock_at_the_depot_and_every_base_for_the_lowest_target():
+    params = resolve(EXAMPLE)
+    table = analytic_efficient_curve(params)
+
+    lowest = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.80]).iloc[0]
+
+    assert lowest["stock_level_depot"] > 0
+    assert all(lowest[f"stock_level_{base.base_name}"] > 0 for base in params.bases)
+    assert lowest["total_stock"] == lowest.filter(like="stock_level_").sum()
+
+
+def test_availability_baskets_are_the_cheapest_total_stock_meeting_each_target():
+    params = resolve(EXAMPLE)
+    table = analytic_efficient_curve(params)
+
+    baskets = basket_for_availability_targets(table, 36, [0.8, 0.9, 0.95])
+
+    for target, row in baskets.iterrows():
+        meets = table[1 - table["expected_backorders"] / 36 >= target]
+        assert row["total_stock"] == meets.index[0]
+    assert "stock_level" not in baskets.columns
+    assert baskets["cumulative_cost"].is_monotonic_increasing
+
+
+def test_raised_precision_agrees_with_doubles():
+    params = small(cost_cap=12.0)
+
+    doubles = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
+
+    assert raised["expected_backorders"].dtype == float
+    assert raised["expected_backorders"].tolist() == pytest.approx(doubles["expected_backorders"].tolist(), abs=1e-13)
+    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
+
+
+def test_precompute_records_double_precision_and_the_approximation():
+    checks = precompute(None, small())
+
+    assert [(check.item, check.level) for check in checks] == [("all", "info"), ("all bases", "info")]
+    assert checks[0].decision == "The computation is run in double precision."
+    assert "VARI-METRIC" in checks[1].decision
+    assert "METRIC" in precompute(None, small("metric"))[1].decision
+
+
+def test_precompute_records_raised_precision_on_request():
+    (check, _) = precompute(None, small(), raised_precision=True)
+
+    assert (check.finding, check.level) == ("Raised precision was requested.", "info")
+
+
+def test_a_pipeline_above_the_threshold_is_computed_in_decimals_and_warned_about_by_name():
+    params = small(cost_cap=3.0).model_copy(
+        update={"bases": [Base(base_name="a", arrival_rate=150.0), Base(base_name="b", arrival_rate=0.3)]}
+    )
+
+    warnings = [check for check in precompute(None, params) if check.level == "warning"]
+    table = analytic_efficient_curve(params)
+
+    # depot: 150.3 * 4; base a: 150 * 5 with no stock at the depot
+    assert [check.item for check in warnings] == ["depot", "a"]
+    assert str(warnings[0]).startswith("depot: The mean number of units in its pipeline is 601.2, above 500.")
+    assert table.loc[0, "expected_backorders"] == pytest.approx(150.3 * 5.0)
+    assert (table["expected_backorders"].diff().dropna() < 0).all()
+
+
+@pytest.mark.parametrize("function", [analytic_efficient_curve, lambda params: precompute(None, params)])
+def test_a_pipeline_beyond_any_arithmetic_is_refused_by_name_before_anything_is_computed(monkeypatch, function):
+    def computed(*args, **kwargs):
+        raise AssertionError("a table was computed")
+
+    monkeypatch.setattr(compute, "backorder_table", computed)
+    params = small(cost_cap=2.0).model_copy(
+        update={"bases": [Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=1e18)]}
+    )
+
+    with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, .* beyond the range"):
+        function(params)
+
+
+def test_postcheck_flags_a_negative_total_and_suggests_raised_precision():
+    params = small()
+    table = analytic_efficient_curve(params)
+    table.loc[table.index[-1], "expected_backorders"] = -1e-15
+
+    (check,) = postcheck(params, table)
+
+    assert check.level == "warning" and check.suggests_raised_precision
+    assert check.finding.startswith("expected_backorders is outside its valid range (at least 0) in 1 of 8 rows")
+    (raised,) = postcheck(params, table, raised_precision=True)
+    assert raised.level == "warning" and not raised.suggests_raised_precision
+
+
+def test_postcheck_flags_rows_where_the_depot_variance_is_not_above_its_mean():
+    params = small()
+    table = analytic_efficient_curve(params)
+    table.loc[5, "depot_backorder_variance"] = table.loc[5, "depot_expected_backorders"]
+
+    (check,) = postcheck(params, table)
+
+    assert check.finding.startswith("depot_backorder_variance is not above depot_expected_backorders in 1 of 8 rows")
+    assert postcheck(params.model_copy(update={"approximation": "metric"}), table)[0].level == "info"
+
+
+def test_postcheck_flags_a_total_that_goes_up():
+    params = small()
+    table = analytic_efficient_curve(params)
+    table.loc[4, "expected_backorders"] = table.loc[2, "expected_backorders"]
+
+    (check,) = postcheck(params, table)
+
+    assert check.finding == "expected_backorders goes up at 1 of 7 total stock levels, the first at 4."
+
+
+@pytest.mark.parametrize(("cost_cap", "unit_cost", "total"), [(0.3, 0.1, 3), (3.3, 1.1, 3), (0.75, 0.25, 3), (0.7, 0.25, 2), (0.2999, 0.1, 2), (5.0, 7.0, 0), (7.0, 1.0, 7)])
+def test_max_total_stock_is_the_most_spares_the_cost_cap_pays_for(cost_cap, unit_cost, total):
+    params = small(cost_cap=cost_cap).model_copy(update={"unit_cost": unit_cost})
+
+    assert max_total_stock(params) == total
+    assert table_rows(params) == total + 1
+    assert len(analytic_efficient_curve(params)) == total + 1
+
+
+@pytest.mark.parametrize(("cost_cap", "total"), [(2e9 - 0.5, 1_999_999_999), (3e9 - 2.5, 2_999_999_997)])
+def test_the_cost_cap_tolerance_is_in_spares_not_a_share_of_the_cap(cost_cap, total):
+    params = small(cost_cap=cost_cap).model_copy(update={"unit_cost": 1.0})
+
+    assert max_total_stock(params) == total
+
+
+def test_max_total_stock_of_a_huge_cost_cap_is_computed_at_once():
+    params = small(cost_cap=1e30)
+
+    assert abs(table_rows(params) - 1e30) <= 2
+
+
+def test_with_no_transport_time_from_the_depot_a_base_holds_only_depot_backorders():
+    params = small(cost_cap=12.0).model_copy(update={"transport_time_depot_to_base": 0.0})
+
+    table = analytic_efficient_curve(params)
+
+    for total, row in table.iterrows():
+        depot_stock = int(row["stock_level_depot"])
+        direct = sum(direct_base_ebo(params, depot_stock, b, row[f"stock_level_{b.base_name}"]) for b in params.bases)
+        assert row["expected_backorders"] == pytest.approx(direct, rel=1e-9, abs=1e-15), total
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+def test_a_base_pipeline_with_no_depot_backorders_is_empty():
+    params = small().model_copy(update={"transport_time_depot_to_base": 0.0})
+
+    tables = base_tables(params, 3, 0.0, 0.0)
+
+    for table in tables.values():
+        assert table["p"].tolist() == [1.0] + [0.0] * 4
+        assert (table["expected_backorders"] == 0).all() and (table["shortage_prob"] == 0).all()
+
+
+def test_postcheck_flags_empty_pipelines_where_the_depot_holds_stock():
+    params = small().model_copy(update={"transport_time_depot_to_base": 0.0})
+    table = analytic_efficient_curve(params)
+    table.loc[6, "depot_expected_backorders"] = 0.0
+
+    (check,) = postcheck(params, table)
+
+    assert check.finding.startswith("depot_expected_backorders is not above zero in 1 of 8 rows")
+    assert check.suggests_raised_precision
+
+
+def raw(**settings) -> DepotMultiBaseSingleLRURawInput:
+    return DepotMultiBaseSingleLRURawInput(
+        items=[ItemRawInput(item_name="pump", unit_cost=100.0, mean_repair_time=240.0, mean_repair_time_unit="hour")],
+        bases=[
+            BaseRawInput(base_name="north", arrival_rate=7.0, arrival_rate_time_unit="week"),
+            BaseRawInput(base_name="south", number_of_systems=10, utilization_per_system=6.0, mtbr_hours=120.0),
+        ],
+        **{"transport_time_base_to_depot": 1.0, "transport_time_depot_to_base": 36.0}
+        | {"transport_time_depot_to_base_unit": "hour"}
+        | settings,
+    )
+
+
+def test_resolve_converts_every_time_to_days_and_derives_the_defaults():
+    params = resolve(raw())
+
+    assert [base.arrival_rate for base in params.bases] == pytest.approx([1.0, 0.5])
+    assert params.mean_repair_time == pytest.approx(10.0)
+    assert params.transport_time_base_to_depot == 1.0
+    assert params.transport_time_depot_to_base == pytest.approx(1.5)
+    assert params.approximation == "vari-metric"
+    # 1.5 units a day over 12.5 days of transport and repair
+    assert params.cost_cap == pytest.approx(100.0 * math.ceil(18.75 + 10 * math.sqrt(18.75) + 10))
+    # north gives no fleet size
+    assert params.number_of_systems is None
+    assert resolve(raw(number_of_systems=20)).number_of_systems == 20
+
+
+def test_number_of_systems_defaults_to_the_bases_fleets_added_up():
+    given = raw()
+    given.bases[0] = BaseRawInput(base_name="north", number_of_systems=30, mtbr_calendar_time=30.0)
+
+    assert resolve(given).number_of_systems == 40
+
+
+def test_approximation_is_read_in_any_letter_case():
+    assert resolve(raw(approximation=" METRIC ")).approximation == "metric"
+    assert resolve(raw(approximation="Vari-Metric")).approximation == "vari-metric"
+    with pytest.raises(ValidationError):
+        raw(approximation="poisson")
+
+
+@pytest.mark.parametrize(("names", "kind"), [(["north", "north"], "repeated_base_name"), (["depot"], "reserved_base_name")])
+def test_base_names_must_differ_and_not_be_the_depots(names, kind):
+    with pytest.raises(ValidationError) as caught:
+        DepotMultiBaseSingleLRURawInput(
+            items=raw().items,
+            bases=[BaseRawInput(base_name=name, arrival_rate=1.0) for name in names],
+            transport_time_base_to_depot=1.0,
+            transport_time_depot_to_base=1.0,
+        )
+
+    assert [error["type"] for error in caught.value.errors()] == [kind]
+
+
+def test_a_base_rate_that_rounds_to_zero_is_refused_at_the_base():
+    given = raw()
+    given.bases[1] = BaseRawInput(
+        base_name="south", number_of_systems=10, utilization_per_system=1e-300, mtbr_hours=1e308
+    )
+
+    with pytest.raises(ValidationError) as caught:
+        resolve(given)
+
+    (error,) = caught.value.errors()
+    assert error["loc"] == ("bases", 1, "arrival_rate")
+
+
+def test_the_items_sheet_holds_exactly_one_item():
+    layout = get_model("depot_multi_base_single_lru").tabular
+    frames = layout.to_frames(EXAMPLE)
+    frames["items"] = pd.concat([frames["items"], frames["items"].assign(item_name="valve")])
+
+    with pytest.raises(TabularInputError) as caught:
+        layout.from_frames(frames)
+
+    assert [str(problem) for problem in caught.value.problems] == ["items: expected at most 1 rows, found 2"]
+
+
+def test_plots_return_figures():
+    table = analytic_efficient_curve(small())
+
+    assert plot_efficient_curve(table).axes
+    assert [line.get_label() for line in plot_stock_levels_by_location(table).axes[0].get_lines()] == [
+        "depot",
+        "a",
+        "b",
+    ]
+
+
+def test_end_to_end_pipeline_generates_inspectable_outputs():
+    """Mandatory final test: raw -> resolve -> depot and base tables, the
+    allocation for every depot stock and the efficient curve -> outputs,
+    written to real files for hand inspection."""
+    raw_input = EXAMPLE
+    params = resolve(raw_input)
+    table = analytic_efficient_curve(params)
+    baskets = basket_for_availability_targets(
+        table, number_of_systems=raw_input.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+    )
+    lowest_depot_stock = int(baskets["stock_level_depot"].iloc[0])
+
+    output_dir = write_end_to_end_outputs(
+        "depot_multi_base_single_lru",
+        raw_input=pd.DataFrame([base.model_dump() for base in raw_input.bases]).assign(
+            **raw_input.items[0].model_dump(), **raw_input.model_dump(exclude={"items", "bases"})
+        ),
+        sheets={
+            "efficient_curve": table,
+            "availability_targets": baskets,
+            "depot": depot_table(params),
+            f"depot_stock_{lowest_depot_stock}": fixed_depot_solutions(params, lowest_depot_stock),
+        },
+        figures={
+            "efficient_curve": plot_efficient_curve(table),
+            "stock_levels_by_location": plot_stock_levels_by_location(table),
+        },
+    )
+
+    for name in ("input.csv", "outputs.xlsx", "efficient_curve.png", "stock_levels_by_location.png"):
+        assert (output_dir / name).exists()
