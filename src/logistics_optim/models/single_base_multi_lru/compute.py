@@ -73,7 +73,8 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
 
 def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed table shows that its reader has to know: a running
-    total of expected backorders below zero, with what would remove it."""
+    total or a quotient below zero, or a total that goes up, with what would
+    remove it."""
     findings = out_of_range(table, {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)})
     rises = table["expected_backorders"].astype(float).diff() > 0
     if rises.any():

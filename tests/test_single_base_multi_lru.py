@@ -35,6 +35,7 @@ from logistics_optim.models.single_base_single_lru import (
 from logistics_optim.models.single_base_single_lru.compute import (
     backorder_table,
     decimal_context,
+    default_max_stock_level,
 )
 
 
@@ -294,7 +295,7 @@ def test_postcheck_flags_a_negative_running_total_and_suggests_raised_precision(
 
 def test_postcheck_flags_negative_quotients_that_raised_precision_removes():
     items = [
-        LRUItem(item_name=name, arrival_rate=rate, mean_repair_time=1.0, unit_cost=cost, max_stock_level=math.ceil(rate + 10 * math.sqrt(rate) + 10))
+        LRUItem(item_name=name, arrival_rate=rate, mean_repair_time=1.0, unit_cost=cost, max_stock_level=default_max_stock_level(rate))
         for name, rate, cost in [("pump", 20.0, 8500.0), ("module", 10.0, 3000.0), ("pod", 48.0, 500.0)]
     ]
     params = SingleBaseMultiLRUInput(items=items, cost_cap=1e12)
