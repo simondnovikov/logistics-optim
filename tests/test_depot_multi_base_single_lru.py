@@ -387,6 +387,13 @@ def test_max_total_stock_is_the_most_spares_the_cost_cap_pays_for(cost_cap, unit
     assert len(analytic_efficient_curve(params)) == total + 1
 
 
+@pytest.mark.parametrize(("cost_cap", "total"), [(2e9 - 0.5, 1_999_999_999), (3e9 - 2.5, 2_999_999_997)])
+def test_the_cost_cap_tolerance_is_in_spares_not_a_share_of_the_cap(cost_cap, total):
+    params = small(cost_cap=cost_cap).model_copy(update={"unit_cost": 1.0})
+
+    assert max_total_stock(params) == total
+
+
 def test_max_total_stock_of_a_huge_cost_cap_is_computed_at_once():
     params = small(cost_cap=1e30)
 

@@ -30,21 +30,14 @@ from .schema import DEPOT, DepotMultiBaseSingleLRUInput
 DEPOT_STOCK = f"stock_level_{DEPOT}"
 
 
-# a cost cap within this fraction of k spares' cost buys k: 0.3 / 0.1 is 2.9999999999999996 in doubles
+# in spares: a cost cap within this of k spares' cost buys k (0.3 / 0.1 is 2.9999999999999996 in doubles)
 COST_CAP_TOLERANCE = 1e-9
 
 
 def max_total_stock(params: DepotMultiBaseSingleLRUInput) -> int:
     """s^max: the largest number of spares, depot and bases together, that
-    costs at most `cost_cap`, allowing `COST_CAP_TOLERANCE`."""
-    cap = params.cost_cap * (1 + COST_CAP_TOLERANCE)
-    total = math.floor(params.cost_cap / params.unit_cost)
-    # one step either way corrects the rounding of the quotient; past 2**53 a step changes nothing
-    if params.unit_cost * (total + 1) <= cap:
-        total += 1
-    elif total > 0 and params.unit_cost * total > cap:
-        total -= 1
-    return total
+    costs at most `cost_cap`, allowing `COST_CAP_TOLERANCE` spares."""
+    return math.floor(params.cost_cap / params.unit_cost + COST_CAP_TOLERANCE)
 
 
 def table_rows(params: DepotMultiBaseSingleLRUInput) -> int:
@@ -384,8 +377,9 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
     """Section 3.5 from the restricted curves (`fixed_depot_solutions`
     tables, one per depot stock): at each total stock, the row with the
     least expected backorders (3.28) — of equal ones, the one met first —
-    and `efficient`, whether its point (cost, expected backorders) is a
-    vertex of the southwestern boundary of the convex hull of all of them.
+    and `efficient`, whether its point (cost, expected backorders) lies on
+    the southwestern boundary of the convex hull of all of them (a vertex
+    or on an edge).
 
     Takes the tables, not the schema, so the same function runs on
     restricted curves computed any other way."""
@@ -404,7 +398,7 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
         best = pd.concat([best, table.loc[new]]).sort_index()
     if best is None:
         raise ValueError("restricted must hold at least one table")
-    best["efficient"] = _southwest_vertices(best["cumulative_cost"].tolist(), best["expected_backorders"].tolist())
+    best["efficient"] = _southwest_boundary(best["cumulative_cost"].tolist(), best["expected_backorders"].tolist())
     return best
 
 
@@ -412,7 +406,7 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
 COLLINEAR_TOLERANCE = 1e-9
 
 
-def _southwest_vertices(x: list[float], y: list[float]) -> list[bool]:
+def _southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
     """The points on the southwestern boundary of the convex hull (x
     ascending), from the first point to the first lowest one: its vertices
     and the points lying on its edges, within `COLLINEAR_TOLERANCE`."""

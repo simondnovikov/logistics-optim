@@ -57,7 +57,7 @@ sum.
 
 - `max_total_stock(params)` — the largest number of spares, depot and bases
   together, costing at most `cost_cap`; a cap within `COST_CAP_TOLERANCE`
-  (a billionth) of a whole number of spares' cost buys that number.
+  (a billionth of a spare) of a whole number of spares' cost buys that number.
   `table_rows(params)` is one more, computed without the table.
 - `depot_arrival_rate(params)` — the bases' arrival rates added up.
 - `depot_time(params)` — transport to the depot plus repair there.
