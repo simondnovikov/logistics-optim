@@ -255,8 +255,8 @@ class TabularLayout:
     def missing_inputs(self, frames: dict[str, pd.DataFrame]) -> list[MissingInput]:
         """What the sheets lack: required columns, and for each alternative
         input path (the row model's `INPUT_PATHS`) with no complete path,
-        the columns still needed to complete each one that would not also
-        complete another (`_worth_offering`). Says nothing about a
+        the fewest columns that complete one, each set once
+        (`_worth_offering`). Says nothing about a
         sheet `from_frames` rejects for a repeated name."""
         frames, duplicates = _normalised(frames)
         ambiguous = {p.sheet for p in self._ambiguities(duplicates)}

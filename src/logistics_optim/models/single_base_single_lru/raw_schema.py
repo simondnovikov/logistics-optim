@@ -131,8 +131,21 @@ class SingleBaseSingleLRURawInput(BaseModel):
             )
         ]
         for other in others:
-            other_rate = _arrival_rate(self, other)
-            if not math.isclose(other_rate, rate, rel_tol=PATHS_AGREE_WITHIN):
+            try:
+                other_rate = _arrival_rate(self, other)
+            except (ValueError, ArithmeticError) as error:
+                # a path not used never stops a run that the used one allows
+                checks.append(
+                    Check(
+                        "precompute",
+                        self.item_name,
+                        f"The {other} path's arrival rate cannot be computed: {error}.",
+                        f"The {used} path's value is used; check the {other} path's inputs.",
+                        "warning",
+                    )
+                )
+                continue
+            if abs(other_rate - rate) > PATHS_AGREE_WITHIN * rate:
                 checks.append(
                     Check(
                         "precompute",
@@ -146,7 +159,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
         return checks
 
 
-# two complete paths that differ by more than this are reported
+# another complete path more than this fraction of the used path's value away is reported
 PATHS_AGREE_WITHIN = 0.01
 
 

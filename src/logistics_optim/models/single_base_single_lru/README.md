@@ -31,7 +31,9 @@ use the schemas and what each function computes.
   When a row completes several paths, `resolve()` uses the first in that
   order. `raw.path_checks()` records which paths were complete and which
   was used (`info`), plus a `warning` for each other path whose arrival
-  rate is more than `PATHS_AGREE_WITHIN` (1%) away from the one used.
+  rate is more than `PATHS_AGREE_WITHIN` (1%) of the used value away from
+  it, or cannot be computed at all.
+
 - `compute.py`:
   - `backorder_table(params, *, raised_precision=False, decimal_values=False)` — builds a table of backorder metrics (`p`,
     `shortage_prob`, `fill_rate`, `expected_backorders`,
