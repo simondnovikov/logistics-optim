@@ -90,12 +90,8 @@ def precompute(
     caller keeps the table as `Decimal` (`backorder_table`'s keyword)."""
     check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
-    in_decimal = (
-        f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results kept in it."
-        if decimal_values
-        else f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded "
-        "to doubles."
-    )
+    kept = "kept in it." if decimal_values else "rounded to doubles."
+    in_decimal = f"recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results {kept}"
     if lam_t > RAISED_PRECISION_ABOVE:
         return [
             Check(
@@ -104,7 +100,7 @@ def precompute(
                 f"arrival_rate * mean_repair_time = {lam_t:g} is above {RAISED_PRECISION_ABOVE:g}. The recursion "
                 f"starts from exp(-{lam_t:g}): double precision cannot represent that beyond about 708, and "
                 "below that its rounding residue grows with the product.",
-                in_decimal,
+                f"The same {in_decimal}",
                 "warning",
             )
         ]
@@ -114,7 +110,7 @@ def precompute(
                 "precompute",
                 params.item_name,
                 "Raised precision was requested.",
-                in_decimal,
+                f"The {in_decimal}",
                 "info",
             )
         ]

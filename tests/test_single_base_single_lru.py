@@ -196,6 +196,16 @@ def test_precompute_records_raised_precision_on_request():
 
     assert check.level == "info"
     assert check.finding == "Raised precision was requested."
+    assert check.decision == "The recursion is run in 50-digit decimal arithmetic and its results rounded to doubles."
+
+
+@pytest.mark.parametrize("raised", [False, True])
+def test_precompute_says_whether_decimal_values_are_kept(raised):
+    (rounded,) = precompute(None, beyond_doubles(1000.0), raised_precision=raised)
+    (kept,) = precompute(None, beyond_doubles(1000.0), raised_precision=raised, decimal_values=True)
+
+    assert rounded.decision == "The same recursion is run in 50-digit decimal arithmetic and its results rounded to doubles."
+    assert kept.decision == "The same recursion is run in 50-digit decimal arithmetic and its results kept in it."
 
 
 @pytest.mark.parametrize(("lam_t", "raised"), [(499.9, False), (500.0, False), (500.1, True)])
