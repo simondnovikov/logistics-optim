@@ -47,6 +47,9 @@ def main() -> None:
             for row in frame.itertuples(index=False):
                 # text stays text: a part number "0012" is not the number 12
                 sheet.append([None if pd.isna(value) else value for value in row])
+            for cell in (cell for row in sheet.iter_rows() for cell in row):
+                if cell.data_type == "f":
+                    cell.data_type = "s"  # text starting with "=" is text, not a formula
             for index, column in enumerate(frame.columns, start=1):
                 width = max([len(str(column)), *(len(str(value)) for value in frame[column] if value is not None)])
                 sheet.column_dimensions[get_column_letter(index)].width = min(width + 2, 90)

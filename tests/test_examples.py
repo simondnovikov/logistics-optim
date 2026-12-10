@@ -15,12 +15,22 @@ def _sheets(path: Path) -> dict[str, list[list[object]]]:
     stays text."""
     book = openpyxl.load_workbook(path, read_only=True)
     try:
-        return {sheet.title: [list(row) for row in sheet.iter_rows(values_only=True)] for sheet in book.worksheets}
+        sheets = {}
+        for sheet in book.worksheets:
+            rows = [list(row) for row in sheet.iter_rows()]
+            assert not [cell.coordinate for row in rows for cell in row if cell.data_type == "f"], sheet.title
+            sheets[sheet.title] = [[cell.value for cell in row] for row in rows]
+        return sheets
     finally:
         book.close()
 
 
-def _cells(frame) -> list[list[object]]:
+def _typed(rows: list[list[object]]) -> list[list[tuple[str, object]]]:
+    # `==` alone takes True for 1; an int and a float of the same value are one number in a cell
+    return [[("bool" if isinstance(v, bool) else "text" if isinstance(v, str) else "other", v) for v in row] for row in rows]
+
+
+def _cells(frame: pd.DataFrame) -> list[list[object]]:
     rows = [list(frame.columns)] + [list(row) for row in frame.itertuples(index=False)]
     return [[None if pd.isna(value) else value for value in row] for row in rows]
 
@@ -39,8 +49,11 @@ def test_committed_workbook_is_the_models_example(name):
 
     assert list(committed) == list(expected)
     for sheet, frame in expected.items():
-        assert committed[sheet] == _cells(frame), sheet
-    assert spec.tabular.from_frames({sheet: expected[sheet] for sheet in expected if sheet != "guide"}) == spec.example
+        assert _typed(committed[sheet]) == _typed(_cells(frame)), sheet
+    read_back = {
+        sheet: pd.DataFrame(rows[1:], columns=rows[0], dtype=object) for sheet, rows in committed.items() if sheet != "guide"
+    }
+    assert spec.tabular.from_frames(read_back) == spec.example
 
 
 @pytest.mark.parametrize("name", sorted(SPECS))

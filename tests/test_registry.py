@@ -3,9 +3,9 @@ import pkgutil
 import pytest
 from matplotlib.figure import Figure
 from pydantic import ValidationError
+from raw_examples import RAW_EXAMPLES
 
 import logistics_optim.models
-from examples import RAW_EXAMPLES
 from logistics_optim.registry import get_model, list_models
 
 SPECS = {spec.name: spec for spec in list_models()}

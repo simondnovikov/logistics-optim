@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
+from raw_examples import RAW_EXAMPLES
 
-from examples import RAW_EXAMPLES
 from logistics_optim.eligibility import check_eligibility
 from logistics_optim.registry import get_model
 from logistics_optim.tabular import MissingInput, TabularInputError
