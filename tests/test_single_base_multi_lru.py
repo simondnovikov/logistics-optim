@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
+from pydantic_core import PydanticCustomError
 
 from logistics_optim.checks import out_of_range
 from logistics_optim.models.single_base_multi_lru import (
@@ -233,6 +234,53 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
     assert pump.max_stock_level == 15
     expected_cost_cap = sum(item.max_stock_level * item.unit_cost for item in resolved.items)
     assert resolved.cost_cap == pytest.approx(expected_cost_cap)
+
+
+def test_a_refusal_while_resolving_an_item_names_the_item():
+    pump = SingleBaseSingleLRURawInput(
+        arrival_rate=1.0, mean_repair_time=10.0, unit_cost=10.0, max_stock_level=5, item_name="pump"
+    )
+    # the derived arrival rate underflows to 0, which the final input refuses
+    valve = SingleBaseSingleLRURawInput(
+        number_of_systems=40,
+        utilization_per_system=1e-300,
+        mtbr_hours=1e308,
+        mean_repair_time=10.0,
+        unit_cost=10.0,
+        max_stock_level=5,
+        item_name="valve",
+    )
+
+    with pytest.raises(ValidationError) as caught:
+        resolve(SingleBaseMultiLRURawInput(items=[pump, valve]))
+
+    (error,) = caught.value.errors()
+    assert error["loc"] == ("items", 1, "arrival_rate")
+    assert (error["type"], error["msg"], error["ctx"]) == ("greater_than", "Input should be greater than 0", {"gt": 0.0})
+
+
+@pytest.mark.parametrize("kind", ["odd_value", "greater_than", "missing"])
+def test_a_custom_refusal_while_resolving_an_item_names_the_item(monkeypatch, kind):
+    from logistics_optim.models.single_base_multi_lru import raw_schema
+
+    def refuse(item):
+        raise ValidationError.from_exception_data(
+            "SingleBaseSingleLRUInput",
+            [{"type": PydanticCustomError(kind, "odd {x}", {"x": 5}), "loc": ("unit_cost",), "input": 3}],
+        )
+
+    monkeypatch.setattr(raw_schema, "resolve_item", refuse)
+    items = [
+        SingleBaseSingleLRURawInput(arrival_rate=1.0, mean_repair_time=10.0, unit_cost=10.0, item_name=name)
+        for name in ("pump", "valve")
+    ]
+
+    with pytest.raises(ValidationError) as caught:
+        resolve(SingleBaseMultiLRURawInput(items=items))
+
+    (error,) = caught.value.errors()
+    assert (error["type"], error["loc"], error["msg"]) == (kind, ("items", 0, "unit_cost"), "odd 5")
+    assert caught.value.title == "SingleBaseMultiLRURawInput"
 
 
 def with_rotor(arrival_rate: float, max_stock_level: int) -> SingleBaseMultiLRUInput:

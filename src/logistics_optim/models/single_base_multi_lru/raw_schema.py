@@ -9,12 +9,15 @@ per-item unit conversion and arrival-rate derivation are identical to Model
 from __future__ import annotations
 
 from collections import Counter
+from typing import get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pydantic_core import PydanticCustomError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
+from pydantic_core.core_schema import ErrorType
 
 from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
 from ..single_base_single_lru.raw_schema import resolve as resolve_item
+from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
 from .schema import LRUItem, SingleBaseMultiLRUInput
 
 
@@ -54,11 +57,41 @@ class SingleBaseMultiLRURawInput(BaseModel):
         return items
 
 
+def _resolve_item(index: int, item: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
+    """Model 1's `resolve()`, with a refusal located at the item, as a
+    validation error of the raw input would be."""
+    try:
+        return resolve_item(item)
+    except ValidationError as error:
+        raise ValidationError.from_exception_data(
+            SingleBaseMultiLRURawInput.__name__, [_at_item(e, index) for e in error.errors()]
+        ) from error
+
+
+_BUILT_IN_ERRORS = frozenset(get_args(ErrorType))
+
+
+def _at_item(error: ErrorDetails, index: int) -> InitErrorDetails:
+    """The error located at the item; one not rebuilt by name keeps its type name and message, not its `ctx`."""
+    loc = ("items", index, *error["loc"])
+    if error["type"] in _BUILT_IN_ERRORS:
+        details: InitErrorDetails = {"type": error["type"], "loc": loc, "input": error["input"]}
+        if "ctx" in error:
+            details["ctx"] = error["ctx"]
+        try:
+            (rebuilt,) = ValidationError.from_exception_data("", [details]).errors()
+            if rebuilt["msg"] == error["msg"]:
+                return details
+        except (KeyError, TypeError, ValueError):
+            pass
+    return {"type": PydanticCustomError(error["type"], error["msg"]), "loc": loc, "input": error["input"]}
+
+
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
     """Resolve each item via Model 1's `resolve()`, then assemble the
     Model 2 input, auto-computing `cost_cap` (sum of each item's own
     generous-horizon cost) if omitted."""
-    resolved_items = [resolve_item(item) for item in raw.items]
+    resolved_items = [_resolve_item(index, item) for index, item in enumerate(raw.items)]
 
     cost_cap = raw.cost_cap
     if cost_cap is None:
