@@ -86,7 +86,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
         default=None, gt=0, description="Removals per 1,000 operating hours: 1000 / mtbr_hours."
     )
 
-    # --- fleet size (required for the derived path; optional otherwise,
+    # --- fleet size (required for every path but the direct one; optional otherwise,
     #     used for availability-target lookups downstream) ---
     number_of_systems: int | None = Field(
         default=None, gt=0, description="Fleet size the item is installed across."
@@ -127,6 +127,8 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
         mtbr = convert_duration(
             raw.mtbr_calendar_time, from_unit=raw.mtbr_calendar_time_unit, to_unit=_RESOLUTION_TIME_UNIT
         )
+        if mtbr == 0:
+            raise ValueError(f"{raw.item_name}: mtbr_calendar_time is zero once converted to {_RESOLUTION_TIME_UNIT}s")
         arrival_rate = raw.number_of_systems / mtbr
     else:
         utilization_per_resolution_unit = convert_rate(

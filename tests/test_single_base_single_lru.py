@@ -462,6 +462,15 @@ def test_calendar_mtbr_needs_the_fleet_size_and_ignores_utilization():
     assert resolved.arrival_rate == pytest.approx(40 / 200.0)
 
 
+def test_calendar_mtbr_that_rounds_to_zero_is_refused_by_name():
+    raw = SingleBaseSingleLRURawInput(
+        number_of_systems=40, mean_repair_time=10.0, unit_cost=1.0, mtbr_calendar_time=5e-324, mtbr_calendar_time_unit="hour"
+    )
+
+    with pytest.raises(ValueError, match="mtbr_calendar_time is zero"):
+        resolve(raw)
+
+
 def test_resolve_auto_computes_max_stock_level_when_omitted():
     raw = SingleBaseSingleLRURawInput(
         arrival_rate=2.0, mean_repair_time=1.5, unit_cost=100.0

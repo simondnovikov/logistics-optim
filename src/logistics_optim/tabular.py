@@ -151,12 +151,12 @@ class TabularLayout:
         its description, and which alternative input path it belongs to."""
         rows = []
         for sheet, (model, columns) in self._sheet_models().items():
-            path_of = {
-                column: f"{target}: {path}"
-                for target, paths in getattr(model, "INPUT_PATHS", {}).items()
-                for path, path_columns in paths.items()
-                for column in path_columns
-            }
+            # a column can belong to several paths (number_of_systems)
+            path_of: dict[str, str] = {}
+            for target, paths in getattr(model, "INPUT_PATHS", {}).items():
+                for column in dict.fromkeys(c for path_columns in paths.values() for c in path_columns):
+                    names = [path for path, path_columns in paths.items() if column in path_columns]
+                    path_of[column] = f"{target}: {', '.join(names)}"
             for column in columns:
                 field = model.model_fields[column]
                 rows.append(

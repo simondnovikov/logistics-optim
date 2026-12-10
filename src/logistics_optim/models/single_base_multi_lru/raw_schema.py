@@ -20,7 +20,7 @@ from .schema import LRUItem, SingleBaseMultiLRUInput
 
 class SingleBaseMultiLRURawInput(BaseModel):
     """Raw organization input for Model 2: one `SingleBaseSingleLRURawInput`
-    per LRU (see that class for the direct-vs-derived arrival-rate paths),
+    per LRU (see that class for the alternative arrival-rate paths),
     plus a shared cost cap and fleet size.
     """
 
