@@ -72,12 +72,21 @@ _BUILT_IN_ERRORS = frozenset(get_args(ErrorType))
 
 
 def _at_item(error: ErrorDetails, index: int) -> InitErrorDetails:
-    # a custom error type is not known by name: it is rebuilt from its message
-    kind = error["type"] if error["type"] in _BUILT_IN_ERRORS else PydanticCustomError(error["type"], error["msg"])
-    details: InitErrorDetails = {"type": kind, "loc": ("items", index, *error["loc"]), "input": error["input"]}
-    if "ctx" in error:
-        details["ctx"] = error["ctx"]
-    return details
+    """The error, located at the item. A built-in type is rebuilt by name
+    with its `ctx`; any other error, or one whose name only looks built-in,
+    keeps its type name and message, not its `ctx`."""
+    loc = ("items", index, *error["loc"])
+    if error["type"] in _BUILT_IN_ERRORS:
+        details: InitErrorDetails = {"type": error["type"], "loc": loc, "input": error["input"]}
+        if "ctx" in error:
+            details["ctx"] = error["ctx"]
+        try:
+            (rebuilt,) = ValidationError.from_exception_data("", [details]).errors()
+            if rebuilt["msg"] == error["msg"]:
+                return details
+        except (KeyError, TypeError, ValueError):
+            pass
+    return {"type": PydanticCustomError(error["type"], error["msg"]), "loc": loc, "input": error["input"]}
 
 
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:

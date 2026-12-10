@@ -257,13 +257,14 @@ def test_a_refusal_while_resolving_an_item_names_the_item():
     assert [error["loc"] for error in caught.value.errors()] == [("items", 1, "arrival_rate")]
 
 
-def test_a_custom_refusal_while_resolving_an_item_names_the_item(monkeypatch):
+@pytest.mark.parametrize("kind", ["odd_value", "greater_than", "missing"])
+def test_a_custom_refusal_while_resolving_an_item_names_the_item(monkeypatch, kind):
     from logistics_optim.models.single_base_multi_lru import raw_schema
 
     def refuse(item):
         raise ValidationError.from_exception_data(
             "SingleBaseSingleLRUInput",
-            [{"type": PydanticCustomError("odd_value", "odd {x}", {"x": 5}), "loc": ("unit_cost",), "input": 3}],
+            [{"type": PydanticCustomError(kind, "odd {x}", {"x": 5}), "loc": ("unit_cost",), "input": 3}],
         )
 
     monkeypatch.setattr(raw_schema, "resolve_item", refuse)
@@ -276,7 +277,7 @@ def test_a_custom_refusal_while_resolving_an_item_names_the_item(monkeypatch):
         resolve(SingleBaseMultiLRURawInput(items=items))
 
     (error,) = caught.value.errors()
-    assert (error["type"], error["loc"], error["msg"]) == ("odd_value", ("items", 0, "unit_cost"), "odd 5")
+    assert (error["type"], error["loc"], error["msg"]) == (kind, ("items", 0, "unit_cost"), "odd 5")
     assert caught.value.title == "SingleBaseMultiLRURawInput"
 
 
