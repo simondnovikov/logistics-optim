@@ -10,8 +10,9 @@ Source: <author, title, section>.
 Checklist, following the per-model layout under `src/logistics_optim/models/<model_name>/`:
 
 - [ ] `schema.py`: the final `<Model>Input`, the minimal fields the computation needs
-- [ ] `raw_schema.py`: `<Model>RawInput` with alternative input paths validated as exactly one, and `resolve()` using `logistics_optim.units`
+- [ ] `raw_schema.py`: `<Model>RawInput` with alternative input paths declared in `INPUT_PATHS` and validated by `check_input_paths`, and `resolve()` using `logistics_optim.units`
 - [ ] `compute.py`: pure functions returning pandas objects; core table has `cumulative_cost` and `expected_backorders`; target lookups accept several targets at once
+- [ ] `compute.py`: `table_rows(params)` (size of the core table, without computing it) and `input_warnings(params)` (limitations that apply to an input without stopping the model); an input the model cannot be computed for raises `ValueError` before anything is computed
 - [ ] `plots.py`: figure builders, re-exporting earlier models' plots where they fit
 - [ ] `README.md`: field and function documentation
 - [ ] `SPEC` in `__init__.py` (registry entry and tabular layout), and an entry in `tests/examples.py`

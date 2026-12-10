@@ -23,7 +23,11 @@ class TabularProblem:
     0-based position in the sheet's frame; `row`/`column` are None when the
     problem concerns the whole row or sheet. `kind` is the Pydantic error
     type (`missing`, `greater_than`, `missing_input_path`, ...), or
-    `unknown_column` / `row_count` for the checks made before validation."""
+    `unknown_column` / `row_count` / `duplicate_sheet` / `duplicate_column`
+    for the checks made before validation.
+
+    `str()` counts data rows from 1; in a spreadsheet with a header row that
+    is one less than the row number shown there."""
 
     sheet: str
     row: int | None
@@ -72,16 +76,49 @@ def _is_blank(value: Any) -> bool:
     return bool(pd.isna(value))
 
 
-def _records(frame: pd.DataFrame) -> tuple[list[dict[str, Any]], list[int]]:
-    """Non-blank rows as dicts of their non-blank cells, with each row's
-    position in `frame`."""
+def _normalised(frames: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], list[TabularProblem]]:
+    """Sheet and column names trimmed and lower-cased, as hand-edited
+    spreadsheets rarely keep them exact, and a problem for every name that
+    then occurs twice (for a repeated sheet, that alone)."""
+    normalised: dict[str, pd.DataFrame] = {}
+    problems = []
+    for name, frame in frames.items():
+        sheet = str(name).strip().lower()
+        if sheet in normalised:
+            problems.append(TabularProblem(sheet, None, None, "more than one sheet has this name", "duplicate_sheet"))
+            continue
+        frame = frame.rename(columns=lambda column: str(column).strip().lower())
+        repeated = frame.columns.duplicated()
+        problems += [
+            TabularProblem(sheet, None, column, "more than one column has this name", "duplicate_column")
+            for column in frame.columns[repeated]
+        ]
+        normalised[sheet] = frame.loc[:, ~repeated]
+    repeated_sheets = {p.sheet for p in problems if p.column is None}
+    return normalised, [p for p in dict.fromkeys(problems) if p.column is None or p.sheet not in repeated_sheets]
+
+
+def _as_text(value: Any) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _records(
+    frame: pd.DataFrame, model: type[BaseModel], columns: list[str]
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Non-blank rows as dicts of their non-blank cells in `columns`, with
+    each row's position in `frame`."""
+    # a spreadsheet reader types a part number such as 4711 as a number
+    text_columns = {name for name in columns if model.model_fields[name].annotation is str}
     records, positions = [], []
     for position, row in enumerate(frame.to_dict("records")):
         record = {
             column: value.item() if hasattr(value, "item") else value
             for column, value in row.items()
-            if not _is_blank(value)
+            if column in columns and not _is_blank(value)
         }
+        record.update({c: _as_text(v) for c, v in record.items() if c in text_columns})
         if record:
             records.append(record)
             positions.append(position)
@@ -150,35 +187,55 @@ class TabularLayout:
 
     def from_frames(self, frames: dict[str, pd.DataFrame]) -> BaseModel:
         """Build and validate the raw input. Sheets other than this layout's
-        are ignored; a missing sheet counts as empty. Raises
-        `TabularInputError` listing every problem found."""
-        problems: list[TabularProblem] = []
+        are ignored; a missing sheet counts as empty; sheet and column names
+        are matched ignoring case and surrounding spaces, and two of this
+        layout's that then match are a problem: nothing is read from that
+        sheet and the input is not validated. Raises `TabularInputError`
+        listing every problem found."""
+        frames, duplicates = _normalised(frames)
+        problems = self._ambiguities(duplicates)
+        ambiguous = {p.sheet for p in problems}
+        repeated_sheets = {p.sheet for p in problems if p.column is None}
         data: dict[str, Any] = {}
         positions: dict[str, list[int]] = {}
+        validate = not problems
 
-        for sheet, (_, columns) in self._sheet_models().items():
+        for sheet, (model, columns) in self._sheet_models().items():
+            if sheet in repeated_sheets:
+                continue
             frame = frames.get(sheet, pd.DataFrame())
             problems += [
                 TabularProblem(sheet, None, str(column), "unknown column", "unknown_column")
                 for column in frame.columns
                 if column not in columns
             ]
-            records, positions[sheet] = _records(frame)
+            if sheet in ambiguous:
+                continue
+            records, positions[sheet] = _records(frame, model, columns)
             if sheet in self.row_models:
                 data[sheet] = records
             elif len(records) > 1:
                 problems.append(
                     TabularProblem(sheet, None, None, f"expected one row, found {len(records)}", "row_count")
                 )
+                validate = False
             elif records:
                 data.update(records[0])
+
+        raw = None
+        if validate:
+            try:
+                raw = self.raw_input.model_validate(data)
+            except ValidationError as error:
+                problems += [self._locate(e, positions) for e in error.errors()]
         if problems:
             raise TabularInputError(problems)
+        return raw
 
-        try:
-            return self.raw_input.model_validate(data)
-        except ValidationError as error:
-            raise TabularInputError([self._locate(e, positions) for e in error.errors()]) from error
+    def _ambiguities(self, duplicates: list[TabularProblem]) -> list[TabularProblem]:
+        """The repeated names that are ones this layout reads."""
+        sheets = self._sheet_models()
+        return [p for p in duplicates if p.sheet in sheets and p.column in (None, *sheets[p.sheet][1])]
 
     def _locate(self, error: Any, positions: dict[str, list[int]]) -> TabularProblem:
         loc, kind = error["loc"], error["type"]
@@ -198,12 +255,17 @@ class TabularLayout:
     def missing_inputs(self, frames: dict[str, pd.DataFrame]) -> list[MissingInput]:
         """What the sheets lack: required columns, and for each alternative
         input path (the row model's `INPUT_PATHS`) with no complete path,
-        the columns still needed to complete each one."""
+        the columns still needed to complete each one. Says nothing about a
+        sheet `from_frames` rejects for a repeated name."""
+        frames, duplicates = _normalised(frames)
+        ambiguous = {p.sheet for p in self._ambiguities(duplicates)}
         missing: dict[tuple[str, str, tuple[tuple[str, ...], ...]], list[int] | None] = {}
         for sheet, (model, columns) in self._sheet_models().items():
+            if sheet in ambiguous:
+                continue
             required = [c for c in columns if model.model_fields[c].is_required()]
             paths = getattr(model, "INPUT_PATHS", {})
-            records, positions = _records(frames.get(sheet, pd.DataFrame()))
+            records, positions = _records(frames.get(sheet, pd.DataFrame()), model, columns)
             if not records and (required or paths):
                 for column in required:
                     missing[sheet, column, ((column,),)] = None

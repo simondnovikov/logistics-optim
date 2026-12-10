@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class LRUItem(BaseModel):
     """One LRU type's parameters, same fields/units as Model 1's final schema."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
     arrival_rate: float = Field(
@@ -28,6 +30,8 @@ class SingleBaseMultiLRUInput(BaseModel):
     See Svanberg, Section 2. Model 1 is the n=1
     degenerate case; use it directly for a single item.
     """
+
+    model_config = ConfigDict(allow_inf_nan=False)
 
     items: list[LRUItem] = Field(min_length=2)
     cost_cap: float = Field(

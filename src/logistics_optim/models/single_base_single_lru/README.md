@@ -18,10 +18,49 @@ use the schemas and what each function computes.
   per-field time units normalized via `logistics_optim.units`.
 - `compute.py`:
   - `backorder_table(params)` — builds a table of backorder metrics (`p`,
-    `shortage_prob`, `expected_backorders`, `backorder_variance`, cost) for
-    `s = 0..max_stock_level`, one row per stock level. Because each row `s`
-    differs from row `s-1` by exactly one purchased unit, this table also
-    *is* the purchase order/cumulative-cost table.
+    `shortage_prob`, `fill_rate`, `expected_backorders`,
+    `backorder_variance`, cost) for `s = 0..max_stock_level`, one row per
+    stock level. Because each row `s` differs from row `s-1` by exactly one
+    purchased unit, this table also *is* the purchase order/cumulative-cost
+    table. **Range and precision:** the recursion starts from
+    `exp(-arrival_rate * mean_repair_time)`.
+    - Up to a product of about 708 that value is a normal double and the
+      recursion runs in doubles. The repeated subtractions leave an absolute
+      rounding error that grows with the product and with
+      `max_stock_level`: at a product of 700 and the default
+      `max_stock_level` about `1e-12` in `expected_backorders` and `3e-10`
+      in `backorder_variance`, at a product of 20 about `1e-15` in
+      `shortage_prob`. Entries smaller than the error carry no meaningful
+      digits, and at high stock levels `shortage_prob`,
+      `expected_backorders` and `backorder_variance` can be slightly
+      negative (`fill_rate` slightly above 1).
+    - Beyond that the same recursion runs in `DECIMAL_DIGITS` (50) decimal
+      digits and its results are rounded to doubles; `p` is then `0.0`
+      wherever the true value is below the double range. This is slower
+      (about a second per 150,000 stock levels) and `input_warnings` reports
+      it. The rounding error is of the same kind, some thirty orders of
+      magnitude smaller: up to the default `max_stock_level` (ten standard
+      deviations above the product) every entry is the correctly rounded
+      double. An explicit longer table reaches entries below about `1e-43`,
+      from roughly fourteen standard deviations up, which again carry no
+      meaningful digits and can be slightly negative.
+    - Beyond a product of about `2.3e18` the starting value is not
+      representable in that arithmetic either, and `ValueError` is raised
+      before anything is tabulated.
+    - The table needs several hundred bytes per stock level while it is
+      built. A `max_stock_level` beyond the machine's address space fails at
+      once with `MemoryError`; one that merely exceeds its memory does not,
+      so check `table_rows` first. The `max_stock_level` that `resolve()`
+      picks when none is given grows with the product
+      (`product + 10 * sqrt(product) + 10`), so a large product means a
+      large table without anyone having asked for one.
+  - `check_computable(params)` — raises the `ValueError` above, and does
+    nothing else. `backorder_table` and `input_warnings` call it first.
+  - `input_warnings(params)` — the limitations that apply to this input
+    without stopping the model, one sentence each, starting with the item
+    name. Empty in the double range.
+  - `table_rows(params)` — the number of rows `backorder_table` will have
+    (`max_stock_level + 1`), without computing it.
   - `optimal_stock_level(table, backorder_cost)` — the cost-minimizing stock
     level for a given cost-per-spare vs. cost-per-shortage tradeoff.
   - `basket_for_target(table, *, target_ebo=None, budget=None)` — cheapest
@@ -35,6 +74,7 @@ use the schemas and what each function computes.
   `shortage_prob`, `expected_backorders`, `backorder_variance` vs. `s`,
   log-scaled since all four decay towards zero).
 - `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
-  (`core_table` is `backorder_table`). As tables, the raw input is one sheet,
+  (`core_table` is `backorder_table`; `table_rows` and `input_warnings` are
+  the functions above). As tables, the raw input is one sheet,
   `items`, with a single row. `SingleBaseSingleLRURawInput.INPUT_PATHS` lists
   the alternative column sets that can supply `arrival_rate`.

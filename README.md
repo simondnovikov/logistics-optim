@@ -23,6 +23,8 @@ for spec in list_models():
 
 spec = get_model("single_base_multi_lru")
 params = spec.resolve(raw)                 # raw is a spec.raw_input instance
+rows = spec.table_rows(params)             # size of the table, before computing it
+warnings = spec.input_warnings(params)     # limitations that apply but do not stop the model
 table = spec.core_table(params)            # has cumulative_cost, expected_backorders
 baskets = spec.availability_baskets(table, 40, [0.80, 0.90, 0.95])
 figures = {name: plot(table) for name, plot in spec.plots.items()}
@@ -30,6 +32,11 @@ figures = {name: plot(table) for name, plot in spec.plots.items()}
 
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.
+
+A model's limitations come in two kinds. One that does not stop the model is
+a sentence in `input_warnings(params)`: the table is still computed, and
+whoever shows it should show the warning with it. One that does stop it
+makes `core_table` raise `ValueError` before computing anything.
 
 ## Raw input as tables
 
@@ -46,9 +53,19 @@ A `list` field of the raw input becomes a sheet with one row per element
 sheet (Model 1: `items`, Model 2: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
-schema defaults. `from_frames` raises `TabularInputError`, whose `problems`
-name the sheet, row, column and kind of everything it rejected, including
-columns it does not recognise.
+schema defaults; sheet and column names are matched ignoring case and
+surrounding spaces, and two of a model's sheets or columns whose names then
+match are rejected, not chosen between; a text column such as `item_name` accepts a cell typed as
+a number. `from_frames` raises `TabularInputError`, whose `problems` name the
+sheet, row, column and kind of everything it rejected, including columns it
+does not recognise. `row` is the 0-based position in the frame, and
+`str(problem)` counts rows from 1 — in a spreadsheet with a header row, add
+one more to get the row number shown there.
+
+Where a quantity can be supplied in more than one way, the raw input class
+lists the ways in `INPUT_PATHS` and validates with
+`logistics_optim.input_paths.check_input_paths`: exactly one way must be
+complete, and the fields of an incomplete one are ignored.
 
 ## Which models can run on my data
 

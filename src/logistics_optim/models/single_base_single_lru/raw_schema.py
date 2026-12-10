@@ -12,9 +12,9 @@ from __future__ import annotations
 import math
 from typing import ClassVar
 
-from pydantic import BaseModel, Field, model_validator
-from pydantic_core import PydanticCustomError
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from logistics_optim.input_paths import check_input_paths
 from logistics_optim.units import TimeUnit, convert_duration, convert_rate
 
 from .schema import SingleBaseSingleLRUInput
@@ -35,8 +35,10 @@ class SingleBaseSingleLRURawInput(BaseModel):
     between removals).
     """
 
+    model_config = ConfigDict(allow_inf_nan=False)
+
     # final field -> the alternative sets of raw fields that can supply it;
-    # `_check_arrival_rate_path` enforces that exactly one set is given
+    # exactly one set must be complete (`check_input_paths`)
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
         "arrival_rate": {
             "direct": ("arrival_rate",),
@@ -87,26 +89,8 @@ class SingleBaseSingleLRURawInput(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _check_arrival_rate_path(self) -> SingleBaseSingleLRURawInput:
-        has_direct = self.arrival_rate is not None
-        has_derived_inputs = self.utilization_per_system is not None and self.mtbr_hours is not None
-
-        if has_direct and has_derived_inputs:
-            raise PydanticCustomError(
-                "conflicting_input_paths",
-                "provide either arrival_rate directly, or utilization_per_system + "
-                "mtbr_hours to derive it — not both",
-            )
-        if not has_direct and not has_derived_inputs:
-            raise PydanticCustomError(
-                "missing_input_path",
-                "provide either arrival_rate directly, or both utilization_per_system "
-                "and mtbr_hours to derive it",
-            )
-        if has_derived_inputs and self.number_of_systems is None:
-            raise PydanticCustomError(
-                "missing_input_path", "number_of_systems is required to derive arrival_rate"
-            )
+    def _check_input_paths(self) -> SingleBaseSingleLRURawInput:
+        check_input_paths(self)
         return self
 
 
@@ -130,9 +114,14 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
         raw.mean_repair_time, from_unit=raw.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT
     )
 
+    lam_t = arrival_rate * mean_repair_time
+    if not math.isfinite(lam_t):
+        raise ValueError(
+            f"{raw.item_name}: arrival_rate * mean_repair_time is not a finite number "
+            "once converted to a common time unit"
+        )
     max_stock_level = raw.max_stock_level
     if max_stock_level is None:
-        lam_t = arrival_rate * mean_repair_time
         # generous horizon: well past where the Poisson tail is negligible
         max_stock_level = math.ceil(lam_t + 10 * math.sqrt(lam_t) + 10)
 

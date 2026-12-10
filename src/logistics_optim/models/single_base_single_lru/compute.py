@@ -7,10 +7,82 @@ equations (1.3)-(1.23).
 from __future__ import annotations
 
 import math
+import sys
+from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
+from typing import Any
 
 import pandas as pd
 
 from .schema import SingleBaseSingleLRUInput
+
+# Decimal digits the recursion is run in where it cannot start in doubles.
+DECIMAL_DIGITS = 50
+
+
+def _recursion(lam_t: Any, p_0: Any, s_max: int) -> tuple[list, list, list, list]:
+    """p, R, EBO and VBO for s = 0..s_max by recursions (1.5), (1.7), (1.11)
+    and (1.18), in the arithmetic of its arguments (float or Decimal)."""
+    # allocated whole: a size no machine has the address space for fails here,
+    # not after hours of filling
+    p = [p_0] * (s_max + 1)
+    r = [1 - p_0] * (s_max + 1)
+    ebo = [lam_t] * (s_max + 1)
+    vbo = [lam_t] * (s_max + 1)
+    for s in range(s_max):
+        p[s + 1] = lam_t * p[s] / (s + 1)
+        r[s + 1] = r[s] - p[s + 1]
+        ebo[s + 1] = ebo[s] - r[s]
+        vbo[s + 1] = vbo[s] - (ebo[s] + ebo[s + 1]) * (1 - r[s])
+    return p, r, ebo, vbo
+
+
+def _starts_in_doubles(lam_t: float) -> bool:
+    # below the smallest normal double every p(s) would be 0 or imprecise,
+    # leaving shortage_prob at 1 and expected_backorders falling below zero
+    return math.exp(-lam_t) >= sys.float_info.min
+
+
+def _decimal_context() -> Context:
+    # every setting given: what is left out is copied from decimal.DefaultContext,
+    # which the host application may have changed
+    return Context(
+        prec=DECIMAL_DIGITS, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, capitals=1, clamp=0, flags=[], traps=[]
+    )
+
+
+def check_computable(params: SingleBaseSingleLRUInput) -> None:
+    """`ValueError` if no table can be computed for this input: the
+    recursion's starting value is not representable in either arithmetic."""
+    lam_t = params.arrival_rate * params.mean_repair_time
+    context = _decimal_context()
+    if not _starts_in_doubles(lam_t) and not Decimal(-lam_t).exp(context).is_normal(context):
+        raise ValueError(
+            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is beyond "
+            "the range of this recursion, which starts from "
+            f"exp(-arrival_rate * mean_repair_time), even in {DECIMAL_DIGITS}-digit arithmetic"
+        )
+
+
+def input_warnings(params: SingleBaseSingleLRUInput) -> list[str]:
+    """What a reader of this input's table has to be told: the limitations
+    that apply to it without stopping the model. `ValueError` for an input
+    that does stop it."""
+    check_computable(params)
+    lam_t = params.arrival_rate * params.mean_repair_time
+    if _starts_in_doubles(lam_t):
+        return []
+    return [
+        (
+            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is more than the "
+            "recursion can start from in double precision (about 708); the table is computed "
+            f"with the same recursion in {DECIMAL_DIGITS}-digit arithmetic."
+        )
+    ]
+
+
+def table_rows(params: SingleBaseSingleLRUInput) -> int:
+    """Rows `backorder_table` will have, known without computing it."""
+    return params.max_stock_level + 1
 
 
 def backorder_table(params: SingleBaseSingleLRUInput) -> pd.DataFrame:
@@ -20,25 +92,24 @@ def backorder_table(params: SingleBaseSingleLRUInput) -> pd.DataFrame:
     moves the system from row s-1 to row s, so rows s >= 1 double as the
     purchase order (this is the single-item degenerate case of the general
     "which item to buy next" sequence later models will produce).
+
+    The recursion starts from exp(-lambda*T). Where that is not a normal
+    double it is run in `DECIMAL_DIGITS`-digit arithmetic instead and the
+    results are rounded to doubles (`input_warnings` says so); where it is
+    not representable even then, `ValueError` (`check_computable`).
     """
+    check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
     s_max = params.max_stock_level
 
-    p = [0.0] * (s_max + 1)
-    r = [0.0] * (s_max + 1)
-    ebo = [0.0] * (s_max + 1)
-    vbo = [0.0] * (s_max + 1)
-
-    p[0] = math.exp(-lam_t)
-    r[0] = 1 - p[0]
-    ebo[0] = lam_t
-    vbo[0] = lam_t
-
-    for s in range(s_max):
-        p[s + 1] = lam_t * p[s] / (s + 1)
-        r[s + 1] = r[s] - p[s + 1]
-        ebo[s + 1] = ebo[s] - r[s]
-        vbo[s + 1] = vbo[s] - (ebo[s] + ebo[s + 1]) * (1 - r[s])
+    if _starts_in_doubles(lam_t):
+        p, r, ebo, vbo = _recursion(lam_t, math.exp(-lam_t), s_max)
+    else:
+        with localcontext(_decimal_context()):
+            p, r, ebo, vbo = (
+                [float(value) for value in column]
+                for column in _recursion(Decimal(lam_t), Decimal(-lam_t).exp(), s_max)
+            )
 
     stock_level = pd.RangeIndex(s_max + 1, name="stock_level")
     return pd.DataFrame(

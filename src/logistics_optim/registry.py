@@ -27,11 +27,20 @@ _MODELS_PACKAGE = "logistics_optim.models"
 
 @dataclass(frozen=True)
 class ModelSpec:
+    """`core_table`, `table_rows` and `input_warnings` take the final input.
+    `table_rows` is the most rows the core table can have, known without
+    computing it, so a caller can decline a table it has no room for.
+    `input_warnings` lists the limitations that apply to that input without
+    stopping the model; an input the model cannot be computed for makes it,
+    and `core_table`, raise `ValueError` before computing anything."""
+
     name: str
     raw_input: type[BaseModel]
     final_input: type[BaseModel]
     resolve: Callable[[Any], Any]
     core_table: Callable[[Any], pd.DataFrame]
+    table_rows: Callable[[Any], int]
+    input_warnings: Callable[[Any], list[str]]
     availability_baskets: Callable[[pd.DataFrame, int, list[float]], pd.DataFrame]
     plots: Mapping[str, Callable[[pd.DataFrame], Figure]]
     tabular: TabularLayout

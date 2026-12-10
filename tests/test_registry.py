@@ -39,6 +39,8 @@ def test_spec_pointers_run_the_model_end_to_end(name):
 
     table = spec.core_table(params)
     assert {"cumulative_cost", "expected_backorders"} <= set(table.columns)
+    assert len(table) <= spec.table_rows(params)
+    assert spec.input_warnings(params) == []
 
     baskets = spec.availability_baskets(table, 40, [0.80, 0.90, 0.95])
     assert list(baskets.index) == [0.80, 0.90, 0.95]

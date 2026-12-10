@@ -11,29 +11,47 @@ import pandas as pd
 from ..single_base_single_lru.compute import (
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
+    check_computable,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
 )
+from ..single_base_single_lru.compute import input_warnings as _item_warnings
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
-from .schema import SingleBaseMultiLRUInput
+from .schema import LRUItem, SingleBaseMultiLRUInput
+
+
+def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
+    return SingleBaseSingleLRUInput(
+        arrival_rate=item.arrival_rate,
+        mean_repair_time=item.mean_repair_time,
+        unit_cost=item.unit_cost,
+        max_stock_level=item.max_stock_level,
+        item_name=item.item_name,
+    )
+
+
+def table_rows(params: SingleBaseMultiLRUInput) -> int:
+    """The most rows `analytic_efficient_solutions` can have, known without
+    computing it: one step per stock level of every item, and step 0."""
+    return sum(item.max_stock_level for item in params.items) + 1
+
+
+def input_warnings(params: SingleBaseMultiLRUInput) -> list[str]:
+    """What a reader of this input's result has to be told: every item's
+    Model 1 limitations that apply without stopping the model. `ValueError`
+    if one of them does stop it."""
+    return [warning for item in params.items for warning in _item_warnings(_as_model_1(item))]
 
 
 def item_tables(params: SingleBaseMultiLRUInput) -> dict[str, pd.DataFrame]:
     """Each item's own Model 1-shaped backorder table (items are
-    independent, so each is just Model 1 applied per item)."""
-    return {
-        item.item_name: backorder_table(
-            SingleBaseSingleLRUInput(
-                arrival_rate=item.arrival_rate,
-                mean_repair_time=item.mean_repair_time,
-                unit_cost=item.unit_cost,
-                max_stock_level=item.max_stock_level,
-                item_name=item.item_name,
-            )
-        )
-        for item in params.items
-    }
+    independent, so each is just Model 1 applied per item). `ValueError`,
+    before any table is computed, if one of them cannot be."""
+    model_1_inputs = [_as_model_1(item) for item in params.items]
+    for item in model_1_inputs:
+        check_computable(item)
+    return {item.item_name: backorder_table(item) for item in model_1_inputs}
 
 
 def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
