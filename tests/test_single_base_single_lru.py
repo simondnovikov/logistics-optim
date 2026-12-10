@@ -13,6 +13,7 @@ from logistics_optim.models.single_base_single_lru import (
     basket_for_availability_targets,
     basket_for_target,
     check_computable,
+    default_max_stock_level,
     optimal_stock_level,
     postcheck,
     precompute,
@@ -226,6 +227,30 @@ def test_raised_precision_removes_what_the_postcheck_found(lam_t):
     expected = paper_recursion(lam_t, params.max_stock_level)
     for column in expected.columns:
         assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-12, abs=1e-30), column
+
+
+def test_raised_precision_keeps_the_warning_of_a_product_above_the_threshold():
+    (check,) = precompute(None, beyond_doubles(1000.0), raised_precision=True)
+
+    assert check.level == "warning"
+    assert check.finding.startswith("arrival_rate * mean_repair_time = 1000 is above 500")
+
+
+def test_postcheck_beyond_the_default_horizon_promises_only_what_raised_precision_does():
+    params = beyond_doubles(20.0, 400)
+    doubles = postcheck(params, backorder_table(params))
+    raised = postcheck(params, backorder_table(params, raised_precision=True), raised_precision=True)
+
+    assert all(check.suggests_raised_precision for check in doubles)
+    assert all(f"removes it up to stock level {default_max_stock_level(20.0)}" in check.decision for check in doubles)
+    assert raised and all(check.level == "warning" and not check.suggests_raised_precision for check in raised)
+
+
+def test_postcheck_shows_a_value_just_above_its_bound_as_it_is():
+    params = beyond_doubles(20.0)
+    finding = next(check.finding for check in postcheck(params, backorder_table(params)) if "fill_rate" in check.finding)
+
+    assert "the most extreme 1.0000000000000" in finding
 
 
 def test_postcheck_does_not_suggest_what_was_already_done():

@@ -1,4 +1,5 @@
 import heapq
+import math
 from decimal import localcontext
 
 import pandas as pd
@@ -6,6 +7,7 @@ import pytest
 from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
+from logistics_optim.checks import out_of_range
 from logistics_optim.models.single_base_multi_lru import (
     LRUItem,
     SingleBaseMultiLRUInput,
@@ -288,6 +290,31 @@ def test_postcheck_flags_a_negative_running_total_and_suggests_raised_precision(
 
     assert check.level == "warning" and check.suggests_raised_precision
     assert check.finding.startswith("expected_backorders is outside its valid range (at least 0) in 1 of")
+
+
+def test_postcheck_flags_negative_quotients_that_raised_precision_removes():
+    items = [
+        LRUItem(item_name=name, arrival_rate=rate, mean_repair_time=1.0, unit_cost=cost, max_stock_level=math.ceil(rate + 10 * math.sqrt(rate) + 10))
+        for name, rate, cost in [("pump", 20.0, 8500.0), ("module", 10.0, 3000.0), ("pod", 48.0, 500.0)]
+    ]
+    params = SingleBaseMultiLRUInput(items=items, cost_cap=1e12)
+    doubles = analytic_efficient_solutions(params)
+    raised = analytic_efficient_solutions(params, raised_precision=True)
+
+    checks = postcheck(params, doubles)
+
+    assert (doubles["marginal_value"] < 0).any()
+    assert any(check.finding.startswith("marginal_value is outside its valid range") for check in checks)
+    assert any(check.finding.startswith("expected_backorders goes up") for check in checks)
+    assert all(check.suggests_raised_precision for check in checks)
+    assert not (raised["marginal_value"] < 0).any()
+    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
+
+
+def test_out_of_range_reports_an_upper_bound_alone():
+    (finding,) = out_of_range(pd.DataFrame({"x": [1.0, 5.0]}), {"x": (None, 2.0)})
+
+    assert finding.startswith("x is outside its valid range (at most 2) in 1 of 2 rows")
 
 
 def test_raised_precision_does_not_change_the_float_algorithm_on_float_tables(params):

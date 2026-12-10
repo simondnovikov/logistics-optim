@@ -30,9 +30,12 @@ computes.
   - `precompute(raw, params, *, raised_precision=False)` — every item's
     Model 1 check, then one for the running total; raises Model 1's
     `ValueError` for an item beyond its range, like `item_tables` does.
-  - `postcheck(params, table, *, raised_precision=False)` — a `warning` if
-    the running total of `expected_backorders` falls below zero, suggesting
-    raised precision when it was kept in doubles; `info` otherwise. It does
+  - `postcheck(params, table, *, raised_precision=False)` — a `warning`
+    for each sign of double rounding residue: a running total of
+    `expected_backorders` below zero or going up, a negative
+    `marginal_value` (the paper's quotients are positive). It suggests
+    raised precision when the tables were computed in doubles; `info`
+    otherwise. It does
     not see a running total that is wrong but still positive: at the
     default lengths it can end near `1e-13` where the true value is far
     smaller.

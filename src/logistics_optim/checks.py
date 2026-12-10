@@ -54,9 +54,15 @@ def out_of_range(table: pd.DataFrame, bounds: dict[str, tuple[float | None, floa
             continue
         bad = values[outside]
         extreme = bad.min() if low is not None and bad.min() < low else bad.max()
-        allowed = f"[{low:g}, {high:g}]" if high is not None else f"at least {low:g}"
+        if high is None:
+            allowed = f"at least {low:g}"
+        elif low is None:
+            allowed = f"at most {high:g}"
+        else:
+            allowed = f"[{low:g}, {high:g}]"
+        # repr: the shortest text that is this double, so 1.0000000000000007 is not shown as 1
         findings.append(
             f"{column} is outside its valid range ({allowed}) in {len(bad)} of {len(values)} rows, "
-            f"the first at {table.index.name or 'row'} {bad.index[0]}, the most extreme {extreme:.3g}."
+            f"the first at {table.index.name or 'row'} {bad.index[0]}, the most extreme {float(extreme)!r}."
         )
     return findings

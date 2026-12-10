@@ -74,19 +74,26 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
 def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed table shows that its reader has to know: a running
     total of expected backorders below zero, with what would remove it."""
-    findings = out_of_range(table, {"expected_backorders": (0.0, None)})
+    findings = out_of_range(table, {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)})
+    rises = table["expected_backorders"].astype(float).diff() > 0
+    if rises.any():
+        findings.append(
+            f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} steps, the first at step "
+            f"{rises.idxmax()}: a step with a negative quotient was taken."
+        )
     if not findings:
         return [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
     if raised_precision:
         decision = (
-            "These steps lie below what the running total resolves even in "
+            "These steps lie below what the item tables resolve even in "
             f"{DECIMAL_DIGITS}-digit arithmetic; read them as zero, or lower cost_cap or max_stock_level."
         )
         return [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
     decision = (
-        "The running total subtracts one shortage probability per step in double precision, and the rounding "
-        "of thousands of steps adds up. Computing this model at raised precision "
-        f"({DECIMAL_DIGITS} digits) removes it."
+        "This is rounding residue of double-precision arithmetic: in the items' shortage probabilities, which "
+        "the paper's quotients are formed from and which are positive, and in the running total, which "
+        "subtracts one of them per step. Computing this model at raised precision "
+        f"({DECIMAL_DIGITS} digits) removes it up to the items' default max_stock_level."
     )
     return [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
 

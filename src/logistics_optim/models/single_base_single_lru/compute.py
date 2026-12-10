@@ -89,6 +89,19 @@ def precompute(
     it cannot be computed at all (`check_computable`)."""
     check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
+    if lam_t > RAISED_PRECISION_ABOVE:
+        return [
+            Check(
+                "precompute",
+                params.item_name,
+                f"arrival_rate * mean_repair_time = {lam_t:g} is above {RAISED_PRECISION_ABOVE:g}. The recursion "
+                f"starts from exp(-{lam_t:g}): double precision cannot represent that beyond about 708, and "
+                "below that its rounding residue grows with the product.",
+                f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded "
+                "to doubles.",
+                "warning",
+            )
+        ]
     if raised_precision:
         return [
             Check(
@@ -97,18 +110,6 @@ def precompute(
                 "Raised precision was requested.",
                 f"The recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded to doubles.",
                 "info",
-            )
-        ]
-    if raised_precision_needed(params):
-        return [
-            Check(
-                "precompute",
-                params.item_name,
-                f"arrival_rate * mean_repair_time = {lam_t:g} is above {RAISED_PRECISION_ABOVE:g}: the recursion "
-                f"starts from exp(-{lam_t:g}), which double precision cannot represent beyond about 708.",
-                f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded "
-                "to doubles.",
-                "warning",
             )
         ]
     return [
@@ -122,6 +123,12 @@ def precompute(
     ]
 
 
+def default_max_stock_level(lam_t: float) -> int:
+    """The horizon `resolve()` picks when none is given: ten standard
+    deviations above the mean, plus ten."""
+    return math.ceil(lam_t + 10 * math.sqrt(lam_t) + 10)
+
+
 def postcheck(
     params: SingleBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
 ) -> list[Check]:
@@ -130,16 +137,24 @@ def postcheck(
     findings = out_of_range(table, _BOUNDS)
     if not findings:
         return [Check("postcheck", params.item_name, "Every value is within its valid range.", "", "info")]
+    lam_t = params.arrival_rate * params.mean_repair_time
+    beyond = f"read entries beyond stock level {default_max_stock_level(lam_t)} as zero, or lower max_stock_level"
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             "These entries lie below what the recursion resolves even in "
-            f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean; read them as zero, or lower max_stock_level."
+            f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean; {beyond}."
         )
         return [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
-    decision = (
-        "This is rounding residue of double-precision arithmetic at stock levels where the true value is "
-        f"close to its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
-    )
+    if params.max_stock_level > default_max_stock_level(lam_t):
+        decision = (
+            "This is rounding residue of the recursion. Computing this model at raised precision "
+            f"({DECIMAL_DIGITS} digits) removes it up to stock level {default_max_stock_level(lam_t)}; {beyond}."
+        )
+    else:
+        decision = (
+            "This is rounding residue of double-precision arithmetic at stock levels where the true value is "
+            f"close to its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
+        )
     return [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
 
 

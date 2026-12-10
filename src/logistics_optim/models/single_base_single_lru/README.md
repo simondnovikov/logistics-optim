@@ -62,14 +62,18 @@ use the schemas and what each function computes.
   - `raised_precision_needed(params, *, raised_precision=False)` — whether
     `backorder_table` runs in decimal arithmetic.
   - `precompute(raw, params, *, raised_precision=False)` — one `Check`:
-    which arithmetic the recursion runs in and why (`warning` when the
-    product forced decimal arithmetic, `info` otherwise). `raw` is not used
-    yet.
+    which arithmetic the recursion runs in and why. It is a `warning`
+    whenever the product is above 500, whether or not raised precision was
+    asked for, and `info` otherwise. `raw` is not used yet.
+  - `default_max_stock_level(product)` — the horizon `resolve()` picks when
+    none is given.
   - `postcheck(params, table, *, raised_precision=False)` — one `warning`
     per column with values outside its valid range (`p`, `shortage_prob`,
     `fill_rate` in [0, 1]; `expected_backorders`, `backorder_variance` at
     least 0), suggesting raised precision when the table was computed in
-    doubles; one `info` check when every value is in range.
+    doubles; one `info` check when every value is in range. Raised
+    precision is said to remove such values only up to
+    `default_max_stock_level`, which is as far as it does.
   - `table_rows(params)` — the number of rows `backorder_table` will have
     (`max_stock_level + 1`), without computing it.
   - `optimal_stock_level(table, backorder_cost)` — the cost-minimizing stock
