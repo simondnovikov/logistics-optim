@@ -1,0 +1,439 @@
+"""Model 4: the SRUs' pipelines, the efficient SRU solutions, the LRU's
+pipeline for each of them, and the efficient curve.
+
+Reference: Svanberg, Section 4, equations (4.1)-(4.9) and the heuristic for
+the efficient curve.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Iterator
+from decimal import Decimal, localcontext
+from fractions import Fraction
+
+import pandas as pd
+
+from ...checks import Check, out_of_range
+from ..depot_multi_base_single_lru.compute import (
+    COST_CAP_TOLERANCE,
+    empty_pipeline_table,
+    negative_binomial_table,
+    southwest_boundary,
+)
+from ..single_base_multi_lru.compute import efficient_solutions
+from ..single_base_single_lru.compute import (
+    DECIMAL_DIGITS,
+    RAISED_PRECISION_ABOVE,
+    backorder_table,
+    basket_for_target,  # noqa: F401 - re-exported, generic over table shape
+    decimal_context,
+)
+from ..single_base_single_lru.compute import (
+    basket_for_availability_targets as _basket_for_availability_targets,
+)
+from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
+from .schema import SingleBaseSingleLRUMultiSRUInput
+
+
+def lru_stock_column(params: SingleBaseSingleLRUMultiSRUInput) -> str:
+    return f"stock_level_{params.item_name}"
+
+
+def _tolerance(params: SingleBaseSingleLRUMultiSRUInput, unit_cost: float) -> float:
+    # COST_CAP_TOLERANCE spares of the cheapest kind, in spares of this one
+    cheapest = min(params.unit_cost, *(sru.unit_cost for sru in params.srus))
+    return COST_CAP_TOLERANCE * cheapest / unit_cost
+
+
+def max_sru_stock(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, int]:
+    """Each SRU's s_i^max: the most spares of it alone that cost at most
+    `cost_cap`, allowing `COST_CAP_TOLERANCE` spares of the cheapest kind."""
+    return {
+        sru.sru_name: math.floor(params.cost_cap / sru.unit_cost + _tolerance(params, sru.unit_cost))
+        for sru in params.srus
+    }
+
+
+def lru_spares_within(params: SingleBaseSingleLRUMultiSRUInput, sru_cost: float) -> int:
+    """The most spare LRUs that `cost_cap` still pays for after `sru_cost`
+    spent on SRUs, with the same tolerance; negative when `sru_cost` alone
+    is over the cap."""
+    return math.floor((params.cost_cap - sru_cost) / params.unit_cost + _tolerance(params, params.unit_cost))
+
+
+def table_rows(params: SingleBaseSingleLRUMultiSRUInput) -> int:
+    """The most rows `analytic_efficient_curve` can have, known without
+    computing it: the k-th efficient SRU solution costs at least k times
+    the cheapest SRU, which bounds the LRU stocks its curve can have."""
+    cheapest = min(sru.unit_cost for sru in params.srus)
+    steps = min(
+        sum(max_sru_stock(params).values()),
+        math.floor(params.cost_cap / cheapest + _tolerance(params, cheapest)),
+    )
+    # in exact rationals: the terms can be far beyond the range of a double
+    first = Fraction(params.cost_cap) / Fraction(params.unit_cost) + Fraction(_tolerance(params, params.unit_cost)) + 1
+    decrease = Fraction(cheapest) / Fraction(params.unit_cost)
+    return math.ceil((steps + 1) * first - decrease * steps * (steps + 1) / 2)
+
+
+def lru_arrival_rate(params: SingleBaseSingleLRUMultiSRUInput) -> float:
+    """lambda_0: the SRUs' arrival rates added up."""
+    return math.fsum(sru.arrival_rate for sru in params.srus)
+
+
+def pipeline_means(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, float]:
+    """The largest mean of each pipeline the computation tabulates: the
+    LRU's with no SRU stock (4.7), and each SRU's. Each distribution's
+    probability of zero is at least exp(-mean)."""
+    srus = {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
+    return {params.item_name: lru_arrival_rate(params) * params.mean_repair_time + math.fsum(srus.values())} | srus
+
+
+def check_computable(params: SingleBaseSingleLRUMultiSRUInput) -> None:
+    """`ValueError` if no table can be computed for this input: some
+    pipeline's probability of zero is not representable even in
+    `DECIMAL_DIGITS`-digit arithmetic."""
+    context = decimal_context()
+    for name, mean in pipeline_means(params).items():
+        if not Decimal(-mean).exp(context).is_normal(context):
+            raise ValueError(
+                f"{name}: the mean number of units in its pipeline, {mean:g}, is beyond the range of the "
+                f"recursions, which start from exp(-mean), even in {DECIMAL_DIGITS}-digit arithmetic"
+            )
+
+
+def raised_precision_needed(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> bool:
+    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic."""
+    return raised_precision or max(pipeline_means(params).values()) > RAISED_PRECISION_ABOVE
+
+
+def precompute(
+    raw: object, params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False
+) -> list[Check]:
+    """How this input's table will be computed, as a record: the LRU's and
+    the SRUs' input paths, the arithmetic and the LRU's pipeline
+    distribution. `ValueError` if it cannot be computed at all
+    (`check_computable`)."""
+    check_computable(params)
+    return [
+        *_path_checks(raw, params),
+        *_precision_checks(params, raised_precision=raised_precision),
+        _approximation_check(params),
+    ]
+
+
+def _path_checks(raw: object, params: SingleBaseSingleLRUMultiSRUInput) -> list[Check]:
+    items = getattr(raw, "items", [])
+    if not items:
+        return []
+    (item,) = items
+    lru_rate = item.arrival_rate_per_day()
+    checks = item.as_model_1().path_checks() if lru_rate is not None else []
+    checks += [check for sru in raw.srus for check in sru.path_checks(lru_rate)]
+    total = lru_arrival_rate(params)
+    if lru_rate is not None and abs(total - lru_rate) > 0.01 * lru_rate:
+        checks.append(
+            Check(
+                "precompute",
+                params.item_name,
+                f"The SRUs' arrival rates add up to {total:g} per day, more than 1% away from the LRU's own "
+                f"{lru_rate:g}; the model has every defect LRU with a defect in exactly one SRU.",
+                "The SRUs' sum is used as the LRU's arrival rate; check the SRUs' rates or shares.",
+                "warning",
+            )
+        )
+    return checks
+
+
+def _precision_checks(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool) -> list[Check]:
+    means = pipeline_means(params)
+    in_decimal = (
+        f"The SRUs' and the LRU's recursions and the SRUs' running totals are computed in {DECIMAL_DIGITS}-digit "
+        "decimal arithmetic, and the results rounded to doubles."
+    )
+    checks = [
+        Check(
+            "precompute",
+            name,
+            f"The mean number of units in its pipeline{' with no SRU stock' if name == params.item_name else ''} "
+            f"is {mean:g}, above {RAISED_PRECISION_ABOVE:g}. The recursion starts from exp(-{mean:g}) or a larger "
+            "value: double precision cannot represent that beyond about 708, and below that its rounding residue "
+            "grows with the mean.",
+            in_decimal,
+            "warning",
+        )
+        for name, mean in means.items()
+        if mean > RAISED_PRECISION_ABOVE
+    ]
+    if checks:
+        return checks
+    if raised_precision:
+        return [Check("precompute", "all", "Raised precision was requested.", in_decimal, "info")]
+    largest = max(means, key=means.get)
+    return [
+        Check(
+            "precompute",
+            "all",
+            f"The mean number of units in every pipeline is at most {RAISED_PRECISION_ABOVE:g} "
+            f"(the largest, {largest}'s, is {means[largest]:g}).",
+            "The computation is run in double precision.",
+            "info",
+        )
+    ]
+
+
+def _approximation_check(params: SingleBaseSingleLRUMultiSRUInput) -> Check:
+    if params.approximation == "metric":
+        decision = "The number of LRUs in repair is taken as Poisson (METRIC)."
+    else:
+        decision = (
+            "The number of LRUs in repair is taken as negative binomial with its mean and variance when any SRU "
+            "is stocked, and as Poisson when none is (VARI-METRIC)."
+        )
+    return Check("precompute", params.item_name, f"The approximation is {params.approximation}.", decision, "info")
+
+
+def postcheck(
+    params: SingleBaseSingleLRUMultiSRUInput, table: pd.DataFrame, *, raised_precision: bool = False
+) -> list[Check]:
+    """What the computed table shows that its reader has to know: values
+    below zero, expected backorders that go up with the LRU stock on one
+    SRU solution's curve, and the rows where the LRU's pipeline was not
+    taken as the approximation has it, with what would remove them."""
+    findings = out_of_range(
+        table,
+        {
+            "expected_backorders": (0.0, None),
+            "sru_expected_backorders": (0.0, None),
+            "sru_backorder_variance": (0.0, None),
+        },
+    )
+    lru_stock = lru_stock_column(params)
+    by_curve = table.sort_values(["sru_step", lru_stock], kind="stable")
+    rises = by_curve.groupby("sru_step")["expected_backorders"].diff() > 0
+    if rises.any():
+        first = by_curve.loc[rises[rises].index[0]]
+        findings.append(
+            f"expected_backorders goes up with the LRU stock in {int(rises.sum())} of {len(table)} rows, the first "
+            f"at SRU solution {int(first['sru_step'])} and LRU stock {int(first[lru_stock])}."
+        )
+    sru_stocked = table[[f"stock_level_{sru.sru_name}" for sru in params.srus]].gt(0).any(axis=1)
+    if params.approximation == "vari-metric":
+        poisson = sru_stocked & (table["lru_distribution"] == "poisson")
+        if poisson.any():
+            findings.append(
+                f"sru_backorder_variance is not above sru_expected_backorders in {int(poisson.sum())} of "
+                f"{len(table)} rows where an SRU is stocked, the first at solution {poisson.idxmax()}, although "
+                "the source has it above there; at those SRU stocks the LRU's pipeline was taken as Poisson, the "
+                "limit of the negative binomial as its variance approaches its mean."
+            )
+    empty = table["lru_distribution"] == "empty"
+    if empty.any():
+        findings.append(
+            f"The LRU's pipeline mean is not above zero in {int(empty.sum())} of {len(table)} rows, the first at "
+            f"solution {empty.idxmax()}; with no LRU repair time the pipeline was taken as empty there, although "
+            "it holds a small positive number of units."
+        )
+    if not findings:
+        return [Check("postcheck", "all", "Every value is within its valid range.", "", "info")]
+    if raised_precision_needed(params, raised_precision=raised_precision):
+        decision = (
+            f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
+            "read their values as zero, or lower cost_cap."
+        )
+        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
+    decision = (
+        "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
+        f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
+    )
+    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
+
+
+def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
+    """Model 1's `backorder_table` for each SRU's Poisson pipeline (mean
+    lambda_i T_i), for its stock 0..s_i^max: EBO_i and VBO_i. At raised
+    precision they hold `Decimal` values."""
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    levels = max_sru_stock(params)
+    return {
+        sru.sru_name: backorder_table(
+            SingleBaseSingleLRUInput(
+                arrival_rate=sru.arrival_rate,
+                mean_repair_time=sru.mean_repair_time,
+                unit_cost=sru.unit_cost,
+                max_stock_level=levels[sru.sru_name],
+                item_name=sru.sru_name,
+            ),
+            raised_precision=raised,
+            decimal_values=raised,
+        )
+        for sru in params.srus
+    }
+
+
+def _sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Model 2's marginal allocation over the SRU tables, kept while
+    c^T s^(k) is within the cap, with (4.1)'s and (4.2)'s sums in the
+    tables' arithmetic (an `object` column at raised precision)."""
+    steps = efficient_solutions(tables, params.cost_cap)
+    stock = steps[[f"stock_level_{name}" for name in tables]]
+    costs = [math.fsum(sru.unit_cost * level for sru, level in zip(params.srus, row, strict=True)) for row in stock.itertuples(index=False)]
+    steps = steps.assign(cumulative_cost=costs)
+    steps = steps[[lru_spares_within(params, cost) >= 0 for cost in costs]]
+    with localcontext(decimal_context()):
+        ebo, vbo = [], []
+        for row in steps[stock.columns].itertuples(index=False):
+            levels = dict(zip(tables, row, strict=True))
+            ebo.append(sum(tables[name].loc[level, "expected_backorders"] for name, level in levels.items()))
+            vbo.append(sum(tables[name].loc[level, "backorder_variance"] for name, level in levels.items()))
+    return steps.rename(columns={"item_purchased": "sru_purchased"}).assign(
+        expected_backorders=pd.Series(ebo, index=steps.index, dtype=object),
+        backorder_variance=pd.Series(vbo, index=steps.index, dtype=object),
+    ).rename_axis("sru_step")
+
+
+def sru_solutions(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
+    """The efficient SRU solutions s^(k): Model 2's `efficient_solutions`
+    on `sru_tables`, for every k with c^T s^(k) within `cost_cap`. One row
+    per k (index `sru_step`): one `stock_level_<sru_name>` column per SRU,
+    `sru_purchased` and `marginal_value` (Model 2's `item_purchased` and
+    quotient), `cumulative_cost` (c^T s^(k)), and `expected_backorders` and
+    `backorder_variance`, the SRUs' EBO_i and VBO_i added up (4.1)-(4.2)."""
+    check_computable(params)
+    steps = _sru_steps(params, sru_tables(params, raised_precision=raised_precision))
+    return steps.astype({"expected_backorders": float, "backorder_variance": float})
+
+
+def lru_table(
+    params: SingleBaseSingleLRUMultiSRUInput,
+    sru_ebo: float,
+    sru_vbo: float,
+    max_stock_level: int,
+    *,
+    sru_stocked: bool,
+    raised_precision: bool = False,
+) -> tuple[pd.DataFrame, str]:
+    """The LRU's backorder table for its stock 0..max_stock_level, given the
+    SRUs' summed EBO_i and VBO_i, and which distribution it was computed
+    from. The pipeline has mean (4.3) and variance (4.4). Poisson under
+    `metric`, and under `vari-metric` when no SRU is stocked (4.7): Model
+    1's `backorder_table` with lambda_0 and the time mean / lambda_0.
+    Negative binomial (4.8)-(4.9) under `vari-metric` when an SRU is
+    stocked (`negative_binomial_table`), or its Poisson limit where the
+    variance-to-mean ratio comes out at most 1, which (4.5)-(4.6) rule out
+    and only rounding produces. Empty (`empty_pipeline_table`) where the
+    mean is not positive as a pipeline time in doubles, which only happens
+    with no LRU repair time. In the arithmetic of `sru_ebo` and `sru_vbo`
+    (`float`, or `Decimal` at raised precision)."""
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    number = type(sru_ebo)
+    with localcontext(decimal_context()):
+        lam_0 = number(lru_arrival_rate(params))
+        in_repair = lam_0 * number(params.mean_repair_time)
+        mean = in_repair + sru_ebo
+        variance = in_repair + sru_vbo
+        pipeline_time = float(mean / lam_0)
+        if pipeline_time <= 0:
+            return empty_pipeline_table(params.item_name, mean, params.unit_cost, max_stock_level), "empty"
+        ratio = variance / mean
+        if params.approximation == "vari-metric" and sru_stocked and ratio > 1:
+            table = negative_binomial_table(params.item_name, mean, ratio, params.unit_cost, max_stock_level)
+            return table, "negative binomial"
+    poisson = SingleBaseSingleLRUInput(
+        arrival_rate=lru_arrival_rate(params),
+        mean_repair_time=pipeline_time,
+        unit_cost=params.unit_cost,
+        max_stock_level=max_stock_level,
+        item_name=params.item_name,
+    )
+    return backorder_table(poisson, raised_precision=raised, decimal_values=raised), "poisson"
+
+
+def _restricted_curve(
+    params: SingleBaseSingleLRUMultiSRUInput, step: int, solution: pd.Series, *, raised_precision: bool
+) -> pd.DataFrame:
+    stock = {sru.sru_name: int(solution[f"stock_level_{sru.sru_name}"]) for sru in params.srus}
+    sru_cost = solution["cumulative_cost"]
+    lru, distribution = lru_table(
+        params,
+        solution["expected_backorders"],
+        solution["backorder_variance"],
+        lru_spares_within(params, sru_cost),
+        sru_stocked=any(stock.values()),
+        raised_precision=raised_precision,
+    )
+    lru_stock = lru.index.to_numpy()
+    return pd.DataFrame(
+        {
+            lru_stock_column(params): lru_stock,
+            **{f"stock_level_{name}": level for name, level in stock.items()},
+            "sru_step": step,
+            "cumulative_cost": params.unit_cost * lru_stock + sru_cost,
+            "expected_backorders": lru["expected_backorders"].astype(float).to_numpy(),
+            "sru_expected_backorders": float(solution["expected_backorders"]),
+            "sru_backorder_variance": float(solution["backorder_variance"]),
+            "lru_distribution": distribution,
+        }
+    )
+
+
+def restricted_curves(
+    params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False
+) -> Iterator[pd.DataFrame]:
+    """For each efficient SRU solution s^(k) in turn, EBO_0(s_0, s^(k)) for
+    s_0 = 0, 1, ... while the total cost is within `cost_cap`: one row per
+    s_0 with the LRU's and every SRU's stock, `sru_step` (k),
+    `cumulative_cost` (c_0 s_0 + c^T s^(k)), `expected_backorders`
+    (EBO_0), `sru_expected_backorders` and `sru_backorder_variance` (the
+    SRUs' sums, (4.1)-(4.2)) and `lru_distribution` (`lru_table`'s)."""
+    check_computable(params)
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    steps = _sru_steps(params, sru_tables(params, raised_precision=raised))
+    for step, solution in steps.iterrows():
+        yield _restricted_curve(params, int(step), solution, raised_precision=raised)
+
+
+def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
+    """The heuristic's last step: every point of the restricted curves, in
+    order of cost (and of expected backorders among equal costs; of equal
+    ones, the one given first), index `solution`, and `efficient`, whether
+    the point (cost, expected backorders) lies on the southwestern boundary
+    of their convex hull (a vertex or on an edge: Model 3's
+    `southwest_boundary`).
+
+    Takes the tables, not the schema, so the same function runs on
+    restricted curves computed any other way."""
+    tables = list(restricted)
+    if not tables:
+        raise ValueError("restricted must hold at least one table")
+    points = pd.concat(tables, ignore_index=True)
+    points = points.sort_values(["cumulative_cost", "expected_backorders"], kind="stable", ignore_index=True)
+    points.index.name = "solution"
+    points["efficient"] = southwest_boundary(
+        points["cumulative_cost"].tolist(), points["expected_backorders"].tolist()
+    )
+    return points
+
+
+def analytic_efficient_curve(
+    params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False
+) -> pd.DataFrame:
+    """`efficient_curve(restricted_curves(params))`, at raised precision if
+    asked; `ValueError` before anything is computed if the input cannot be
+    (`check_computable`)."""
+    check_computable(params)
+    return efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+
+
+def basket_for_availability_targets(
+    table: pd.DataFrame,
+    number_of_systems: int,
+    availability_targets: list[float],
+) -> pd.DataFrame:
+    """Model 1's function of the same name on the efficient-curve table,
+    with its `stock_level` column renamed to `solution`: the cheapest
+    computed solution meeting each target. Model 4 has a stock level per
+    item instead (`stock_level_<item_name>`, `stock_level_<sru_name>`)."""
+    baskets = _basket_for_availability_targets(table, number_of_systems, availability_targets)
+    return baskets.rename(columns={"stock_level": "solution"})

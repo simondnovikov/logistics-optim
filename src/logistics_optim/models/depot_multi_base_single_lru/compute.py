@@ -398,7 +398,7 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
         best = pd.concat([best, table.loc[new]]).sort_index()
     if best is None:
         raise ValueError("restricted must hold at least one table")
-    best["efficient"] = _southwest_boundary(best["cumulative_cost"].tolist(), best["expected_backorders"].tolist())
+    best["efficient"] = southwest_boundary(best["cumulative_cost"].tolist(), best["expected_backorders"].tolist())
     return best
 
 
@@ -406,10 +406,11 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
 COLLINEAR_TOLERANCE = 1e-9
 
 
-def _southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
-    """The points on the southwestern boundary of the convex hull (x
-    ascending), from the first point to the first lowest one: its vertices
-    and the points lying on its edges, within `COLLINEAR_TOLERANCE`."""
+def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
+    """The points on the southwestern boundary of the convex hull (given
+    with x ascending, and y ascending among equal x), from the first point
+    to the first lowest one: its vertices and the points lying on its
+    edges, within `COLLINEAR_TOLERANCE`."""
     end = min(range(len(y)), key=y.__getitem__)
     hull: list[int] = []
     for i in range(end + 1):
