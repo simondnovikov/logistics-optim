@@ -108,6 +108,14 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
         ("settings", "transport_time_base_to_depot"),
         ("settings", "transport_time_depot_to_base"),
     }
+    assert {(m.sheet, m.target) for m in results["single_base_single_lru_multi_sru"].missing} == {
+        ("items", "mean_repair_time"),
+        ("items", "unit_cost"),
+        ("srus", "sru_name"),
+        ("srus", "unit_cost"),
+        ("srus", "mean_repair_time"),
+        ("srus", "arrival_rate"),
+    }
     arrival = next(m for m in results["single_base_single_lru"].missing if m.target == "arrival_rate")
     assert arrival.alternatives == (
         ("arrival_rate",),
@@ -224,3 +232,42 @@ def test_a_column_no_model_reads_is_still_reported():
     with pytest.raises(TabularInputError) as caught:
         read_frames(get_model("depot_multi_base_single_lru"), frames)
     assert [p.column for p in caught.value.problems] == ["transport_time_depot_to_bsae"]
+
+
+MODEL_4 = get_model("single_base_single_lru_multi_sru").tabular
+
+
+def test_one_workbook_runs_model_1_and_model_4_on_the_same_item_row():
+    model_4 = MODEL_4.to_frames(RAW_EXAMPLES["single_base_single_lru_multi_sru"])
+    model_1 = get_model("single_base_single_lru").tabular.to_frames(RAW_EXAMPLES["single_base_single_lru"])
+    # Model 1's item row gives the LRU's arrival rate the SRUs' shares need
+    results = by_model(model_1 | {"srus": model_4["srus"], "settings": model_4["settings"]})
+
+    assert results["single_base_single_lru"].can_run
+    assert results["single_base_single_lru_multi_sru"].can_run
+    assert read_frames(get_model("single_base_single_lru_multi_sru"), model_1 | model_4).srus == (
+        RAW_EXAMPLES["single_base_single_lru_multi_sru"].srus
+    )
+
+
+def test_srus_given_by_share_without_the_lrus_rate_are_a_problem_not_missing_data():
+    frames = MODEL_4.to_frames(RAW_EXAMPLES["single_base_single_lru_multi_sru"])
+    frames["items"] = frames["items"].drop(columns=["utilization_per_system", "mtbr_hours"])
+
+    result = by_model(frames)["single_base_single_lru_multi_sru"]
+
+    assert not result.can_run
+    assert result.missing == ()
+    assert [(p.sheet, p.row, p.kind) for p in result.problems] == [("srus", None, "missing_lru_arrival_rate")]
+    assert str(result.problems[0]) == (
+        "srus: compressor, turbine give share_of_lru_failures, which needs the LRU's arrival rate on the items sheet"
+    )
+
+
+def test_model_3s_workbook_lacks_the_srus_for_model_4():
+    result = by_model(MODEL_3.to_frames(RAW_EXAMPLES["depot_multi_base_single_lru"]))["single_base_single_lru_multi_sru"]
+
+    assert [(p.sheet, p.kind) for p in result.problems] == [("srus", "too_short")]
+    assert {(m.sheet, m.target, m.rows) for m in result.missing} == {
+        ("srus", target, None) for target in ("sru_name", "unit_cost", "mean_repair_time", "arrival_rate")
+    }

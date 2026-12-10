@@ -26,6 +26,7 @@ from .compute import (
     precompute,
     raised_precision_needed,
     restricted_curves,
+    southwest_boundary,
     table_rows,
 )
 from .example import EXAMPLE
@@ -79,5 +80,6 @@ __all__ = [
     "raised_precision_needed",
     "resolve",
     "restricted_curves",
+    "southwest_boundary",
     "table_rows",
 ]
