@@ -87,8 +87,11 @@ one more to get the row number shown there.
 
 Where a quantity can be supplied in more than one way, the raw input class
 lists the ways in `INPUT_PATHS` and validates with
-`logistics_optim.input_paths.check_input_paths`: exactly one way must be
-complete, and the fields of an incomplete one are ignored.
+`logistics_optim.input_paths.check_input_paths`: at least one way must be
+complete, and the fields of an incomplete one are ignored. When several are
+complete, the first in `INPUT_PATHS` order is used, and the model's
+precompute records which one, with a warning for each other complete way
+that gives a value more than 1% away.
 
 ## Which models can run on my data
 

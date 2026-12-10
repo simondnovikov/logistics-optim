@@ -89,6 +89,14 @@ def precompute(
     it cannot be computed at all (`check_computable`). `decimal_values`: the
     caller keeps the table as `Decimal` (`backorder_table`'s keyword)."""
     check_computable(params)
+    # the raw input's paths are recorded first; a caller holding only the final input has none
+    paths = raw.path_checks() if hasattr(raw, "path_checks") else []
+    return paths + _precision_checks(params, raised_precision=raised_precision, decimal_values=decimal_values)
+
+
+def _precision_checks(
+    params: SingleBaseSingleLRUInput, *, raised_precision: bool, decimal_values: bool
+) -> list[Check]:
     lam_t = params.arrival_rate * params.mean_repair_time
     kept = "kept in it." if decimal_values else "rounded to doubles."
     in_decimal = f"recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results {kept}"

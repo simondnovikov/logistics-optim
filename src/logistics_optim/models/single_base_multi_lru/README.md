@@ -28,7 +28,7 @@ computes.
     tabulated in decimal arithmetic and its table keeps the unrounded
     `Decimal` values.
   - `precompute(raw, params, *, raised_precision=False)` — every item's
-    Model 1 check (at raised precision with `decimal_values`, since the
+    Model 1 checks, starting with the item's input path checks (at raised precision with `decimal_values`, since the
     item tables keep their `Decimal` values), then one for the running total; raises Model 1's
     `ValueError` for an item beyond its range, like `item_tables` does.
   - `postcheck(params, table, *, raised_precision=False)` — a `warning`

@@ -381,24 +381,85 @@ def test_plots_return_figures(params):
     assert fig2 is not None
 
 
-def test_raw_input_rejects_ambiguous_or_missing_arrival_rate_path():
+def test_raw_input_rejects_a_missing_arrival_rate_path():
     common = {"mean_repair_time": 10.0, "unit_cost": 8500.0}
     with pytest.raises(ValueError):
         SingleBaseSingleLRURawInput(**common)  # neither path given
-    with pytest.raises(ValueError):
-        SingleBaseSingleLRURawInput(  # both paths given
-            **common,
-            arrival_rate=1.0,
-            utilization_per_system=6.0,
-            mtbr_hours=1200.0,
-            number_of_systems=40,
-        )
     with pytest.raises(ValueError):
         SingleBaseSingleLRURawInput(  # derived path without number_of_systems
             **common,
             utilization_per_system=6.0,
             mtbr_hours=1200.0,
         )
+
+
+@pytest.mark.parametrize(
+    ("mtbr_hours", "warned"), [(1200.0, False), (1205.0, False), (1300.0, True)], ids=["equal", "within 1%", "apart"]
+)
+def test_several_complete_paths_use_the_first_and_compare_the_others(mtbr_hours, warned):
+    # 40 systems * 6 h/day / 1200 h = 0.2 per day, the direct rate
+    raw = SingleBaseSingleLRURawInput(
+        arrival_rate=0.2,
+        utilization_per_system=6.0,
+        mtbr_hours=mtbr_hours,
+        number_of_systems=40,
+        mean_repair_time=10.0,
+        unit_cost=8500.0,
+        item_name="pump",
+    )
+    params = resolve(raw)
+
+    checks = precompute(raw, params)
+
+    assert params.arrival_rate == pytest.approx(0.2)
+    assert "direct, derived" in checks[0].finding
+    assert "direct path" in checks[0].decision
+    warnings = [c for c in checks if c.level == "warning"]
+    assert len(warnings) == warned
+    if warned:
+        assert "derived path" in warnings[0].finding and "0.2" in warnings[0].finding
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"mtbr_calendar_time": 1e-323, "mtbr_calendar_time_unit": "hour", "number_of_systems": 40},
+        {"utilization_per_system": 6.0, "mtbr_hours": 1200.0, "number_of_systems": 10**400},
+        {"utilization_per_system": 1e308, "utilization_time_unit": "hour", "mtbr_hours": 1.0, "number_of_systems": 40},
+        {"mtbr_calendar_time": 1e308, "mtbr_calendar_time_unit": "year", "number_of_systems": 40},
+    ],
+    ids=["calendar zero", "fleet beyond floats", "overflows to inf", "underflows to 0"],
+)
+def test_a_path_not_used_that_cannot_be_computed_is_a_warning(other):
+    raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_cost=8500.0, **other)
+
+    checks = precompute(raw, resolve(raw))
+
+    (warning,) = [c for c in checks if c.level == "warning"]
+    assert "cannot be computed" in warning.finding
+
+
+def test_paths_are_compared_relative_to_the_used_value():
+    # the derived 40 * 30 / 1200 = 1.0 is just over 1% of the used 0.9900001 away, but under 1% of 1.0
+    raw = SingleBaseSingleLRURawInput(
+        arrival_rate=0.9900001,
+        utilization_per_system=30.0,
+        mtbr_hours=1200.0,
+        number_of_systems=40,
+        mean_repair_time=10.0,
+        unit_cost=8500.0,
+    )
+
+    assert any(c.level == "warning" for c in precompute(raw, resolve(raw)))
+
+
+def test_one_complete_path_is_recorded():
+    raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_cost=8500.0)
+
+    checks = precompute(raw, resolve(raw))
+
+    assert checks[0].finding == "The arrival rate can be computed from: direct."
+    assert checks[0].level == "info"
 
 
 def test_resolve_direct_arrival_rate_converts_units():
