@@ -432,6 +432,45 @@ def test_resolve_derived_arrival_rate_matches_formula():
     assert resolved.number_of_systems == 40
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        {"utilization_per_system": 6.0, "mtbr_hours": 1200.0},
+        # one removal every 200 days on each system: 1200 operating hours at 6 a day
+        {"mtbr_calendar_time": 200.0},
+        {"mtbr_calendar_time": 4800.0, "mtbr_calendar_time_unit": "hour"},
+        {"utilization_per_system": 42.0, "utilization_time_unit": "week", "removals_per_1000_hours": 1000 / 1200},
+    ],
+    ids=["operating hours", "calendar days", "calendar hours", "removals per 1000 hours"],
+)
+def test_every_arrival_rate_path_gives_the_same_rate_for_the_same_fleet(path):
+    raw = SingleBaseSingleLRURawInput(number_of_systems=40, mean_repair_time=10.0, unit_cost=8500.0, **path)
+
+    resolved = resolve(raw)
+
+    assert resolved.arrival_rate == pytest.approx(40 * 6.0 / 1200.0)
+    assert resolved.number_of_systems == 40
+
+
+def test_calendar_mtbr_needs_the_fleet_size_and_ignores_utilization():
+    common = {"mean_repair_time": 10.0, "unit_cost": 8500.0, "mtbr_calendar_time": 200.0}
+    with pytest.raises(ValueError):
+        SingleBaseSingleLRURawInput(**common)
+
+    resolved = resolve(SingleBaseSingleLRURawInput(**common, number_of_systems=40, utilization_per_system=6.0))
+
+    assert resolved.arrival_rate == pytest.approx(40 / 200.0)
+
+
+def test_calendar_mtbr_that_rounds_to_zero_is_refused_by_name():
+    raw = SingleBaseSingleLRURawInput(
+        number_of_systems=40, mean_repair_time=10.0, unit_cost=1.0, mtbr_calendar_time=5e-324, mtbr_calendar_time_unit="hour"
+    )
+
+    with pytest.raises(ValueError, match="mtbr_calendar_time is zero"):
+        resolve(raw)
+
+
 def test_resolve_auto_computes_max_stock_level_when_omitted():
     raw = SingleBaseSingleLRURawInput(
         arrival_rate=2.0, mean_repair_time=1.5, unit_cost=100.0

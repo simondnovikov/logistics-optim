@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 from raw_examples import RAW_EXAMPLES
 
+from logistics_optim.models.single_base_single_lru import SingleBaseSingleLRURawInput
 from logistics_optim.registry import get_model, list_models
 from logistics_optim.tabular import TabularInputError
 
@@ -85,7 +86,11 @@ def test_input_path_errors_name_the_row_and_keep_its_position_past_blank_rows():
 
     (problem,) = error.value.problems
     assert (problem.sheet, problem.row, problem.column) == ("items", 2, None)
-    assert problem.message == "give arrival_rate, or utilization_per_system + mtbr_hours + number_of_systems"
+    assert problem.message == (
+        "give arrival_rate, or utilization_per_system + mtbr_hours + number_of_systems, "
+        "or mtbr_calendar_time + number_of_systems, "
+        "or utilization_per_system + removals_per_1000_hours + number_of_systems"
+    )
     assert str(problem).startswith("items, row 3: give arrival_rate")
 
 
@@ -227,29 +232,36 @@ def test_non_finite_number_is_rejected_on_the_single_row_sheet():
     assert problems(MODEL_2, frames) == [("settings", 0, "cost_cap")]
 
 
-PATH_VALUES = {"arrival_rate": 2.0, "utilization_per_system": 6.0, "mtbr_hours": 120.0, "number_of_systems": 40}
+PATH_VALUES = {
+    "arrival_rate": 2.0,
+    "utilization_per_system": 6.0,
+    "mtbr_hours": 120.0,
+    "number_of_systems": 40,
+    "mtbr_calendar_time": 20.0,
+    "removals_per_1000_hours": 8.0,
+}
+ARRIVAL_PATHS = SingleBaseSingleLRURawInput.INPUT_PATHS["arrival_rate"].values()
 
 
 @pytest.mark.parametrize(
     "given",
-    [tuple(c for i, c in enumerate(PATH_VALUES) if mask >> i & 1) for mask in range(16)],
+    [tuple(c for i, c in enumerate(PATH_VALUES) if mask >> i & 1) for mask in range(2 ** len(PATH_VALUES))],
     ids=lambda given: "+".join(given) or "nothing",
 )
 def test_every_alternative_missing_inputs_offers_is_accepted_once_added(given):
     row = {"mean_repair_time": 10.0, "unit_cost": 8500.0} | {c: PATH_VALUES[c] for c in given}
     frames = {"items": pd.DataFrame([row])}
-    direct = "arrival_rate" in given
-    derived = {"utilization_per_system", "mtbr_hours", "number_of_systems"} <= set(given)
+    complete = [path for path in ARRIVAL_PATHS if set(path) <= set(given)]
 
     missing = MODEL_1.missing_inputs(frames)
 
-    assert bool(missing) == (not direct and not derived)
-    if direct != derived:
+    assert bool(missing) == (not complete)
+    if len(complete) == 1:
         MODEL_1.from_frames(frames)
     else:
         with pytest.raises(TabularInputError) as error:
             MODEL_1.from_frames(frames)
-        expected = "conflicting_input_paths" if direct else "missing_input_path"
+        expected = "conflicting_input_paths" if complete else "missing_input_path"
         assert [p.kind for p in error.value.problems] == [expected]
     for alternative in missing[0].alternatives if missing else ():
         completed = {"items": pd.DataFrame([row | {c: PATH_VALUES[c] for c in alternative}])}
@@ -264,4 +276,9 @@ def test_column_docs_cover_every_template_column(spec):
         (sheet, column) for sheet, frame in template.items() for column in frame.columns
     ]
     path_columns = set(docs.loc[docs["input_path"].notna(), "column"])
-    assert path_columns == {"arrival_rate", "utilization_per_system", "mtbr_hours", "number_of_systems"}
+    assert path_columns == set(PATH_VALUES)
+    items = docs[docs["sheet"] == "items"]
+    path_of = dict(zip(items["column"], items["input_path"]))
+    assert path_of["number_of_systems"] == "arrival_rate: derived, calendar, removal_rate"
+    assert path_of["utilization_per_system"] == "arrival_rate: derived, removal_rate"
+    assert path_of["mtbr_hours"] == "arrival_rate: derived"

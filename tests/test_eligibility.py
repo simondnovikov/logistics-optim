@@ -47,8 +47,24 @@ def test_incomplete_input_path_lists_what_each_alternative_still_needs():
     assert not multi.can_run
     assert multi.problems == ()
     assert multi.missing == (
-        MissingInput("items", "arrival_rate", (("arrival_rate",), ("mtbr_hours", "number_of_systems")), (0,)),
-        MissingInput("items", "arrival_rate", (("arrival_rate",), ("mtbr_hours",)), (1,)),
+        MissingInput(
+            "items",
+            "arrival_rate",
+            (
+                ("arrival_rate",),
+                ("mtbr_hours", "number_of_systems"),
+                ("mtbr_calendar_time", "number_of_systems"),
+                ("removals_per_1000_hours", "number_of_systems"),
+            ),
+            (0,),
+        ),
+        # number_of_systems is there: one more column completes a path
+        MissingInput(
+            "items",
+            "arrival_rate",
+            (("arrival_rate",), ("mtbr_hours",), ("mtbr_calendar_time",), ("removals_per_1000_hours",)),
+            (1,),
+        ),
     )
 
 
@@ -91,6 +107,8 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
     assert arrival.alternatives == (
         ("arrival_rate",),
         ("utilization_per_system", "mtbr_hours", "number_of_systems"),
+        ("mtbr_calendar_time", "number_of_systems"),
+        ("utilization_per_system", "removals_per_1000_hours", "number_of_systems"),
     )
 
 

@@ -105,8 +105,10 @@ for result in check_eligibility(frames):       # frames: {sheet name: DataFrame}
 
 Each `missing` entry names what is absent and every alternative way to supply
 it: for an arrival rate with only a utilization given, `alternatives` is
-`(("arrival_rate",), ("mtbr_hours", "number_of_systems"))` — add the first
-column, or the two others.
+`(("arrival_rate",), ("mtbr_hours", "number_of_systems"), ("mtbr_calendar_time",
+"number_of_systems"), ("removals_per_1000_hours", "number_of_systems"))` —
+add the columns of any one of them. A way that would also complete another
+path is not offered, since giving two complete paths is refused.
 
 ## Versioning
 
