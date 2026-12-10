@@ -266,6 +266,16 @@ def test_no_warning_for_items_within_the_double_range(params):
     assert [check.level for check in precompute(None, params)] == ["info"] * (len(params.items) + 1)
 
 
+def test_precompute_says_item_tables_stay_in_decimal_only_when_raised():
+    params = with_rotor(1000.0, 1300)
+
+    rotor = [check.decision for check in precompute(None, params) if check.item == "rotor"]
+    raised = [check.decision for check in precompute(None, params, raised_precision=True) if check.item != "all items"]
+
+    assert rotor == [rotor[0]] and rotor[0].endswith("rounded to doubles.")
+    assert raised and all(decision.endswith("kept in it.") for decision in raised)
+
+
 def test_raised_precision_keeps_the_running_total_in_decimal_arithmetic():
     params = with_rotor(1000.0, 1300)
 

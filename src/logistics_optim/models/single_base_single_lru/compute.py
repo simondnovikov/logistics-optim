@@ -83,12 +83,19 @@ def raised_precision_needed(params: SingleBaseSingleLRUInput, *, raised_precisio
 
 
 def precompute(
-    raw: object, params: SingleBaseSingleLRUInput, *, raised_precision: bool = False
+    raw: object, params: SingleBaseSingleLRUInput, *, raised_precision: bool = False, decimal_values: bool = False
 ) -> list[Check]:
     """How this input's table will be computed, as a record. `ValueError` if
-    it cannot be computed at all (`check_computable`)."""
+    it cannot be computed at all (`check_computable`). `decimal_values`: the
+    caller keeps the table as `Decimal` (`backorder_table`'s keyword)."""
     check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
+    in_decimal = (
+        f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results kept in it."
+        if decimal_values
+        else f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded "
+        "to doubles."
+    )
     if lam_t > RAISED_PRECISION_ABOVE:
         return [
             Check(
@@ -97,8 +104,7 @@ def precompute(
                 f"arrival_rate * mean_repair_time = {lam_t:g} is above {RAISED_PRECISION_ABOVE:g}. The recursion "
                 f"starts from exp(-{lam_t:g}): double precision cannot represent that beyond about 708, and "
                 "below that its rounding residue grows with the product.",
-                f"The same recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded "
-                "to doubles.",
+                in_decimal,
                 "warning",
             )
         ]
@@ -108,7 +114,7 @@ def precompute(
                 "precompute",
                 params.item_name,
                 "Raised precision was requested.",
-                f"The recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results rounded to doubles.",
+                in_decimal,
                 "info",
             )
         ]
