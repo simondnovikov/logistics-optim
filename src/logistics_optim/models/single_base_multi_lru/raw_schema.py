@@ -9,9 +9,11 @@ per-item unit conversion and arrival-rate derivation are identical to Model
 from __future__ import annotations
 
 from collections import Counter
+from typing import get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from pydantic_core import PydanticCustomError
+from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
+from pydantic_core.core_schema import ErrorType
 
 from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
 from ..single_base_single_lru.raw_schema import resolve as resolve_item
@@ -62,12 +64,20 @@ def _resolve_item(index: int, item: SingleBaseSingleLRURawInput) -> SingleBaseSi
         return resolve_item(item)
     except ValidationError as error:
         raise ValidationError.from_exception_data(
-            error.title,
-            [
-                {"type": e["type"], "loc": ("items", index, *e["loc"]), "input": e["input"], "ctx": e.get("ctx", {})}
-                for e in error.errors()
-            ],
+            SingleBaseMultiLRURawInput.__name__, [_at_item(e, index) for e in error.errors()]
         ) from error
+
+
+_BUILT_IN_ERRORS = frozenset(get_args(ErrorType))
+
+
+def _at_item(error: ErrorDetails, index: int) -> InitErrorDetails:
+    # a custom error type is not known by name: it is rebuilt from its message
+    kind = error["type"] if error["type"] in _BUILT_IN_ERRORS else PydanticCustomError(error["type"], error["msg"])
+    details: InitErrorDetails = {"type": kind, "loc": ("items", index, *error["loc"]), "input": error["input"]}
+    if "ctx" in error:
+        details["ctx"] = error["ctx"]
+    return details
 
 
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
