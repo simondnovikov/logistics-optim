@@ -164,6 +164,13 @@ solutions. The tests keep one such case.
 
 ## Range, precision and checks
 
+Deep in the SRU sequence, where two SRUs' next steps lower the expected
+backorders by amounts that differ only by double-precision noise, which
+SRU is bought next is decided by that noise. The values and the efficient
+flags are not affected (the points concerned differ by about 1e-16 in
+expected backorders); only the stock vectors of points that are not
+efficient can differ from an exact computation.
+
 `pipeline_means(params)` gives the largest mean each pipeline has: the
 LRU's with no SRU stock, and each SRU's. Every pipeline distribution's
 recursion starts from its probability of zero, which is no smaller than the

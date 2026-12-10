@@ -110,9 +110,11 @@ def test_sru_tables_are_each_srus_poisson_pipeline():
         table = tables[sru.sru_name]
         # one row past what the cap allows, so the step crossing it is generated
         assert list(table.index) == list(range(max_sru_stock(params)[sru.sru_name] + 2))
+        last = table.index[-1]
         for s in table.index:
             ebo, vbo = tail_moments(lambda k, m=sru.arrival_rate * sru.mean_repair_time: poisson_pmf(m, k), s)
-            assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-12, abs=1e-14)
+            # the row past the cap, never read, carries a little more recursion residue
+            assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-12, abs=1e-14 if s == last else 1e-15)
             assert table.loc[s, "backorder_variance"] == pytest.approx(vbo, rel=1e-8, abs=1e-14)
 
 
