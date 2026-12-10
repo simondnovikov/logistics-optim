@@ -37,7 +37,8 @@ class ModelSpec:
     which a postcheck finding may suggest (`Check.suggests_raised_precision`).
     `table_rows(params)` is the most rows the core table can have, known
     without computing it, so a caller can decline a table it has no room
-    for."""
+    for. `example` is one valid raw input, the one in the repository's
+    `examples/<name>.xlsx`."""
 
     name: str
     raw_input: type[BaseModel]
@@ -49,7 +50,13 @@ class ModelSpec:
     postcheck: Callable[..., list[Check]]
     availability_baskets: Callable[[pd.DataFrame, int, list[float]], pd.DataFrame]
     plots: Mapping[str, Callable[[pd.DataFrame], Figure]]
+    example: BaseModel
     tabular: TabularLayout
+
+    def example_frames(self) -> dict[str, pd.DataFrame]:
+        """The example as the sheets of a workbook, then a `guide` sheet
+        describing every column."""
+        return self.tabular.to_frames(self.example) | {"guide": self.tabular.column_docs()}
 
     @property
     def title(self) -> str:

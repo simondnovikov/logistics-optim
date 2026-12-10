@@ -19,6 +19,7 @@ from .compute import (
     precompute,
     table_rows,
 )
+from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_stock_levels_by_item
 from .raw_schema import SingleBaseMultiLRURawInput, resolve
 from .schema import LRUItem, SingleBaseMultiLRUInput
@@ -34,10 +35,12 @@ SPEC = ModelSpec(
     postcheck=postcheck,
     availability_baskets=basket_for_availability_targets,
     plots={"efficient_curve": plot_efficient_curve, "stock_levels_by_item": plot_stock_levels_by_item},
+    example=EXAMPLE,
     tabular=TabularLayout(SingleBaseMultiLRURawInput, scalar_sheet="settings"),
 )
 
 __all__ = [
+    "EXAMPLE",
     "SPEC",
     "LRUItem",
     "SingleBaseMultiLRUInput",
