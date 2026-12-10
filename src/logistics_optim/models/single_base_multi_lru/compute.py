@@ -46,11 +46,12 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
     """How this input's result will be computed, as a record: every item's
     Model 1 decision, then how the running total is kept. `ValueError` if
     an item cannot be computed at all."""
+    raw_items = getattr(raw, "items", [None] * len(params.items))
     checks = [
         check
-        for item in params.items
+        for raw_item, item in zip(raw_items, params.items, strict=True)
         for check in _item_precompute(
-            None, _as_model_1(item), raised_precision=raised_precision, decimal_values=raised_precision
+            raw_item, _as_model_1(item), raised_precision=raised_precision, decimal_values=raised_precision
         )
     ]
     if raised_precision:

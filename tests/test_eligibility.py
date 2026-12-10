@@ -81,7 +81,7 @@ def test_invalid_values_are_reported_apart_from_missing_data():
     items = three_items()
     items.loc[0, "unit_cost"] = -1.0
     items.loc[1, "mean_repair_time"] = None
-    # the third example item gives arrival_rate directly; completing the other path conflicts
+    # the third example item gives arrival_rate directly; completing another path too is accepted
     items.loc[2, ["utilization_per_system", "mtbr_hours", "number_of_systems"]] = [6.0, 80.0, 40]
 
     multi = by_model({"items": items})["single_base_multi_lru"]
@@ -89,7 +89,6 @@ def test_invalid_values_are_reported_apart_from_missing_data():
     assert multi.missing == (MissingInput("items", "mean_repair_time", (("mean_repair_time",),), (1,)),)
     assert [(p.row, p.column, p.kind) for p in multi.problems] == [
         (0, "unit_cost", "greater_than"),
-        (2, None, "conflicting_input_paths"),
     ]
 
 

@@ -12,7 +12,7 @@ use the schemas and what each function computes.
   and an optional `number_of_systems` (fleet size — not used by the
   recursion itself, only by availability-target lookups below).
 - `raw_schema.py` — `SingleBaseSingleLRURawInput` + `resolve()`: lets an
-  organization supply the arrival rate in exactly one of four ways
+  organization supply the arrival rate in any of four ways
   (`INPUT_PATHS`), with per-field time units normalized via
   `logistics_optim.units`:
   - `direct`: `arrival_rate`;
@@ -27,6 +27,11 @@ use the schemas and what each function computes.
   - `removal_rate`: `number_of_systems * utilization_per_system *
     removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled
     to 1,000 operating hours.
+
+  When a row completes several paths, `resolve()` uses the first in that
+  order. `raw.path_checks()` records which paths were complete and which
+  was used (`info`), plus a `warning` for each other path whose arrival
+  rate is more than `PATHS_AGREE_WITHIN` (1%) away from the one used.
 - `compute.py`:
   - `backorder_table(params, *, raised_precision=False, decimal_values=False)` — builds a table of backorder metrics (`p`,
     `shortage_prob`, `fill_rate`, `expected_backorders`,
@@ -73,12 +78,13 @@ use the schemas and what each function computes.
   - `raised_precision_needed(params, *, raised_precision=False)` — whether
     `backorder_table` runs in decimal arithmetic.
   - `precompute(raw, params, *, raised_precision=False, decimal_values=False)`
-    — one `Check`: which arithmetic the recursion runs in and why. It is a
+    — the raw input's `path_checks()` when `raw` has them, then one
+    `Check`: which arithmetic the recursion runs in and why. It is a
     `warning` whenever the product is above 500, whether or not raised
     precision was asked for, and `info` otherwise. A decimal decision says
     the results are rounded to doubles, or with `decimal_values` (the
     caller keeps `backorder_table`'s `Decimal` values, as Model 2 does at
-    raised precision) that they are kept in decimal. `raw` is not used yet.
+    raised precision) that they are kept in decimal.
   - `default_max_stock_level(product)` — the horizon `resolve()` picks when
     none is given.
   - `postcheck(params, table, *, raised_precision=False)` — one `warning`

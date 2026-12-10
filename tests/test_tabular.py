@@ -256,16 +256,29 @@ def test_every_alternative_missing_inputs_offers_is_accepted_once_added(given):
     missing = MODEL_1.missing_inputs(frames)
 
     assert bool(missing) == (not complete)
-    if len(complete) == 1:
+    if complete:
         MODEL_1.from_frames(frames)
     else:
         with pytest.raises(TabularInputError) as error:
             MODEL_1.from_frames(frames)
-        expected = "conflicting_input_paths" if complete else "missing_input_path"
-        assert [p.kind for p in error.value.problems] == [expected]
-    for alternative in missing[0].alternatives if missing else ():
+        assert [p.kind for p in error.value.problems] == ["missing_input_path"]
+    offered = missing[0].alternatives if missing else ()
+    # the fewest columns that complete some path, each offered once
+    assert len(set(offered)) == len(offered)
+    assert not any(set(a) < set(b) for a in offered for b in offered)
+    for alternative in offered:
         completed = {"items": pd.DataFrame([row | {c: PATH_VALUES[c] for c in alternative}])}
         MODEL_1.from_frames(completed)
+
+
+def test_a_column_completing_two_paths_is_offered_once():
+    row = {"mean_repair_time": 10.0, "unit_cost": 8500.0, "mtbr_hours": 120.0, "removals_per_1000_hours": 8.0}
+    frames = {"items": pd.DataFrame([row | {"number_of_systems": 40}])}
+
+    (missing,) = MODEL_1.missing_inputs(frames)
+
+    # the utilization completes the derived and the removal-rate path at once
+    assert missing.alternatives == (("arrival_rate",), ("utilization_per_system",), ("mtbr_calendar_time",))
 
 
 @pytest.mark.parametrize("spec", list_models(), ids=lambda spec: spec.name)

@@ -15,7 +15,8 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from logistics_optim.input_paths import check_input_paths, complete_path
+from logistics_optim.checks import Check
+from logistics_optim.input_paths import check_input_paths, complete_path, complete_paths
 from logistics_optim.units import TimeUnit, convert_duration, convert_rate
 
 from .compute import default_max_stock_level
@@ -27,7 +28,8 @@ _RESOLUTION_TIME_UNIT: TimeUnit = "day"
 class SingleBaseSingleLRURawInput(BaseModel):
     """Raw organization input for Model 1.
 
-    Provide exactly one of:
+    Provide at least one of (the first complete one is used, and the
+    others are compared with it in `path_checks()`):
 
     - `arrival_rate` directly;
     - `utilization_per_system` + `mtbr_hours` + `number_of_systems`, MTBR in
@@ -42,7 +44,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     # final field -> the alternative sets of raw fields that can supply it;
-    # exactly one set must be complete (`check_input_paths`)
+    # at least one set must be complete (`check_input_paths`); the first is used
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
         "arrival_rate": {
             "direct": ("arrival_rate",),
@@ -114,33 +116,66 @@ class SingleBaseSingleLRURawInput(BaseModel):
         check_input_paths(self)
         return self
 
+    def path_checks(self) -> list[Check]:
+        """Which path gave the arrival rate, and a warning for each other
+        complete path whose arrival rate is more than 1% away from it."""
+        used, *others = complete_paths(self, "arrival_rate")
+        rate = _arrival_rate(self, used)
+        checks = [
+            Check(
+                "precompute",
+                self.item_name,
+                f"The arrival rate can be computed from: {', '.join([used, *others])}.",
+                f"It is taken from the {used} path: {rate:g} per {_RESOLUTION_TIME_UNIT}.",
+                "info",
+            )
+        ]
+        for other in others:
+            other_rate = _arrival_rate(self, other)
+            if not math.isclose(other_rate, rate, rel_tol=PATHS_AGREE_WITHIN):
+                checks.append(
+                    Check(
+                        "precompute",
+                        self.item_name,
+                        f"The {other} path gives an arrival rate of {other_rate:g} per {_RESOLUTION_TIME_UNIT}, "
+                        f"more than {PATHS_AGREE_WITHIN:.0%} away from the {used} path's {rate:g}.",
+                        f"The {used} path's value is used; check which of the two inputs is right.",
+                        "warning",
+                    )
+                )
+        return checks
 
-def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
-    """Derive the model-ready input, normalizing all rates/durations to a
-    common time unit before computing."""
-    path = complete_path(raw, "arrival_rate")
+
+# two complete paths that differ by more than this are reported
+PATHS_AGREE_WITHIN = 0.01
+
+
+def _arrival_rate(raw: SingleBaseSingleLRURawInput, path: str) -> float:
+    """The arrival rate per resolution unit, from one complete path."""
     if path == "direct":
-        arrival_rate = convert_rate(
-            raw.arrival_rate, from_unit=raw.arrival_rate_time_unit, to_unit=_RESOLUTION_TIME_UNIT
-        )
-    elif path == "calendar":
+        return convert_rate(raw.arrival_rate, from_unit=raw.arrival_rate_time_unit, to_unit=_RESOLUTION_TIME_UNIT)
+    if path == "calendar":
         mtbr = convert_duration(
             raw.mtbr_calendar_time, from_unit=raw.mtbr_calendar_time_unit, to_unit=_RESOLUTION_TIME_UNIT
         )
         if mtbr == 0:
             raise ValueError(f"{raw.item_name}: mtbr_calendar_time is zero once converted to {_RESOLUTION_TIME_UNIT}s")
-        arrival_rate = raw.number_of_systems / mtbr
-    else:
-        utilization_per_resolution_unit = convert_rate(
-            raw.utilization_per_system,
-            from_unit=raw.utilization_time_unit,
-            to_unit=_RESOLUTION_TIME_UNIT,
-        )
-        fleet_hours = raw.number_of_systems * utilization_per_resolution_unit
-        if path == "derived":
-            arrival_rate = fleet_hours / raw.mtbr_hours
-        else:
-            arrival_rate = fleet_hours * raw.removals_per_1000_hours / 1000
+        return raw.number_of_systems / mtbr
+    utilization_per_resolution_unit = convert_rate(
+        raw.utilization_per_system,
+        from_unit=raw.utilization_time_unit,
+        to_unit=_RESOLUTION_TIME_UNIT,
+    )
+    fleet_hours = raw.number_of_systems * utilization_per_resolution_unit
+    if path == "derived":
+        return fleet_hours / raw.mtbr_hours
+    return fleet_hours * raw.removals_per_1000_hours / 1000
+
+
+def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
+    """Derive the model-ready input, normalizing all rates/durations to a
+    common time unit before computing."""
+    arrival_rate = _arrival_rate(raw, complete_path(raw, "arrival_rate"))
 
     mean_repair_time = convert_duration(
         raw.mean_repair_time, from_unit=raw.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT

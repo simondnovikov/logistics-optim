@@ -381,24 +381,52 @@ def test_plots_return_figures(params):
     assert fig2 is not None
 
 
-def test_raw_input_rejects_ambiguous_or_missing_arrival_rate_path():
+def test_raw_input_rejects_a_missing_arrival_rate_path():
     common = {"mean_repair_time": 10.0, "unit_cost": 8500.0}
     with pytest.raises(ValueError):
         SingleBaseSingleLRURawInput(**common)  # neither path given
-    with pytest.raises(ValueError):
-        SingleBaseSingleLRURawInput(  # both paths given
-            **common,
-            arrival_rate=1.0,
-            utilization_per_system=6.0,
-            mtbr_hours=1200.0,
-            number_of_systems=40,
-        )
     with pytest.raises(ValueError):
         SingleBaseSingleLRURawInput(  # derived path without number_of_systems
             **common,
             utilization_per_system=6.0,
             mtbr_hours=1200.0,
         )
+
+
+@pytest.mark.parametrize(
+    ("mtbr_hours", "warned"), [(1200.0, False), (1205.0, False), (1300.0, True)], ids=["equal", "within 1%", "apart"]
+)
+def test_several_complete_paths_use_the_first_and_compare_the_others(mtbr_hours, warned):
+    # 40 systems * 6 h/day / 1200 h = 0.2 per day, the direct rate
+    raw = SingleBaseSingleLRURawInput(
+        arrival_rate=0.2,
+        utilization_per_system=6.0,
+        mtbr_hours=mtbr_hours,
+        number_of_systems=40,
+        mean_repair_time=10.0,
+        unit_cost=8500.0,
+        item_name="pump",
+    )
+    params = resolve(raw)
+
+    checks = precompute(raw, params)
+
+    assert params.arrival_rate == pytest.approx(0.2)
+    assert "direct, derived" in checks[0].finding
+    assert "direct path" in checks[0].decision
+    warnings = [c for c in checks if c.level == "warning"]
+    assert len(warnings) == warned
+    if warned:
+        assert "derived path" in warnings[0].finding and "0.2" in warnings[0].finding
+
+
+def test_one_complete_path_is_recorded():
+    raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_cost=8500.0)
+
+    checks = precompute(raw, resolve(raw))
+
+    assert checks[0].finding == "The arrival rate can be computed from: direct."
+    assert checks[0].level == "info"
 
 
 def test_resolve_direct_arrival_rate_converts_units():

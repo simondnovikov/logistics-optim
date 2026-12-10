@@ -290,10 +290,12 @@ class TabularLayout:
 
 def _worth_offering(still_needed: list[tuple[str, ...]]) -> tuple[tuple[str, ...], ...]:
     """The ways to complete an input path, without those that hold all of
-    another way: adding them would complete two paths at once, which
-    `check_input_paths` refuses."""
-    return tuple(
-        needed
-        for index, needed in enumerate(still_needed)
-        if not any(other != index and set(fewer) <= set(needed) for other, fewer in enumerate(still_needed))
-    )
+    another way (that way alone completes a path) and without repeats (two
+    paths may need the same columns, e.g. a utilization)."""
+    offered: list[tuple[str, ...]] = []
+    for needed in still_needed:
+        if any(set(fewer) < set(needed) for fewer in still_needed):
+            continue
+        if not any(set(needed) == set(kept) for kept in offered):
+            offered.append(needed)
+    return tuple(offered)

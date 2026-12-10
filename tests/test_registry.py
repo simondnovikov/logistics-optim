@@ -74,5 +74,5 @@ def test_input_paths_match_what_the_validator_accepts():
         for dropped in columns:
             with pytest.raises(ValidationError):
                 raw_input(**required, **{c: values[c] for c in columns if c != dropped})
-    with pytest.raises(ValidationError):
-        raw_input(**required, **values)
+    # every path complete is accepted too: the first one is used
+    raw_input(**required, **values)
