@@ -40,7 +40,7 @@ computes.
     accumulated in doubles step by step from the items' total, whatever
     arithmetic the item tables came from, so it carries a rounding error
     that grows with that total and with the number of items (up to about
-    `1e-12` for a total near 1000, `4e-11` near 20000) and can end slightly
+    `2e-12` for a total near 1000, `1e-10` near 20000) and can end slightly
     below zero.
   - `analytic_efficient_solutions(params)` — convenience wrapper:
     `efficient_solutions(item_tables(params), params.cost_cap)`.
