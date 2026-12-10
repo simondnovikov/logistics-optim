@@ -252,8 +252,10 @@ def postcheck(
 
 def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
     """Model 1's `backorder_table` for each SRU's Poisson pipeline (mean
-    lambda_i T_i), for its stock 0..s_i^max: EBO_i and VBO_i. At raised
-    precision they hold `Decimal` values."""
+    lambda_i T_i), for its stock 0..s_i^max + 1: EBO_i and VBO_i. The row
+    past what the cap allows lets the marginal allocation take the step
+    that crosses the cap, as the source does, rather than skip to a cheaper
+    SRU. At raised precision they hold `Decimal` values."""
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     levels = max_sru_stock(params)
     return {
@@ -262,7 +264,7 @@ def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
                 arrival_rate=sru.arrival_rate,
                 mean_repair_time=sru.mean_repair_time,
                 unit_cost=sru.unit_cost,
-                max_stock_level=levels[sru.sru_name],
+                max_stock_level=levels[sru.sru_name] + 1,
                 item_name=sru.sru_name,
             ),
             raised_precision=raised,
@@ -274,7 +276,8 @@ def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
 
 def _sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """Model 2's marginal allocation over the SRU tables, kept while
-    c^T s^(k) is within the cap, with (4.1)'s and (4.2)'s sums in the
+    c^T s^(k) is within the cap (the step that crosses it ends the source's
+    sequence and is dropped), with (4.1)'s and (4.2)'s sums in the
     tables' arithmetic (an `object` column at raised precision)."""
     steps = efficient_solutions(tables, params.cost_cap)
     stock = steps[[f"stock_level_{name}" for name in tables]]

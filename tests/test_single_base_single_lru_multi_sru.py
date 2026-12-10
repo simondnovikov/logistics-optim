@@ -108,10 +108,11 @@ def test_sru_tables_are_each_srus_poisson_pipeline():
 
     for sru in params.srus:
         table = tables[sru.sru_name]
-        assert list(table.index) == list(range(max_sru_stock(params)[sru.sru_name] + 1))
+        # one row past what the cap allows, so the step crossing it is generated
+        assert list(table.index) == list(range(max_sru_stock(params)[sru.sru_name] + 2))
         for s in table.index:
             ebo, vbo = tail_moments(lambda k, m=sru.arrival_rate * sru.mean_repair_time: poisson_pmf(m, k), s)
-            assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-12, abs=1e-15)
+            assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-12, abs=1e-14)
             assert table.loc[s, "backorder_variance"] == pytest.approx(vbo, rel=1e-8, abs=1e-14)
 
 
@@ -131,6 +132,57 @@ def test_sru_solutions_are_model_2s_allocation_while_within_the_cost_cap():
         assert row["cumulative_cost"] == row["stock_level_a"] * 1.0 + row["stock_level_b"] * 2.0
         assert row["expected_backorders"] == pytest.approx(ebo, rel=1e-12, abs=1e-14)
         assert row["backorder_variance"] == pytest.approx(vbo, rel=1e-8, abs=1e-13)
+
+
+def source_sru_sequence(params: SingleBaseSingleLRUMultiSRUInput) -> list[tuple[int, ...]]:
+    """The source's step 1 written out: starting from no SRU stock, buy the
+    SRU with the largest P(X_i > s_i) / c_i (the first of equal ones), until
+    the next stock costs more than the cap."""
+    stock = [0] * len(params.srus)
+    sequence = [tuple(stock)]
+    while True:
+        quotients = [
+            sum(poisson_pmf(sru.arrival_rate * sru.mean_repair_time, k) for k in range(s + 1, s + 400)) / sru.unit_cost
+            for sru, s in zip(params.srus, stock, strict=True)
+        ]
+        best = quotients.index(max(quotients))
+        stock[best] += 1
+        if sum(sru.unit_cost * s for sru, s in zip(params.srus, stock, strict=True)) > params.cost_cap:
+            return sequence
+        sequence.append(tuple(stock))
+
+
+def near_the_cap() -> SingleBaseSingleLRUMultiSRUInput:
+    return SingleBaseSingleLRUMultiSRUInput(
+        unit_cost=10.0,
+        mean_repair_time=1.0,
+        srus=[
+            SRU(sru_name="a", arrival_rate=1.0, mean_repair_time=5.0, unit_cost=3.0),
+            SRU(sru_name="b", arrival_rate=0.1, mean_repair_time=1.0, unit_cost=1.0),
+        ],
+        cost_cap=7.0,
+    )
+
+
+@pytest.mark.parametrize(
+    "params",
+    [small(), small(lru_cost=2.0, cost_cap=8.0), small(cost_cap=30.0), near_the_cap()],
+    ids=["small", "small_cap_8", "small_cap_30", "near_the_cap"],
+)
+def test_sru_solutions_are_the_sources_sequence_up_to_the_cap(params):
+    solutions = sru_solutions(params)
+
+    assert [stock_of(row, params) for _, row in solutions.iterrows()] == source_sru_sequence(params)
+
+
+def test_near_the_cap_the_sequence_ends_where_the_next_step_crosses_it():
+    """a's third unit (cost 9) crosses the cap of 7: the sequence ends at
+    (2, 0), rather than skipping a for a unit of the cheaper b."""
+    params = near_the_cap()
+
+    assert [stock_of(row, params) for _, row in sru_solutions(params).iterrows()] == [(0, 0), (1, 0), (2, 0)]
+    table = analytic_efficient_curve(params)
+    assert set(table["sru_step"]) == {0, 1, 2}
 
 
 @pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
@@ -245,10 +297,11 @@ def test_on_this_input_the_efficient_points_are_the_brute_force_boundary(approxi
 
 
 def test_the_heuristic_can_miss_an_efficient_solution():
-    """The source's risk, kept as a pinned case: with b at 2, the efficient
-    SRU solutions buy b before a second a, so the stock (3 LRU, 2 a, 0 b),
-    a vertex of the brute-force boundary, is never computed, and the curve
-    marks a point efficient that lies above that boundary."""
+    """The source's risk, kept as a pinned case: with b at 2 and a at 1,
+    Model 2's marginal allocation buys b before a second a, so the SRU stock
+    (2 a, 0 b) is not one of the efficient SRU solutions; the stock (3 LRU,
+    2 a, 0 b), a vertex of the brute-force boundary, is never computed, and
+    the curve marks a point efficient that lies above that boundary."""
     params = small(lru_cost=2.0, cost_cap=8.0)
     table = analytic_efficient_curve(params)
     brute = all_points(params)

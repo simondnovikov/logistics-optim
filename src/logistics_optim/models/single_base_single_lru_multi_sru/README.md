@@ -88,8 +88,10 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
 - `lru_stock_column(params)` — the name of the LRU's stock column.
 - `lru_arrival_rate(params)` — the SRUs' arrival rates added up.
 - `sru_tables(params, *, raised_precision=False)` — Model 1's
-  `backorder_table` for each SRU's pipeline, for every stock up to
-  `max_sru_stock`. Its `expected_backorders` and `backorder_variance` are
+  `backorder_table` for each SRU's pipeline, for every stock up to one
+  past `max_sru_stock`: the allocation can then take the step that
+  crosses the cap, which ends the source's sequence, instead of skipping
+  an SRU whose table ran out. Its `expected_backorders` and `backorder_variance` are
   the SRU's backorders' mean and variance.
 - `sru_solutions(params, *, raised_precision=False)` — the efficient SRU
   solutions: Model 2's `efficient_solutions` on `sru_tables`, for every
@@ -105,9 +107,8 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
   raised_precision=False)` — the LRU's backorder table for every LRU stock
   up to `max_stock_level`, given the SRUs' summed expected backorders and
   variance, and the name of the distribution taken for the number of LRUs
-  in repair. Its mean is the LRU's arrival rate times its repair time plus
-  the SRUs' expected backorders; its variance the same with their
-  variance. The distribution:
+  in repair. That number's mean and variance come from the LRU's own
+  repair pipeline and the SRUs' summed backorders. The distribution:
     - Poisson under `metric`, and under `vari-metric` when no SRU is
       stocked: Model 1's `backorder_table` with the LRU's arrival rate and
       the mean divided by it as the time.
@@ -147,12 +148,19 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
   its `stock_level` column renamed to `solution`: for each target, the
   cheapest computed solution that meets it, which need not be efficient.
 
-The efficient curve is the source's heuristic: the SRU stocks are only
-ever those of the efficient SRU solutions, whatever the LRU stock. A
-solution with another SRU stock is not computed, so the curve can miss
-efficient solutions, and a point it marks efficient can then lie above the
-boundary of all solutions. Enumerating every stock of small cases finds
-such misses; the tests keep one.
+The efficient curve is the source's heuristic, and the SRU stocks it
+computes are only those of the efficient SRU solutions, whatever the LRU
+stock. It can miss efficient solutions in two ways:
+
+- With unequal SRU costs, Model 2's marginal allocation gives only the
+  points of the SRUs' own convex hull, and the best whole-unit SRU stock
+  for a budget is often not one of them. Most misses found by enumerating
+  every stock of small cases are of this kind.
+- Under VARI-METRIC, the best SRU stock can depend on the LRU stock, which
+  the source assumes it does not. Under METRIC that assumption holds.
+
+A point the curve marks efficient can then lie above the boundary of all
+solutions. The tests keep one such case.
 
 ## Range, precision and checks
 
@@ -182,8 +190,12 @@ exponential of minus that mean.
   `sru_solutions` and `precompute` call it.
 - The table has a row per SRU solution and LRU stock, so its size grows
   with the square of `cost_cap`: the example's 802 rows take about a
-  quarter of a second; the default `cost_cap` on the same input gives about
-  39,000 rows in two seconds.
+  quarter of a second.
+- The default `cost_cap` (when the raw input leaves it blank) can give
+  tens of thousands of rows when the SRUs are much cheaper than the LRU,
+  the usual case: on the example's input it gives about 39,000. A caller
+  with a bound on the rows should give `cost_cap`, and can check
+  `table_rows` first.
 
 `precompute(raw, params, *, raised_precision=False)` records, when `raw`
 has them, Model 1's input path checks for the LRU's arrival rate (when it
