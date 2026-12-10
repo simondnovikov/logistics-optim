@@ -147,13 +147,17 @@ def test_table_beyond_any_address_space_fails_at_once(lam_t):
         backorder_table(beyond_doubles(lam_t, 10**15))
 
 
-def test_decimal_path_does_not_depend_on_the_host_applications_decimal_settings():
-    expected = backorder_table(beyond_doubles(709.0, 50))
-    decimal.DefaultContext.traps[decimal.Inexact] = True
-    try:
-        pd.testing.assert_frame_equal(backorder_table(beyond_doubles(709.0, 50)), expected)
-    finally:
-        decimal.DefaultContext.traps[decimal.Inexact] = False
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [("traps", {**dict.fromkeys(decimal.DefaultContext.traps, False), decimal.Inexact: True}), ("rounding", decimal.ROUND_DOWN)],
+)
+def test_decimal_path_does_not_depend_on_the_host_applications_decimal_settings(monkeypatch, setting, value):
+    # ROUND_DOWN changes thousands of entries of this table when it leaks into the recursion
+    params = beyond_doubles(709.0, 3000)
+    expected = backorder_table(params)
+    monkeypatch.setattr(decimal.DefaultContext, setting, value)
+
+    pd.testing.assert_frame_equal(backorder_table(params), expected, check_exact=True)
 
 
 @pytest.mark.parametrize("lam_t", [1e19, 1e201, 1e308, math.inf])
