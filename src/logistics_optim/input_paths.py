@@ -28,3 +28,14 @@ def check_input_paths(model: BaseModel) -> None:
         if not complete:
             raise PydanticCustomError("missing_input_path", "give {ways}", {"ways": ways})
         raise PydanticCustomError("conflicting_input_paths", "give only one of: {ways}", {"ways": ways})
+
+
+def complete_path(model: BaseModel, target: str) -> str:
+    """The name of the path that supplies `target`; `check_input_paths`
+    has made sure there is exactly one."""
+    (name,) = (
+        name
+        for name, path in type(model).INPUT_PATHS[target].items()
+        if all(getattr(model, field) is not None for field in path)
+    )
+    return name

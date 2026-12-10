@@ -255,7 +255,8 @@ class TabularLayout:
     def missing_inputs(self, frames: dict[str, pd.DataFrame]) -> list[MissingInput]:
         """What the sheets lack: required columns, and for each alternative
         input path (the row model's `INPUT_PATHS`) with no complete path,
-        the columns still needed to complete each one. Says nothing about a
+        the columns still needed to complete each one that would not also
+        complete another (`_worth_offering`). Says nothing about a
         sheet `from_frames` rejects for a repeated name."""
         frames, duplicates = _normalised(frames)
         ambiguous = {p.sheet for p in self._ambiguities(duplicates)}
@@ -270,18 +271,29 @@ class TabularLayout:
                 for column in required:
                     missing[sheet, column, ((column,),)] = None
                 for target, alternatives in paths.items():
-                    missing[sheet, target, tuple(alternatives.values())] = None
+                    missing[sheet, target, _worth_offering(list(alternatives.values()))] = None
             for record, position in zip(records, positions):
                 for column in required:
                     if column not in record:
                         missing.setdefault((sheet, column, ((column,),)), []).append(position)
                 for target, alternatives in paths.items():
                     if not any(all(c in record for c in path) for path in alternatives.values()):
-                        still_needed = tuple(
-                            tuple(c for c in path if c not in record) for path in alternatives.values()
+                        still_needed = _worth_offering(
+                            [tuple(c for c in path if c not in record) for path in alternatives.values()]
                         )
                         missing.setdefault((sheet, target, still_needed), []).append(position)
         return [
             MissingInput(sheet, target, alternatives, None if rows is None else tuple(rows))
             for (sheet, target, alternatives), rows in missing.items()
         ]
+
+
+def _worth_offering(still_needed: list[tuple[str, ...]]) -> tuple[tuple[str, ...], ...]:
+    """The ways to complete an input path, without those that hold all of
+    another way: adding them would complete two paths at once, which
+    `check_input_paths` refuses."""
+    return tuple(
+        needed
+        for index, needed in enumerate(still_needed)
+        if not any(other != index and set(fewer) <= set(needed) for other, fewer in enumerate(still_needed))
+    )

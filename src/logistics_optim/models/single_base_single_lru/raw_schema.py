@@ -1,10 +1,11 @@
 """Organization-facing input for Model 1, and its resolution into the
 model-ready `SingleBaseSingleLRUInput`.
 
-Different organizations know different metrics. This schema accepts either a
-directly known arrival rate, or the fleet/reliability metrics needed to
-derive one, each tagged with its own time unit so `resolve()` can normalize
-everything (via `logistics_optim.units`) before computing.
+Different organizations know different metrics. This schema accepts a
+directly known arrival rate, or one of three sets of fleet/reliability
+metrics to derive it from, each tagged with its own time unit so
+`resolve()` can normalize everything (via `logistics_optim.units`) before
+computing.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from logistics_optim.input_paths import check_input_paths
+from logistics_optim.input_paths import check_input_paths, complete_path
 from logistics_optim.units import TimeUnit, convert_duration, convert_rate
 
 from .compute import default_max_stock_level
@@ -26,14 +27,16 @@ _RESOLUTION_TIME_UNIT: TimeUnit = "day"
 class SingleBaseSingleLRURawInput(BaseModel):
     """Raw organization input for Model 1.
 
-    Provide *either* `arrival_rate` directly, *or* `utilization_per_system`
-    and `mtbr_hours` (plus `number_of_systems`) so the arrival rate can be
-    derived as:
+    Provide exactly one of:
 
-        arrival_rate = number_of_systems * utilization_per_system / mtbr_hours
-
-    (fleet operating hours per unit time, divided by mean flight hours
-    between removals).
+    - `arrival_rate` directly;
+    - `utilization_per_system` + `mtbr_hours` + `number_of_systems`, MTBR in
+      operating hours: `number_of_systems * utilization_per_system / mtbr_hours`;
+    - `mtbr_calendar_time` + `number_of_systems`, MTBR in calendar time per
+      system: `number_of_systems / mtbr_calendar_time`;
+    - `utilization_per_system` + `removals_per_1000_hours` +
+      `number_of_systems`: `number_of_systems * utilization_per_system *
+      removals_per_1000_hours / 1000`.
     """
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -44,6 +47,8 @@ class SingleBaseSingleLRURawInput(BaseModel):
         "arrival_rate": {
             "direct": ("arrival_rate",),
             "derived": ("utilization_per_system", "mtbr_hours", "number_of_systems"),
+            "calendar": ("mtbr_calendar_time", "number_of_systems"),
+            "removal_rate": ("utilization_per_system", "removals_per_1000_hours", "number_of_systems"),
         }
     }
 
@@ -63,7 +68,22 @@ class SingleBaseSingleLRURawInput(BaseModel):
         default="day", description="Time unit of utilization_per_system."
     )
     mtbr_hours: float | None = Field(
-        default=None, gt=0, description="Mean time between removals, in operating hours."
+        default=None,
+        gt=0,
+        description="Mean time between removals, in operating hours (not calendar time: see mtbr_calendar_time).",
+    )
+
+    # --- calendar-time path ---
+    mtbr_calendar_time: float | None = Field(
+        default=None,
+        gt=0,
+        description="Mean calendar time between removals on one system, in mtbr_calendar_time_unit.",
+    )
+    mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
+
+    # --- removal-rate path ---
+    removals_per_1000_hours: float | None = Field(
+        default=None, gt=0, description="Removals per 1,000 operating hours: 1000 / mtbr_hours."
     )
 
     # --- fleet size (required for the derived path; optional otherwise,
@@ -98,18 +118,27 @@ class SingleBaseSingleLRURawInput(BaseModel):
 def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
     """Derive the model-ready input, normalizing all rates/durations to a
     common time unit before computing."""
-    if raw.arrival_rate is not None:
+    path = complete_path(raw, "arrival_rate")
+    if path == "direct":
         arrival_rate = convert_rate(
             raw.arrival_rate, from_unit=raw.arrival_rate_time_unit, to_unit=_RESOLUTION_TIME_UNIT
         )
+    elif path == "calendar":
+        mtbr = convert_duration(
+            raw.mtbr_calendar_time, from_unit=raw.mtbr_calendar_time_unit, to_unit=_RESOLUTION_TIME_UNIT
+        )
+        arrival_rate = raw.number_of_systems / mtbr
     else:
         utilization_per_resolution_unit = convert_rate(
             raw.utilization_per_system,
             from_unit=raw.utilization_time_unit,
             to_unit=_RESOLUTION_TIME_UNIT,
         )
-        # fleet operating hours per resolution unit, divided by hours/removal
-        arrival_rate = raw.number_of_systems * utilization_per_resolution_unit / raw.mtbr_hours
+        fleet_hours = raw.number_of_systems * utilization_per_resolution_unit
+        if path == "derived":
+            arrival_rate = fleet_hours / raw.mtbr_hours
+        else:
+            arrival_rate = fleet_hours * raw.removals_per_1000_hours / 1000
 
     mean_repair_time = convert_duration(
         raw.mean_repair_time, from_unit=raw.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT

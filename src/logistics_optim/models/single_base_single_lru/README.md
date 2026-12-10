@@ -12,10 +12,21 @@ use the schemas and what each function computes.
   and an optional `number_of_systems` (fleet size — not used by the
   recursion itself, only by availability-target lookups below).
 - `raw_schema.py` — `SingleBaseSingleLRURawInput` + `resolve()`: lets an
-  organization supply `arrival_rate` directly, *or* derive it from
-  `number_of_systems * utilization_per_system / mtbr_hours` (fleet operating
-  hours per unit time, divided by mean flight-hours between removals), with
-  per-field time units normalized via `logistics_optim.units`.
+  organization supply the arrival rate in exactly one of four ways
+  (`INPUT_PATHS`), with per-field time units normalized via
+  `logistics_optim.units`:
+  - `direct`: `arrival_rate`;
+  - `derived`: `number_of_systems * utilization_per_system / mtbr_hours`
+    (fleet operating hours per unit time, divided by operating hours
+    between removals);
+  - `calendar`: `number_of_systems / mtbr_calendar_time`, for an MTBR stated
+    in calendar time per system ("one removal every 50 days per aircraft").
+    This is not `mtbr_hours` in another unit: `mtbr_hours` counts operating
+    hours only, so converting 50 days to 1,200 hours and giving it as
+    `mtbr_hours` would be wrong;
+  - `removal_rate`: `number_of_systems * utilization_per_system *
+    removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled
+    to 1,000 operating hours.
 - `compute.py`:
   - `backorder_table(params, *, raised_precision=False, decimal_values=False)` — builds a table of backorder metrics (`p`,
     `shortage_prob`, `fill_rate`, `expected_backorders`,

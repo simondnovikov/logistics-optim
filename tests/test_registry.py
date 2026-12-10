@@ -59,7 +59,14 @@ def test_spec_pointers_run_the_model_end_to_end(name):
 def test_input_paths_match_what_the_validator_accepts():
     raw_input = SPECS["single_base_single_lru"].raw_input
     required = {"mean_repair_time": 10.0, "unit_cost": 8500.0}
-    values = {"arrival_rate": 2.0, "utilization_per_system": 6.0, "mtbr_hours": 120.0, "number_of_systems": 40}
+    values = {
+        "arrival_rate": 2.0,
+        "utilization_per_system": 6.0,
+        "mtbr_hours": 120.0,
+        "number_of_systems": 40,
+        "mtbr_calendar_time": 20.0,
+        "removals_per_1000_hours": 8.0,
+    }
 
     (paths,) = raw_input.INPUT_PATHS.values()
     for columns in paths.values():
