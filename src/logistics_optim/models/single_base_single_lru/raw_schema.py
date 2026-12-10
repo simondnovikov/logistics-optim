@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from logistics_optim.input_paths import check_input_paths
 from logistics_optim.units import TimeUnit, convert_duration, convert_rate
 
+from .compute import default_max_stock_level
 from .schema import SingleBaseSingleLRUInput
 
 _RESOLUTION_TIME_UNIT: TimeUnit = "day"
@@ -123,7 +124,7 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
     max_stock_level = raw.max_stock_level
     if max_stock_level is None:
         # generous horizon: well past where the Poisson tail is negligible
-        max_stock_level = math.ceil(lam_t + 10 * math.sqrt(lam_t) + 10)
+        max_stock_level = default_max_stock_level(lam_t)
 
     return SingleBaseSingleLRUInput(
         arrival_rate=arrival_rate,

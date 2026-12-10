@@ -13,9 +13,10 @@ from .compute import (
     basket_for_availability_targets,
     basket_for_target,
     efficient_solutions,
-    input_warnings,
     item_tables,
     optimal_solution,
+    postcheck,
+    precompute,
     table_rows,
 )
 from .plots import plot_efficient_curve, plot_stock_levels_by_item
@@ -29,7 +30,8 @@ SPEC = ModelSpec(
     resolve=resolve,
     core_table=analytic_efficient_solutions,
     table_rows=table_rows,
-    input_warnings=input_warnings,
+    precompute=precompute,
+    postcheck=postcheck,
     availability_baskets=basket_for_availability_targets,
     plots={"efficient_curve": plot_efficient_curve, "stock_levels_by_item": plot_stock_levels_by_item},
     tabular=TabularLayout(SingleBaseMultiLRURawInput, scalar_sheet="settings"),
@@ -44,9 +46,10 @@ __all__ = [
     "basket_for_availability_targets",
     "basket_for_target",
     "efficient_solutions",
-    "input_warnings",
     "item_tables",
     "optimal_solution",
+    "postcheck",
+    "precompute",
     "resolve",
     "table_rows",
 ]

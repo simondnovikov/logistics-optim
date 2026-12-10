@@ -1,10 +1,12 @@
 import heapq
+from decimal import localcontext
 
 import pandas as pd
 import pytest
 from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
+from logistics_optim.checks import out_of_range
 from logistics_optim.models.single_base_multi_lru import (
     LRUItem,
     SingleBaseMultiLRUInput,
@@ -14,9 +16,10 @@ from logistics_optim.models.single_base_multi_lru import (
     basket_for_target,
     compute,
     efficient_solutions,
-    input_warnings,
     item_tables,
     optimal_solution,
+    postcheck,
+    precompute,
     resolve,
     table_rows,
 )
@@ -28,7 +31,11 @@ from logistics_optim.models.single_base_single_lru import (
     SingleBaseSingleLRUInput,
     SingleBaseSingleLRURawInput,
 )
-from logistics_optim.models.single_base_single_lru.compute import backorder_table
+from logistics_optim.models.single_base_single_lru.compute import (
+    backorder_table,
+    decimal_context,
+    default_max_stock_level,
+)
 
 
 @pytest.fixture
@@ -243,9 +250,10 @@ def test_item_beyond_the_double_range_is_computed_and_warned_about_by_name():
     params = with_rotor(1000.0, 1300)
 
     table = analytic_efficient_solutions(params)
-    (warning,) = input_warnings(params)
+    warnings = [check for check in precompute(None, params) if check.level == "warning"]
 
-    assert warning.startswith("rotor: arrival_rate * mean_repair_time = 1000 ")
+    (warning,) = warnings
+    assert str(warning).startswith("rotor: arrival_rate * mean_repair_time = 1000 ")
     assert table["expected_backorders"].iloc[0] == pytest.approx(1002.0)
     bought_out = sum(item["expected_backorders"].iloc[-1] for item in item_tables(params).values())
     assert table["expected_backorders"].iloc[-1] == pytest.approx(bought_out, abs=1e-9)
@@ -255,10 +263,73 @@ def test_item_beyond_the_double_range_is_computed_and_warned_about_by_name():
 
 
 def test_no_warning_for_items_within_the_double_range(params):
-    assert input_warnings(params) == []
+    assert [check.level for check in precompute(None, params)] == ["info"] * (len(params.items) + 1)
 
 
-@pytest.mark.parametrize("function", [analytic_efficient_solutions, item_tables, input_warnings])
+def test_raised_precision_keeps_the_running_total_in_decimal_arithmetic():
+    params = with_rotor(1000.0, 1300)
+
+    doubles = analytic_efficient_solutions(params)
+    raised = analytic_efficient_solutions(params, raised_precision=True)
+
+    assert raised["item_purchased"].tolist() == doubles["item_purchased"].tolist()
+    assert raised["expected_backorders"].dtype == float
+    with localcontext(decimal_context()):
+        tables = item_tables(params, raised_precision=True)
+        bought_out = sum(table["expected_backorders"].iloc[-1] for table in tables.values())
+    assert raised["expected_backorders"].iloc[-1] == float(bought_out)
+    (check,) = postcheck(params, raised, raised_precision=True)
+    assert check.level == "info"
+
+
+def test_postcheck_flags_a_negative_running_total_and_suggests_raised_precision(params):
+    table = analytic_efficient_solutions(params)
+    table.loc[table.index[-1], "expected_backorders"] = -1.7e-13
+
+    (check,) = postcheck(params, table)
+
+    assert check.level == "warning" and check.suggests_raised_precision
+    assert check.finding.startswith("expected_backorders is outside its valid range (at least 0) in 1 of")
+
+
+def test_postcheck_flags_negative_quotients_that_raised_precision_removes():
+    items = [
+        LRUItem(item_name=name, arrival_rate=rate, mean_repair_time=1.0, unit_cost=cost, max_stock_level=default_max_stock_level(rate))
+        for name, rate, cost in [("pump", 20.0, 8500.0), ("module", 10.0, 3000.0), ("pod", 48.0, 500.0)]
+    ]
+    params = SingleBaseMultiLRUInput(items=items, cost_cap=1e12)
+    doubles = analytic_efficient_solutions(params)
+    raised = analytic_efficient_solutions(params, raised_precision=True)
+
+    checks = postcheck(params, doubles)
+
+    assert (doubles["marginal_value"] < 0).any()
+    assert any(check.finding.startswith("marginal_value is outside its valid range") for check in checks)
+    assert any(check.finding.startswith("expected_backorders goes up") for check in checks)
+    assert all(check.suggests_raised_precision for check in checks)
+    assert not (raised["marginal_value"] < 0).any()
+    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
+
+
+def test_out_of_range_reports_an_upper_bound_alone():
+    (finding,) = out_of_range(pd.DataFrame({"x": [1.0, 5.0]}), {"x": (None, 2.0)})
+
+    assert finding.startswith("x is outside its valid range (at most 2) in 1 of 2 rows")
+
+
+def test_raised_precision_does_not_change_the_float_algorithm_on_float_tables(params):
+    tables = item_tables(params)
+
+    assert all(isinstance(table.loc[0, "shortage_prob"], float) for table in tables.values())
+    pd.testing.assert_frame_equal(
+        efficient_solutions(tables, params.cost_cap), analytic_efficient_solutions(params), check_exact=True
+    )
+
+
+@pytest.mark.parametrize(
+    "function",
+    [analytic_efficient_solutions, item_tables, lambda params: precompute(None, params)],
+)
 def test_item_beyond_any_arithmetic_is_refused_by_name_before_any_table_is_computed(monkeypatch, function):
     def computed(params):
         raise AssertionError(f"{params.item_name} was tabulated")

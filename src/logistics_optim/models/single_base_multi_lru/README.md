@@ -19,15 +19,26 @@ computes.
   `cost_cap` is auto-computed (sum of each item's own resolved
   `max_stock_level * unit_cost`) if omitted.
 - `compute.py`:
-  - `item_tables(params)` — each item's own Model 1-shaped
+  - `item_tables(params, *, raised_precision=False)` — each item's own Model 1-shaped
     `backorder_table` (items are independent, so this is literally Model 1
     applied per item — including its range and precision: an item whose
-    `arrival_rate * mean_repair_time` exceeds about 708 is tabulated in
-    decimal arithmetic, and one beyond about `2.3e18` raises `ValueError`
-    before any item is tabulated).
-  - `input_warnings(params)` — every item's Model 1 warnings; raises
-    Model 1's `ValueError` for an item beyond its range, like
-    `item_tables` does.
+    `arrival_rate * mean_repair_time` exceeds 500 is tabulated in decimal
+    arithmetic, and one beyond about `2.3e18` raises `ValueError` before
+    any item is tabulated). With `raised_precision`, every item is
+    tabulated in decimal arithmetic and its table keeps the unrounded
+    `Decimal` values.
+  - `precompute(raw, params, *, raised_precision=False)` — every item's
+    Model 1 check, then one for the running total; raises Model 1's
+    `ValueError` for an item beyond its range, like `item_tables` does.
+  - `postcheck(params, table, *, raised_precision=False)` — a `warning`
+    for each sign of double rounding residue: a running total of
+    `expected_backorders` below zero or going up, a negative
+    `marginal_value` (the paper's quotients are positive). It suggests
+    raised precision when the tables were computed in doubles; `info`
+    otherwise. It does
+    not see a running total that is wrong but still positive: at the
+    default lengths it can end near `1e-13` where the true value is far
+    smaller.
   - `table_rows(params)` — the most rows `analytic_efficient_solutions` can
     have (one step per stock level of every item, plus step 0), without
     computing it; `cost_cap` may end the table earlier.
@@ -37,13 +48,16 @@ computes.
     per step: `item_purchased`, `marginal_value` (the canceled quotient),
     `cumulative_cost`, `expected_backorders`, and one
     `stock_level_<item_name>` column per item. `expected_backorders` is
-    accumulated in doubles step by step from the items' total, whatever
-    arithmetic the item tables came from, so it carries a rounding error
-    that grows with that total and with the number of items (up to about
-    `2e-12` for a total near 1000, `1e-10` near 20000) and can end slightly
-    below zero.
-  - `analytic_efficient_solutions(params)` — convenience wrapper:
-    `efficient_solutions(item_tables(params), params.cost_cap)`.
+    accumulated step by step from the items' total (Step 2), in the
+    arithmetic of the tables' values. From double tables it carries a
+    rounding error that grows with that total and with the number of items
+    (up to about `2e-12` for a total near 1000, `1e-10` near 20000) and can
+    end slightly below zero; from the `Decimal` tables of
+    `item_tables(raised_precision=True)` it is kept in 50 digits. The
+    returned table holds doubles either way.
+  - `analytic_efficient_solutions(params, *, raised_precision=False)` —
+    convenience wrapper: `efficient_solutions(item_tables(params,
+    raised_precision=...), params.cost_cap)`.
   - `optimal_solution(table, backorder_cost)` — the efficient solution for a
     given cost-per-shortage `q`.
   - `basket_for_target` — re-exported unchanged from Model 1 (generic over
@@ -55,8 +69,8 @@ computes.
   `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
   cost, showing how the algorithm spreads the budget across items.
 - `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
-  (`core_table` is `analytic_efficient_solutions`; `table_rows` and
-  `input_warnings` are the functions above). As tables, the raw input
+  (`core_table` is `analytic_efficient_solutions`; `table_rows`,
+  `precompute` and `postcheck` are the functions above). As tables, the raw input
   is two sheets: `items`, one row per LRU with Model 1's columns, and
   `settings`, a single optional row holding `cost_cap` and
   `number_of_systems`.

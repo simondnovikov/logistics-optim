@@ -6,17 +6,22 @@ equations (2.1)-(2.11), Steps 0-2 of the Marginal Allocation Algorithm.
 
 from __future__ import annotations
 
+from decimal import Decimal, localcontext
+
 import pandas as pd
 
+from ...checks import Check, out_of_range
 from ..single_base_single_lru.compute import (
+    DECIMAL_DIGITS,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     check_computable,
+    decimal_context,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
 )
-from ..single_base_single_lru.compute import input_warnings as _item_warnings
+from ..single_base_single_lru.compute import precompute as _item_precompute
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
 from .schema import LRUItem, SingleBaseMultiLRUInput
 
@@ -37,21 +42,76 @@ def table_rows(params: SingleBaseMultiLRUInput) -> int:
     return sum(item.max_stock_level for item in params.items) + 1
 
 
-def input_warnings(params: SingleBaseMultiLRUInput) -> list[str]:
-    """What a reader of this input's result has to be told: every item's
-    Model 1 limitations that apply without stopping the model. `ValueError`
-    if one of them does stop it."""
-    return [warning for item in params.items for warning in _item_warnings(_as_model_1(item))]
+def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:
+    """How this input's result will be computed, as a record: every item's
+    Model 1 decision, then how the running total is kept. `ValueError` if
+    an item cannot be computed at all."""
+    checks = [
+        check
+        for item in params.items
+        for check in _item_precompute(None, _as_model_1(item), raised_precision=raised_precision)
+    ]
+    if raised_precision:
+        total = Check(
+            "precompute",
+            "all items",
+            "Raised precision was requested.",
+            f"Every item table is computed in {DECIMAL_DIGITS}-digit arithmetic and the running total of expected "
+            "backorders (Step 2) is kept in that arithmetic, from the tables' unrounded values.",
+            "info",
+        )
+    else:
+        total = Check(
+            "precompute",
+            "all items",
+            "No raised precision was requested.",
+            "The running total of expected backorders (Step 2) is kept in double precision.",
+            "info",
+        )
+    return [*checks, total]
 
 
-def item_tables(params: SingleBaseMultiLRUInput) -> dict[str, pd.DataFrame]:
+def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
+    """What the computed table shows that its reader has to know: a running
+    total or a quotient below zero, or a total that goes up, with what would
+    remove it."""
+    findings = out_of_range(table, {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)})
+    rises = table["expected_backorders"].astype(float).diff() > 0
+    if rises.any():
+        findings.append(
+            f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} steps, the first at step "
+            f"{rises.idxmax()}: a step with a negative quotient was taken."
+        )
+    if not findings:
+        return [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
+    if raised_precision:
+        decision = (
+            "These steps lie below what the item tables resolve even in "
+            f"{DECIMAL_DIGITS}-digit arithmetic; read them as zero, or lower cost_cap or max_stock_level."
+        )
+        return [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
+    decision = (
+        "This is rounding residue of double-precision arithmetic: in the items' shortage probabilities, which "
+        "the paper's quotients are formed from and which are positive, and in the running total, which "
+        "subtracts one of them per step. Computing this model at raised precision "
+        f"({DECIMAL_DIGITS} digits) removes it up to the items' default max_stock_level."
+    )
+    return [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
+
+
+def item_tables(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
     """Each item's own Model 1-shaped backorder table (items are
     independent, so each is just Model 1 applied per item). `ValueError`,
-    before any table is computed, if one of them cannot be."""
+    before any table is computed, if one of them cannot be. With
+    `raised_precision`, every table is computed in decimal arithmetic and
+    holds its unrounded `Decimal` values."""
     model_1_inputs = [_as_model_1(item) for item in params.items]
     for item in model_1_inputs:
         check_computable(item)
-    return {item.item_name: backorder_table(item) for item in model_1_inputs}
+    return {
+        item.item_name: backorder_table(item, raised_precision=raised_precision, decimal_values=raised_precision)
+        for item in model_1_inputs
+    }
 
 
 def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
@@ -69,14 +129,28 @@ def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -
     the algorithm stops. It also stops early if every item has exhausted its
     own tabulated `max_stock_level` before `cost_cap` is reached — increase
     that item's `max_stock_level` if more steps are needed.
+
+    The running total is kept in the arithmetic of the tables' values:
+    doubles, or `Decimal` from `item_tables(raised_precision=True)`; the
+    returned table holds doubles either way.
     """
     if cost_cap <= 0:
         raise ValueError("cost_cap must be positive")
     if not item_tables:
         raise ValueError("item_tables must not be empty")
+    with localcontext(decimal_context()):
+        table = _marginal_allocation(item_tables, cost_cap)
+    for column in ("marginal_value", "expected_backorders"):
+        table[column] = table[column].astype(float)
+    return table
 
+
+def _marginal_allocation(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
     names = list(item_tables.keys())
     unit_cost = {name: float(table["unit_cost"].iloc[0]) for name, table in item_tables.items()}
+    # the quotients are formed in the arithmetic of the tables' values
+    in_decimal = isinstance(next(iter(item_tables.values())).loc[0, "shortage_prob"], Decimal)
+    divisor = {name: Decimal(cost) if in_decimal else cost for name, cost in unit_cost.items()}
     max_level = {name: int(table.index.max()) for name, table in item_tables.items()}
     current_stock = dict.fromkeys(names, 0)
 
@@ -100,7 +174,7 @@ def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -
     step = 0
     while True:
         quotients = {
-            name: item_tables[name].loc[current_stock[name], "shortage_prob"] / unit_cost[name]
+            name: item_tables[name].loc[current_stock[name], "shortage_prob"] / divisor[name]
             for name in names
             if current_stock[name] < max_level[name]
         }
@@ -132,9 +206,10 @@ def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -
     return pd.DataFrame(rows).set_index("step")
 
 
-def analytic_efficient_solutions(params: SingleBaseMultiLRUInput) -> pd.DataFrame:
-    """Convenience: `efficient_solutions(item_tables(params), params.cost_cap)`."""
-    return efficient_solutions(item_tables(params), params.cost_cap)
+def analytic_efficient_solutions(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
+    """`efficient_solutions(item_tables(params), params.cost_cap)`, at
+    raised precision if asked."""
+    return efficient_solutions(item_tables(params, raised_precision=raised_precision), params.cost_cap)
 
 
 def optimal_solution(table: pd.DataFrame, backorder_cost: float) -> pd.Series:

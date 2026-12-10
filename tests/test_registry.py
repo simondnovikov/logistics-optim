@@ -37,10 +37,16 @@ def test_spec_pointers_run_the_model_end_to_end(name):
     params = spec.resolve(raw)
     assert isinstance(params, spec.final_input)
 
+    precomputed = spec.precompute(raw, params)
     table = spec.core_table(params)
     assert {"cumulative_cost", "expected_backorders"} <= set(table.columns)
     assert len(table) <= spec.table_rows(params)
-    assert spec.input_warnings(params) == []
+    assert precomputed and all(check.stage == "precompute" for check in precomputed)
+    postchecked = spec.postcheck(params, table)
+    assert postchecked and all(check.stage == "postcheck" for check in postchecked)
+
+    raised = spec.core_table(params, raised_precision=True)
+    assert [check.level for check in spec.postcheck(params, raised, raised_precision=True)] == ["info"]
 
     baskets = spec.availability_baskets(table, 40, [0.80, 0.90, 0.95])
     assert list(baskets.index) == [0.80, 0.90, 0.95]
