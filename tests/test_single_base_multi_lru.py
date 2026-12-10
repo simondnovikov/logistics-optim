@@ -254,7 +254,9 @@ def test_a_refusal_while_resolving_an_item_names_the_item():
     with pytest.raises(ValidationError) as caught:
         resolve(SingleBaseMultiLRURawInput(items=[pump, valve]))
 
-    assert [error["loc"] for error in caught.value.errors()] == [("items", 1, "arrival_rate")]
+    (error,) = caught.value.errors()
+    assert error["loc"] == ("items", 1, "arrival_rate")
+    assert (error["type"], error["msg"], error["ctx"]) == ("greater_than", "Input should be greater than 0", {"gt": 0.0})
 
 
 @pytest.mark.parametrize("kind", ["odd_value", "greater_than", "missing"])

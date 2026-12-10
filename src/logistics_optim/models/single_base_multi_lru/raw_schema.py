@@ -72,9 +72,7 @@ _BUILT_IN_ERRORS = frozenset(get_args(ErrorType))
 
 
 def _at_item(error: ErrorDetails, index: int) -> InitErrorDetails:
-    """The error, located at the item. A built-in type is rebuilt by name
-    with its `ctx`; any other error, or one whose name only looks built-in,
-    keeps its type name and message, not its `ctx`."""
+    """The error located at the item; one not rebuilt by name keeps its type name and message, not its `ctx`."""
     loc = ("items", index, *error["loc"])
     if error["type"] in _BUILT_IN_ERRORS:
         details: InitErrorDetails = {"type": error["type"], "loc": loc, "input": error["input"]}
