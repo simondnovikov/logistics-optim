@@ -91,6 +91,8 @@ use the schemas and what each function computes.
   classic METRIC tradeoff curve) and `plot_metrics_vs_stock` (`p`,
   `shortage_prob`, `expected_backorders`, `backorder_variance` vs. `s`,
   log-scaled since all four decay towards zero).
+- `example.py` — `EXAMPLE`, one filled-in raw input (40 systems, λT = 20),
+  the one in `examples/single_base_single_lru.xlsx`; it is `SPEC.example`.
 - `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
   (`core_table` is `backorder_table`; `table_rows`, `precompute` and
   `postcheck` are the functions above). As tables, the raw input is one sheet,
