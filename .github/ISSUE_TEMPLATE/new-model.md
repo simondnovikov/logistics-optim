@@ -15,6 +15,7 @@ Checklist, following the per-model layout under `src/logistics_optim/models/<mod
 - [ ] `compute.py`: `table_rows(params)` (size of the core table, without computing it), `precompute(raw, params)` (the edge cases this input hits and how it will be computed, as `Check`s) and `postcheck(params, table)` (values outside their valid range, with what would remove them); an input the model cannot be computed for raises `ValueError` before anything is computed; `raised_precision=True` where the model's equations can run in more digits
 - [ ] `plots.py`: figure builders, re-exporting earlier models' plots where they fit
 - [ ] `README.md`: field and function documentation
-- [ ] `SPEC` in `__init__.py` (registry entry and tabular layout), and an entry in `tests/examples.py`
+- [ ] `SPEC` in `__init__.py` (registry entry and tabular layout)
+- [ ] `example.py` with `EXAMPLE`, passed as `SPEC`'s `example`, and `examples/<model_name>.xlsx` written by `uv run python scripts/write_examples.py`
 - [ ] `tests/test_<model_name>.py`: correctness against an independent computation, ending with the end-to-end test
-- [ ] Example parameters chosen so the lowest target needs stock of every item
+- [ ] Example parameters chosen so the lowest target needs stock of every item (`tests/test_examples.py` checks `SPEC.example`)

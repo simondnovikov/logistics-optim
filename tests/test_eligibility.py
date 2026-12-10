@@ -1,6 +1,6 @@
 import pandas as pd
 import pytest
-from examples import RAW_EXAMPLES
+from raw_examples import RAW_EXAMPLES
 
 from logistics_optim.eligibility import check_eligibility
 from logistics_optim.registry import get_model

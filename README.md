@@ -50,6 +50,17 @@ Every model records what it decides and finds, as `logistics_optim.checks.Check`
 Whoever shows a table should show the `warning`-level checks with it.
 `checks_frame(checks)` turns the record into a `DataFrame`.
 
+## Filling in a workbook by hand
+
+`examples/` holds one filled-in workbook per model
+(`examples/<model_name>.xlsx`): the model's sheets with a valid input, and
+a `guide` sheet describing every column (required, default, description,
+input path). Copy one and replace the values. The same input is
+`spec.example`, and `spec.example_frames()` gives the workbook's sheets as
+`DataFrame`s. After changing an example or a raw schema, regenerate them
+with `uv run python scripts/write_examples.py`; a test fails until they
+match.
+
 ## Raw input as tables
 
 `spec.tabular` converts between a model's raw input and plain `DataFrame`s,

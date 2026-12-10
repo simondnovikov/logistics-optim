@@ -1,9 +1,9 @@
 import pkgutil
 
 import pytest
-from examples import RAW_EXAMPLES
 from matplotlib.figure import Figure
 from pydantic import ValidationError
+from raw_examples import RAW_EXAMPLES
 
 import logistics_optim.models
 from logistics_optim.registry import get_model, list_models

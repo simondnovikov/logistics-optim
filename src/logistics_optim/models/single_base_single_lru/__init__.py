@@ -19,6 +19,7 @@ from .compute import (
     raised_precision_needed,
     table_rows,
 )
+from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_metrics_vs_stock
 from .raw_schema import SingleBaseSingleLRURawInput, resolve
 from .schema import SingleBaseSingleLRUInput
@@ -34,10 +35,12 @@ SPEC = ModelSpec(
     postcheck=postcheck,
     availability_baskets=basket_for_availability_targets,
     plots={"efficient_curve": plot_efficient_curve, "metrics_vs_stock": plot_metrics_vs_stock},
+    example=EXAMPLE,
     tabular=TabularLayout(SingleBaseSingleLRURawInput, scalar_sheet="items"),
 )
 
 __all__ = [
+    "EXAMPLE",
     "SPEC",
     "SingleBaseSingleLRUInput",
     "SingleBaseSingleLRURawInput",
