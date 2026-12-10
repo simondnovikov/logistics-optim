@@ -133,6 +133,8 @@ class SingleBaseSingleLRURawInput(BaseModel):
         for other in others:
             try:
                 other_rate = _arrival_rate(self, other)
+                if other_rate == 0 or not math.isfinite(other_rate):
+                    raise ArithmeticError(f"it comes out as {other_rate:g}")
             except (ValueError, ArithmeticError) as error:
                 # a path not used never stops a run that the used one allows
                 checks.append(

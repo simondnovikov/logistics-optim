@@ -425,8 +425,10 @@ def test_several_complete_paths_use_the_first_and_compare_the_others(mtbr_hours,
     [
         {"mtbr_calendar_time": 1e-323, "mtbr_calendar_time_unit": "hour", "number_of_systems": 40},
         {"utilization_per_system": 6.0, "mtbr_hours": 1200.0, "number_of_systems": 10**400},
+        {"utilization_per_system": 1e308, "utilization_time_unit": "hour", "mtbr_hours": 1.0, "number_of_systems": 40},
+        {"mtbr_calendar_time": 1e308, "mtbr_calendar_time_unit": "year", "number_of_systems": 40},
     ],
-    ids=["calendar zero", "fleet beyond floats"],
+    ids=["calendar zero", "fleet beyond floats", "overflows to inf", "underflows to 0"],
 )
 def test_a_path_not_used_that_cannot_be_computed_is_a_warning(other):
     raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_cost=8500.0, **other)
@@ -438,9 +440,9 @@ def test_a_path_not_used_that_cannot_be_computed_is_a_warning(other):
 
 
 def test_paths_are_compared_relative_to_the_used_value():
-    # 0.99 per day used; the derived 40 * 30 / 1200 = 1.0 is 1.01% of 0.99 away, but under 1% of 1.0
+    # the derived 40 * 30 / 1200 = 1.0 is just over 1% of the used 0.9900001 away, but under 1% of 1.0
     raw = SingleBaseSingleLRURawInput(
-        arrival_rate=0.99,
+        arrival_rate=0.9900001,
         utilization_per_system=30.0,
         mtbr_hours=1200.0,
         number_of_systems=40,
