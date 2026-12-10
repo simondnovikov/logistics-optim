@@ -49,7 +49,9 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
     checks = [
         check
         for item in params.items
-        for check in _item_precompute(None, _as_model_1(item), raised_precision=raised_precision)
+        for check in _item_precompute(
+            None, _as_model_1(item), raised_precision=raised_precision, decimal_values=raised_precision
+        )
     ]
     if raised_precision:
         total = Check(

@@ -61,10 +61,13 @@ use the schemas and what each function computes.
     nothing else. `backorder_table` and `precompute` call it first.
   - `raised_precision_needed(params, *, raised_precision=False)` — whether
     `backorder_table` runs in decimal arithmetic.
-  - `precompute(raw, params, *, raised_precision=False)` — one `Check`:
-    which arithmetic the recursion runs in and why. It is a `warning`
-    whenever the product is above 500, whether or not raised precision was
-    asked for, and `info` otherwise. `raw` is not used yet.
+  - `precompute(raw, params, *, raised_precision=False, decimal_values=False)`
+    — one `Check`: which arithmetic the recursion runs in and why. It is a
+    `warning` whenever the product is above 500, whether or not raised
+    precision was asked for, and `info` otherwise. A decimal decision says
+    the results are rounded to doubles, or with `decimal_values` (the
+    caller keeps `backorder_table`'s `Decimal` values, as Model 2 does at
+    raised precision) that they are kept in decimal. `raw` is not used yet.
   - `default_max_stock_level(product)` — the horizon `resolve()` picks when
     none is given.
   - `postcheck(params, table, *, raised_precision=False)` — one `warning`
