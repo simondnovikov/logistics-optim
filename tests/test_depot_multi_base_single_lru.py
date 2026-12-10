@@ -207,8 +207,8 @@ def brute_force(params: DepotMultiBaseSingleLRUInput) -> dict[int, float]:
     return best
 
 
-def southwest_vertices(y: list[float]) -> list[bool]:
-    """A point is a vertex of the southwestern boundary when it lies strictly
+def southwest_boundary(y: list[float]) -> list[bool]:
+    """A point (i, y[i]) is on the southwestern boundary when it lies on or
     below every segment between a point to its left and one to its right,
     and no point before it is lower or as low."""
     n = len(y)
@@ -216,7 +216,7 @@ def southwest_vertices(y: list[float]) -> list[bool]:
     return [
         i <= end
         and all(
-            y[i] < y[j] + (y[k] - y[j]) * (i - j) / (k - j) for j in range(i) for k in range(i + 1, n)
+            y[i] <= y[j] + (y[k] - y[j]) * (i - j) / (k - j) + 1e-12 for j in range(i) for k in range(i + 1, n)
         )
         for i in range(n)
     ]
@@ -230,7 +230,7 @@ def test_efficient_curve_is_the_brute_force_best_split_and_its_lower_convex_hull
 
     assert list(table.index) == sorted(best)
     assert table["expected_backorders"].tolist() == pytest.approx([best[t] for t in sorted(best)], rel=1e-9)
-    assert table["efficient"].tolist() == southwest_vertices([best[t] for t in sorted(best)])
+    assert table["efficient"].tolist() == southwest_boundary([best[t] for t in sorted(best)])
     assert table["efficient"].iloc[0]
 
 
@@ -248,6 +248,21 @@ def test_efficient_curve_prefers_the_least_depot_stock_among_equal_splits():
 
     assert table["stock_level_depot"].tolist() == [0, 0, 1]
     assert table["efficient"].tolist() == [True, False, True]
+
+
+def test_a_point_on_an_edge_of_the_hull_is_efficient():
+    points = pd.DataFrame(
+        {
+            "stock_level_depot": [0, 0, 0, 0],
+            "cumulative_cost": [0.0, 1.0, 2.0, 3.0],
+            "expected_backorders": [3.0, 2.0, 1.0 + 1e-15, 0.0],
+        },
+        index=pd.Index([0, 1, 2, 3], name="total_stock"),
+    )
+
+    assert efficient_curve([points])["efficient"].tolist() == [True, True, True, True]
+    above = points.assign(expected_backorders=[3.0, 2.0, 1.01, 0.0])
+    assert efficient_curve([above])["efficient"].tolist() == [True, True, False, True]
 
 
 def test_example_needs_stock_at_the_depot_and_every_base_for_the_lowest_target():
@@ -363,13 +378,52 @@ def test_postcheck_flags_a_total_that_goes_up():
     assert check.finding == "expected_backorders goes up at 1 of 7 total stock levels, the first at 4."
 
 
-@pytest.mark.parametrize(("cost_cap", "unit_cost", "total"), [(0.75, 0.25, 3), (0.7, 0.25, 2), (5.0, 7.0, 0), (7.0, 1.0, 7)])
+@pytest.mark.parametrize(("cost_cap", "unit_cost", "total"), [(0.3, 0.1, 3), (3.3, 1.1, 3), (0.75, 0.25, 3), (0.7, 0.25, 2), (0.2999, 0.1, 2), (5.0, 7.0, 0), (7.0, 1.0, 7)])
 def test_max_total_stock_is_the_most_spares_the_cost_cap_pays_for(cost_cap, unit_cost, total):
     params = small(cost_cap=cost_cap).model_copy(update={"unit_cost": unit_cost})
 
     assert max_total_stock(params) == total
     assert table_rows(params) == total + 1
     assert len(analytic_efficient_curve(params)) == total + 1
+
+
+def test_max_total_stock_of_a_huge_cost_cap_is_computed_at_once():
+    params = small(cost_cap=1e30)
+
+    assert abs(table_rows(params) - 1e30) <= 2
+
+
+def test_with_no_transport_time_from_the_depot_a_base_holds_only_depot_backorders():
+    params = small(cost_cap=12.0).model_copy(update={"transport_time_depot_to_base": 0.0})
+
+    table = analytic_efficient_curve(params)
+
+    for total, row in table.iterrows():
+        depot_stock = int(row["stock_level_depot"])
+        direct = sum(direct_base_ebo(params, depot_stock, b, row[f"stock_level_{b.base_name}"]) for b in params.bases)
+        assert row["expected_backorders"] == pytest.approx(direct, rel=1e-9, abs=1e-15), total
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+def test_a_base_pipeline_with_no_depot_backorders_is_empty():
+    params = small().model_copy(update={"transport_time_depot_to_base": 0.0})
+
+    tables = base_tables(params, 3, 0.0, 0.0)
+
+    for table in tables.values():
+        assert table["p"].tolist() == [1.0] + [0.0] * 4
+        assert (table["expected_backorders"] == 0).all() and (table["shortage_prob"] == 0).all()
+
+
+def test_postcheck_flags_empty_pipelines_where_the_depot_holds_stock():
+    params = small().model_copy(update={"transport_time_depot_to_base": 0.0})
+    table = analytic_efficient_curve(params)
+    table.loc[6, "depot_expected_backorders"] = 0.0
+
+    (check,) = postcheck(params, table)
+
+    assert check.finding.startswith("depot_expected_backorders is not above zero in 1 of 8 rows")
+    assert check.suggests_raised_precision
 
 
 def raw(**settings) -> DepotMultiBaseSingleLRURawInput:

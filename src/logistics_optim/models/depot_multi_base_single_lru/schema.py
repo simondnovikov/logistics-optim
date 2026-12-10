@@ -36,7 +36,7 @@ class DepotMultiBaseSingleLRUInput(BaseModel):
         ge=0, description="Time to send a defect unit from a base to the depot (T_bd)."
     )
     transport_time_depot_to_base: float = Field(
-        gt=0, description="Time to send a functioning unit from the depot to a base (T_db)."
+        ge=0, description="Time to send a functioning unit from the depot to a base (T_db)."
     )
     bases: list[Base] = Field(min_length=1)
     cost_cap: float = Field(gt=0, description="C^max: only solutions costing at most this are computed.")

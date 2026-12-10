@@ -30,13 +30,19 @@ from .schema import DEPOT, DepotMultiBaseSingleLRUInput
 DEPOT_STOCK = f"stock_level_{DEPOT}"
 
 
+# a cost cap within this fraction of k spares' cost buys k: 0.3 / 0.1 is 2.9999999999999996 in doubles
+COST_CAP_TOLERANCE = 1e-9
+
+
 def max_total_stock(params: DepotMultiBaseSingleLRUInput) -> int:
     """s^max: the largest number of spares, depot and bases together, that
-    costs at most `cost_cap`."""
+    costs at most `cost_cap`, allowing `COST_CAP_TOLERANCE`."""
+    cap = params.cost_cap * (1 + COST_CAP_TOLERANCE)
     total = math.floor(params.cost_cap / params.unit_cost)
-    while params.unit_cost * (total + 1) <= params.cost_cap:
+    # one step either way corrects the rounding of the quotient; past 2**53 a step changes nothing
+    if params.unit_cost * (total + 1) <= cap:
         total += 1
-    while total > 0 and params.unit_cost * total > params.cost_cap:
+    elif total > 0 and params.unit_cost * total > cap:
         total -= 1
     return total
 
@@ -172,6 +178,14 @@ def postcheck(
                 "although the source's analysis has it above there; at that depot stock the bases' pipelines "
                 "were taken as Poisson, the limit of the negative binomial as its variance approaches its mean."
             )
+    if params.transport_time_depot_to_base == 0:
+        empty = (table[DEPOT_STOCK] > 0) & (table["depot_expected_backorders"] <= 0)
+        if empty.any():
+            findings.append(
+                f"depot_expected_backorders is not above zero in {int(empty.sum())} of {len(table)} rows, the "
+                f"first at total stock {empty.idxmax()}; with no transport time from the depot the bases' "
+                "pipelines were taken as empty there, although they hold a small positive number of units."
+            )
     if not findings:
         return [Check("postcheck", "all", "Every value is within its valid range.", "", "info")]
     if raised_precision_needed(params, raised_precision=raised_precision):
@@ -251,6 +265,26 @@ def negative_binomial_table(
     )
 
 
+def empty_pipeline_table(name: str, mean: float, unit_cost: float, max_stock_level: int) -> pd.DataFrame:
+    """A base's backorder table when its pipeline mean is not positive: no
+    transport time from the depot and no depot backorders in the arithmetic
+    used, so the pipeline holds nothing and nothing is backordered. `mean`
+    only gives the arithmetic (`float` or `Decimal`)."""
+    zero = mean * 0
+    stock_level = pd.RangeIndex(max_stock_level + 1, name="stock_level")
+    return pd.DataFrame(
+        {
+            "item": name,
+            "p": [zero + 1] + [zero] * max_stock_level,
+            "shortage_prob": [zero] * (max_stock_level + 1),
+            "expected_backorders": [zero] * (max_stock_level + 1),
+            "unit_cost": unit_cost,
+            "cumulative_cost": [unit_cost * s for s in stock_level],
+        },
+        index=stock_level,
+    )
+
+
 def base_tables(
     params: DepotMultiBaseSingleLRUInput,
     depot_stock: int,
@@ -265,7 +299,9 @@ def base_tables(
     a negative binomial one is `negative_binomial_table`. Where the
     variance-to-mean ratio comes out at most 1 with the depot holding stock,
     which (3.11)-(3.12) rule out and only rounding produces, the Poisson
-    limit (3.16)-(3.17) is used. At raised precision the tables hold
+    limit (3.16)-(3.17) is used. Where the mean is not positive (no transport
+    time from the depot and EBO_0 at or below zero in the arithmetic used),
+    `empty_pipeline_table`. At raised precision the tables hold
     `Decimal` values, and `depot_ebo`/`depot_vbo` must be `Decimal`s."""
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     levels = max_total_stock(params) - depot_stock
@@ -274,6 +310,9 @@ def base_tables(
         moments = pipeline_moments(params, depot_ebo, depot_vbo)
         for base in params.bases:
             mean, variance, pipeline_time = moments.loc[base.base_name, ["mean", "variance", "pipeline_time"]]
+            if mean <= 0:
+                tables[base.base_name] = empty_pipeline_table(base.base_name, mean, params.unit_cost, levels)
+                continue
             ratio = variance / mean
             if params.approximation == "metric" or depot_stock == 0 or ratio <= 1:
                 poisson = SingleBaseSingleLRUInput(
@@ -369,20 +408,26 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
     return best
 
 
+# relative tolerance within which a point counts as lying on a hull edge
+COLLINEAR_TOLERANCE = 1e-9
+
+
 def _southwest_vertices(x: list[float], y: list[float]) -> list[bool]:
-    """Vertices of the lower convex hull of the points (x ascending), from
-    the first point to the first lowest one."""
+    """The points on the southwestern boundary of the convex hull (x
+    ascending), from the first point to the first lowest one: its vertices
+    and the points lying on its edges, within `COLLINEAR_TOLERANCE`."""
     end = min(range(len(y)), key=y.__getitem__)
     hull: list[int] = []
     for i in range(end + 1):
         while len(hull) >= 2:
             a, b = hull[-2], hull[-1]
-            if (x[b] - x[a]) * (y[i] - y[a]) - (y[b] - y[a]) * (x[i] - x[a]) > 0:
+            turn, against = (x[b] - x[a]) * (y[i] - y[a]), (y[b] - y[a]) * (x[i] - x[a])
+            if turn - against >= -COLLINEAR_TOLERANCE * max(abs(turn), abs(against)):
                 break
             hull.pop()
         hull.append(i)
-    vertices = set(hull)
-    return [i in vertices for i in range(len(x))]
+    on_boundary = set(hull)
+    return [i in on_boundary for i in range(len(x))]
 
 
 def analytic_efficient_curve(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:

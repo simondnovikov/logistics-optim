@@ -2,8 +2,8 @@ import pandas as pd
 import pytest
 from raw_examples import RAW_EXAMPLES
 
-from logistics_optim.eligibility import check_eligibility
-from logistics_optim.registry import get_model
+from logistics_optim.eligibility import check_eligibility, read_frames
+from logistics_optim.registry import get_model, list_models
 from logistics_optim.tabular import MissingInput, TabularInputError
 
 MODEL_2 = get_model("single_base_multi_lru").tabular
@@ -162,15 +162,31 @@ def test_missing_inputs_agree_with_validation(drop):
 MODEL_3 = get_model("depot_multi_base_single_lru").tabular
 
 
-def test_a_column_another_model_reads_on_the_same_sheet_does_not_block_a_model():
+def combined_template() -> dict[str, list[str]]:
+    """Every registered model's sheets and columns in one set of tables."""
+    columns: dict[str, list[str]] = {}
+    for spec in list_models():
+        for sheet, frame in spec.tabular.template_frames().items():
+            columns.setdefault(sheet, [])
+            columns[sheet] += [c for c in frame.columns if c not in columns[sheet]]
+    return columns
+
+
+@pytest.mark.parametrize("spec", list_models(), ids=lambda spec: spec.name)
+def test_each_example_in_the_combined_template_can_run_and_is_read_back(spec):
+    frames = spec.tabular.to_frames(spec.example)
+    combined = {sheet: frames.get(sheet, pd.DataFrame()).reindex(columns=c) for sheet, c in combined_template().items()}
+
+    assert by_model(combined)[spec.name].can_run
+    assert read_frames(spec, combined) == spec.example
+
+
+def test_read_frames_ignores_another_models_column_whatever_its_case():
     frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
     frames["settings"]["Transport_Time_Depot_To_Base "] = 2.0
 
-    results = by_model(frames)
-
-    assert results["single_base_multi_lru"].can_run
-    with pytest.raises(TabularInputError):
-        MODEL_2.from_frames(frames)
+    assert by_model(frames)["single_base_multi_lru"].can_run
+    assert read_frames(get_model("single_base_multi_lru"), frames) == RAW_EXAMPLES["single_base_multi_lru"]
 
 
 def test_one_workbook_runs_model_1_and_model_3_side_by_side():
@@ -205,3 +221,6 @@ def test_a_column_no_model_reads_is_still_reported():
             ("settings", "transport_time_depot_to_bsae", "unknown_column")
         ]
     assert not [p for p in results["single_base_single_lru"].problems if p.kind == "unknown_column"]
+    with pytest.raises(TabularInputError) as caught:
+        read_frames(get_model("depot_multi_base_single_lru"), frames)
+    assert [p.column for p in caught.value.problems] == ["transport_time_depot_to_bsae"]

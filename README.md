@@ -106,10 +106,16 @@ for result in check_eligibility(frames):       # frames: {sheet name: DataFrame}
         print(problem)
 ```
 
-A column that another model reads on the same sheet is no problem for a
-model that does not (a `settings` sheet holding Model 3's transport times
-can still run Model 2); a column that no model reads is reported as
-`unknown_column`, as it is most likely a typo.
+One set of tables can hold every model's data. A column that another
+registered model reads on the same sheet is ignored for a model that does
+not (a `settings` sheet holding Model 3's transport times can still run
+Model 2); a column that no model reads is reported as `unknown_column`, as
+it is most likely a typo. To read such tables for one model, use
+`read_frames(spec, frames)` from `logistics_optim.eligibility` rather than
+`spec.tabular.from_frames(frames)`, which rejects every column the model
+does not read: a model that `check_eligibility` says can run is one whose
+`read_frames` succeeds. `own_columns(spec, frames)` gives the tables it
+reads.
 
 Each `missing` entry names what is absent and every alternative way to supply
 it: for an arrival rate with only a utilization given, `alternatives` is

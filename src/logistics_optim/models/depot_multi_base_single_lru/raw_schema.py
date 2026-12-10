@@ -124,7 +124,7 @@ class DepotMultiBaseSingleLRURawInput(BaseModel):
         default="day", description="Time unit of transport_time_base_to_depot."
     )
     transport_time_depot_to_base: float = Field(
-        gt=0, description="Time to send a functioning unit from the depot to a base, in its _unit."
+        ge=0, description="Time to send a functioning unit from the depot to a base, in its _unit."
     )
     transport_time_depot_to_base_unit: TimeUnit = Field(
         default="day", description="Time unit of transport_time_depot_to_base."

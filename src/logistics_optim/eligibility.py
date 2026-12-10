@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pandas as pd
+from pydantic import BaseModel
 
 from .registry import ModelSpec, list_models
 from .tabular import MissingInput, TabularInputError, TabularProblem
@@ -28,39 +29,38 @@ class Eligibility:
 
 
 def check_eligibility(frames: dict[str, pd.DataFrame]) -> list[Eligibility]:
-    """One result per registered model, in registry order. A column that
-    another model reads on the same sheet is not a problem for a model that
-    does not; a column no model reads is (it is most likely a typo)."""
-    specs = list_models()
-    columns = {spec.name: _columns(spec) for spec in specs}
+    """One result per registered model, in registry order, judged as
+    `read_frames` reads the tables: a model that `can_run` is one whose
+    `read_frames` succeeds."""
     results = []
-    for spec in specs:
-        others: dict[str, set[str]] = {}
-        for name, sheets in columns.items():
-            if name != spec.name:
-                for sheet, sheet_columns in sheets.items():
-                    others.setdefault(sheet, set()).update(sheet_columns)
-        own = _without(frames, others, columns[spec.name])
+    for spec in list_models():
+        own = own_columns(spec, frames)
         try:
             spec.tabular.from_frames(own)
             problems: list[TabularProblem] = []
         except TabularInputError as error:
             problems = [p for p in error.problems if p.kind not in _MISSING_KINDS]
-        results.append(
-            Eligibility(spec, tuple(spec.tabular.missing_inputs(own)), tuple(problems))
-        )
+        results.append(Eligibility(spec, tuple(spec.tabular.missing_inputs(own)), tuple(problems)))
     return results
 
 
-def _columns(spec: ModelSpec) -> dict[str, set[str]]:
-    return {sheet: set(frame.columns) for sheet, frame in spec.tabular.template_frames().items()}
+def read_frames(spec: ModelSpec, frames: dict[str, pd.DataFrame]) -> BaseModel:
+    """`spec.tabular.from_frames` on one set of tables that may also hold
+    other models' data: a column that only other registered models read on
+    the same sheet is ignored; a column no model reads is still an
+    `unknown_column` problem (it is most likely a typo)."""
+    return spec.tabular.from_frames(own_columns(spec, frames))
 
 
-def _without(
-    frames: dict[str, pd.DataFrame], others: dict[str, set[str]], own: dict[str, set[str]]
-) -> dict[str, pd.DataFrame]:
-    """The frames without the columns that only other models read on that
-    sheet, names matched as `from_frames` matches them."""
+def own_columns(spec: ModelSpec, frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """The frames without the columns that only other registered models
+    read on that sheet, names matched as `from_frames` matches them."""
+    own = _columns(spec)
+    others: dict[str, set[str]] = {}
+    for other in list_models():
+        if other.name != spec.name:
+            for sheet, columns in _columns(other).items():
+                others.setdefault(sheet, set()).update(columns)
     kept = {}
     for name, frame in frames.items():
         sheet = str(name).strip().lower()
@@ -71,3 +71,7 @@ def _without(
         ]
         kept[name] = frame.drop(columns=foreign)
     return kept
+
+
+def _columns(spec: ModelSpec) -> dict[str, set[str]]:
+    return {sheet: set(frame.columns) for sheet, frame in spec.tabular.template_frames().items()}
