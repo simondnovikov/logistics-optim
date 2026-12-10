@@ -120,7 +120,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
         """Which path gave the arrival rate, and a warning for each other
         complete path whose arrival rate is more than 1% away from it."""
         used, *others = complete_paths(self, "arrival_rate")
-        rate = _arrival_rate(self, used)
+        rate = arrival_rate_from_path(self, used)
         checks = [
             Check(
                 "precompute",
@@ -132,7 +132,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
         ]
         for other in others:
             try:
-                other_rate = _arrival_rate(self, other)
+                other_rate = arrival_rate_from_path(self, other)
                 if other_rate == 0 or not math.isfinite(other_rate):
                     raise ArithmeticError(f"it comes out as {other_rate:g}")
             except (ValueError, ArithmeticError) as error:
@@ -165,7 +165,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
 PATHS_AGREE_WITHIN = 0.01
 
 
-def _arrival_rate(raw: SingleBaseSingleLRURawInput, path: str) -> float:
+def arrival_rate_from_path(raw: SingleBaseSingleLRURawInput, path: str) -> float:
     """The arrival rate per resolution unit, from one complete path."""
     if path == "direct":
         return convert_rate(raw.arrival_rate, from_unit=raw.arrival_rate_time_unit, to_unit=_RESOLUTION_TIME_UNIT)
@@ -190,7 +190,7 @@ def _arrival_rate(raw: SingleBaseSingleLRURawInput, path: str) -> float:
 def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
     """Derive the model-ready input, normalizing all rates/durations to a
     common time unit before computing."""
-    arrival_rate = _arrival_rate(raw, complete_path(raw, "arrival_rate"))
+    arrival_rate = arrival_rate_from_path(raw, complete_path(raw, "arrival_rate"))
 
     mean_repair_time = convert_duration(
         raw.mean_repair_time, from_unit=raw.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT

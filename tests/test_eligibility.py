@@ -97,11 +97,17 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
 
     for result in results.values():
         assert not result.can_run
-        assert {(m.target, m.rows) for m in result.missing} == {
-            ("mean_repair_time", None),
-            ("unit_cost", None),
-            ("arrival_rate", None),
-        }
+        assert all(m.rows is None for m in result.missing)
+    for name in ("single_base_single_lru", "single_base_multi_lru"):
+        assert {m.target for m in results[name].missing} == {"mean_repair_time", "unit_cost", "arrival_rate"}
+    assert {(m.sheet, m.target) for m in results["depot_multi_base_single_lru"].missing} == {
+        ("items", "mean_repair_time"),
+        ("items", "unit_cost"),
+        ("bases", "base_name"),
+        ("bases", "arrival_rate"),
+        ("settings", "transport_time_base_to_depot"),
+        ("settings", "transport_time_depot_to_base"),
+    }
     arrival = next(m for m in results["single_base_single_lru"].missing if m.target == "arrival_rate")
     assert arrival.alternatives == (
         ("arrival_rate",),
@@ -120,8 +126,9 @@ def test_nothing_is_concluded_from_a_sheet_that_occurs_twice(empty_first):
     results = by_model(frames | {"items": first, " Items": second})
 
     for result in results.values():
-        assert result.missing == ()
+        assert not [m for m in result.missing if m.sheet == "items"]
         assert [(p.sheet, p.kind) for p in result.problems] == [("items", "duplicate_sheet")]
+    assert by_model(frames | {"items": first, " Items": second})["single_base_multi_lru"].missing == ()
 
 
 def test_nothing_is_concluded_from_a_column_that_occurs_twice():
@@ -132,8 +139,9 @@ def test_nothing_is_concluded_from_a_column_that_occurs_twice():
     results = by_model(frames)
 
     for result in results.values():
-        assert result.missing == ()
+        assert not [m for m in result.missing if m.sheet == "items"]
         assert [(p.column, p.kind) for p in result.problems] == [("unit_cost", "duplicate_column")]
+    assert results["single_base_multi_lru"].missing == ()
 
 
 @pytest.mark.parametrize("drop", [[], ["mtbr_hours"], ["unit_cost"], ["mtbr_hours", "unit_cost", "mean_repair_time"]])
@@ -149,3 +157,51 @@ def test_missing_inputs_agree_with_validation(drop):
 
     assert bool(missing) == bool(missing_kinds)
     assert missing_kinds <= {"missing", "missing_input_path"}
+
+
+MODEL_3 = get_model("depot_multi_base_single_lru").tabular
+
+
+def test_a_column_another_model_reads_on_the_same_sheet_does_not_block_a_model():
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames["settings"]["Transport_Time_Depot_To_Base "] = 2.0
+
+    results = by_model(frames)
+
+    assert results["single_base_multi_lru"].can_run
+    with pytest.raises(TabularInputError):
+        MODEL_2.from_frames(frames)
+
+
+def test_one_workbook_runs_model_1_and_model_3_side_by_side():
+    model_3 = MODEL_3.to_frames(RAW_EXAMPLES["depot_multi_base_single_lru"])
+    model_1 = get_model("single_base_single_lru").tabular.to_frames(RAW_EXAMPLES["single_base_single_lru"])
+    # Model 1's item row, arrival rate and all, with Model 3's bases and settings
+    results = by_model(model_1 | {"bases": model_3["bases"], "settings": model_3["settings"]})
+
+    assert results["single_base_single_lru"].can_run
+    assert results["depot_multi_base_single_lru"].can_run
+    model_2 = results["single_base_multi_lru"]
+    assert [(p.sheet, p.kind) for p in model_2.problems] == [("items", "too_short")]
+
+
+def test_model_3s_items_sheet_lacks_only_the_arrival_rate_for_model_1():
+    results = by_model(MODEL_3.to_frames(RAW_EXAMPLES["depot_multi_base_single_lru"]))
+
+    assert results["depot_multi_base_single_lru"].can_run
+    model_1 = results["single_base_single_lru"]
+    assert model_1.problems == ()
+    assert [(m.sheet, m.target, m.rows) for m in model_1.missing] == [("items", "arrival_rate", (0,))]
+
+
+def test_a_column_no_model_reads_is_still_reported():
+    frames = MODEL_3.to_frames(RAW_EXAMPLES["depot_multi_base_single_lru"])
+    frames["settings"]["transport_time_depot_to_bsae"] = 2.0
+
+    results = by_model(frames)
+
+    for name in ("single_base_multi_lru", "depot_multi_base_single_lru"):
+        assert [(p.sheet, p.column, p.kind) for p in results[name].problems if p.kind == "unknown_column"] == [
+            ("settings", "transport_time_depot_to_bsae", "unknown_column")
+        ]
+    assert not [p for p in results["single_base_single_lru"].problems if p.kind == "unknown_column"]

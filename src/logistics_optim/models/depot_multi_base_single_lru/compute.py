@@ -1,0 +1,406 @@
+"""Model 3: the depot's and the bases' pipelines, the allocation over the
+bases for a fixed depot stock, and the efficient curve.
+
+Reference: Svanberg, Section 3, equations (3.1)-(3.28).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Iterator
+from decimal import Decimal, localcontext
+
+import pandas as pd
+
+from ...checks import Check, out_of_range
+from ..single_base_multi_lru.compute import efficient_solutions
+from ..single_base_single_lru.compute import (
+    DECIMAL_DIGITS,
+    RAISED_PRECISION_ABOVE,
+    backorder_table,
+    basket_for_target,  # noqa: F401 - re-exported, generic over table shape
+    decimal_context,
+)
+from ..single_base_single_lru.compute import (
+    basket_for_availability_targets as _basket_for_availability_targets,
+)
+from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
+from .schema import DEPOT, DepotMultiBaseSingleLRUInput
+
+DEPOT_STOCK = f"stock_level_{DEPOT}"
+
+
+def max_total_stock(params: DepotMultiBaseSingleLRUInput) -> int:
+    """s^max: the largest number of spares, depot and bases together, that
+    costs at most `cost_cap`."""
+    total = math.floor(params.cost_cap / params.unit_cost)
+    while params.unit_cost * (total + 1) <= params.cost_cap:
+        total += 1
+    while total > 0 and params.unit_cost * total > params.cost_cap:
+        total -= 1
+    return total
+
+
+def table_rows(params: DepotMultiBaseSingleLRUInput) -> int:
+    """Rows `analytic_efficient_curve` will have, known without computing
+    it: one per total stock level 0..s^max."""
+    return max_total_stock(params) + 1
+
+
+def depot_arrival_rate(params: DepotMultiBaseSingleLRUInput) -> float:
+    """lambda_0: the bases' arrival rates added up."""
+    return math.fsum(base.arrival_rate for base in params.bases)
+
+
+def depot_time(params: DepotMultiBaseSingleLRUInput) -> float:
+    """T_0: transport from a base to the depot, then repair (3.1)."""
+    return params.transport_time_base_to_depot + params.mean_repair_time
+
+
+def pipeline_means(params: DepotMultiBaseSingleLRUInput) -> dict[str, float]:
+    """The largest mean of each pipeline the computation tabulates: the
+    depot's (3.1), and each base's with no stock at the depot (3.13). Each
+    distribution's probability of zero is at least exp(-mean)."""
+    t_0 = depot_time(params)
+    means = {DEPOT: depot_arrival_rate(params) * t_0}
+    for base in params.bases:
+        means[base.base_name] = base.arrival_rate * (params.transport_time_depot_to_base + t_0)
+    return means
+
+
+def check_computable(params: DepotMultiBaseSingleLRUInput) -> None:
+    """`ValueError` if no table can be computed for this input: some
+    pipeline's probability of zero is not representable even in
+    `DECIMAL_DIGITS`-digit arithmetic."""
+    context = decimal_context()
+    for name, mean in pipeline_means(params).items():
+        if not Decimal(-mean).exp(context).is_normal(context):
+            raise ValueError(
+                f"{name}: the mean number of units in its pipeline, {mean:g}, is beyond the range of the "
+                f"recursions, which start from exp(-mean), even in {DECIMAL_DIGITS}-digit arithmetic"
+            )
+
+
+def raised_precision_needed(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> bool:
+    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic."""
+    return raised_precision or max(pipeline_means(params).values()) > RAISED_PRECISION_ABOVE
+
+
+def precompute(raw: object, params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> list[Check]:
+    """How this input's table will be computed, as a record: the bases'
+    input paths, the arithmetic and the bases' pipeline distribution.
+    `ValueError` if it cannot be computed at all (`check_computable`)."""
+    check_computable(params)
+    paths = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
+    return [*paths, *_precision_checks(params, raised_precision=raised_precision), _approximation_check(params)]
+
+
+def _precision_checks(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool) -> list[Check]:
+    means = pipeline_means(params)
+    in_decimal = (
+        f"The depot's and the bases' recursions and the running totals of expected backorders are computed in "
+        f"{DECIMAL_DIGITS}-digit decimal arithmetic, and the results rounded to doubles."
+    )
+    checks = [
+        Check(
+            "precompute",
+            name,
+            f"The mean number of units in its pipeline{'' if name == DEPOT else ' with no stock at the depot'} is "
+            f"{mean:g}, above {RAISED_PRECISION_ABOVE:g}. The recursion starts from exp(-{mean:g}) or a larger "
+            "value: double precision cannot represent that beyond about 708, and below that its rounding residue "
+            "grows with the mean.",
+            in_decimal,
+            "warning",
+        )
+        for name, mean in means.items()
+        if mean > RAISED_PRECISION_ABOVE
+    ]
+    if checks:
+        return checks
+    if raised_precision:
+        return [Check("precompute", "all", "Raised precision was requested.", in_decimal, "info")]
+    largest = max(means, key=means.get)
+    return [
+        Check(
+            "precompute",
+            "all",
+            f"The mean number of units in every pipeline is at most {RAISED_PRECISION_ABOVE:g} "
+            f"(the largest, {largest}'s, is {means[largest]:g}).",
+            "The computation is run in double precision.",
+            "info",
+        )
+    ]
+
+
+def _approximation_check(params: DepotMultiBaseSingleLRUInput) -> Check:
+    if params.approximation == "metric":
+        decision = "Every base's pipeline is taken as Poisson (METRIC)."
+    else:
+        decision = (
+            "A base's pipeline is taken as negative binomial with its mean and variance when the depot holds "
+            "stock, and as Poisson when it holds none (VARI-METRIC)."
+        )
+    return Check("precompute", "all bases", f"The approximation is {params.approximation}.", decision, "info")
+
+
+def postcheck(
+    params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
+) -> list[Check]:
+    """What the computed table shows that its reader has to know: values
+    below zero, a total that goes up, or a depot backorder variance not
+    above its mean where the depot holds stock, with what would remove it."""
+    findings = out_of_range(
+        table,
+        {
+            "expected_backorders": (0.0, None),
+            "depot_expected_backorders": (0.0, None),
+            "depot_backorder_variance": (0.0, None),
+        },
+    )
+    rises = table["expected_backorders"].astype(float).diff() > 0
+    if rises.any():
+        findings.append(
+            f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
+            f"the first at {rises.idxmax()}."
+        )
+    if params.approximation == "vari-metric":
+        flat = (table[DEPOT_STOCK] > 0) & (table["depot_backorder_variance"] <= table["depot_expected_backorders"])
+        if flat.any():
+            findings.append(
+                f"depot_backorder_variance is not above depot_expected_backorders in {int(flat.sum())} of "
+                f"{len(table)} rows where the depot holds stock, the first at total stock {flat.idxmax()}, "
+                "although the source's analysis has it above there; at that depot stock the bases' pipelines "
+                "were taken as Poisson, the limit of the negative binomial as its variance approaches its mean."
+            )
+    if not findings:
+        return [Check("postcheck", "all", "Every value is within its valid range.", "", "info")]
+    if raised_precision_needed(params, raised_precision=raised_precision):
+        decision = (
+            f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
+            "read their values as zero, or lower cost_cap."
+        )
+        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
+    decision = (
+        "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
+        f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
+    )
+    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
+
+
+def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
+    """Model 1's `backorder_table` for the depot (3.1): EBO_0 and VBO_0 for
+    depot stock 0..s^max. At raised precision it holds `Decimal` values."""
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    depot = SingleBaseSingleLRUInput(
+        arrival_rate=depot_arrival_rate(params),
+        mean_repair_time=depot_time(params),
+        unit_cost=params.unit_cost,
+        max_stock_level=max_total_stock(params),
+        item_name=DEPOT,
+    )
+    return backorder_table(depot, raised_precision=raised, decimal_values=raised)
+
+
+def pipeline_moments(params: DepotMultiBaseSingleLRUInput, depot_ebo: float, depot_vbo: float) -> pd.DataFrame:
+    """Mean (3.8) and variance (3.9) of each base's pipeline, given the
+    depot's EBO_0(s_0) and VBO_0(s_0), in their arithmetic (`float` or
+    `Decimal`, within `decimal_context()`); index `base_name`."""
+    number = type(depot_ebo)
+    lam_0 = sum(number(base.arrival_rate) for base in params.bases)
+    t_db = number(params.transport_time_depot_to_base)
+    rows = []
+    for base in params.bases:
+        lam_j = number(base.arrival_rate)
+        mean = lam_j * (t_db + depot_ebo / lam_0)
+        rows.append(
+            {
+                "base_name": base.base_name,
+                "pipeline_time": t_db + depot_ebo / lam_0,
+                "mean": mean,
+                "variance": mean + (lam_j / lam_0) ** 2 * (depot_vbo - depot_ebo),
+            }
+        )
+    return pd.DataFrame(rows).set_index("base_name")
+
+
+def negative_binomial_table(
+    name: str, mean: float, ratio: float, unit_cost: float, max_stock_level: int
+) -> pd.DataFrame:
+    """A base's backorder table for s = 0..max_stock_level when its pipeline
+    is negative binomial with this mean and variance-to-mean `ratio` V > 1:
+    probabilities by (3.14)-(3.15), then Model 1's recursions for the
+    shortage probability and EBO. In the arithmetic of `mean` and `ratio`."""
+    p = [ratio ** (-mean / (ratio - 1))] * (max_stock_level + 1)
+    r = [1 - p[0]] * (max_stock_level + 1)
+    ebo = [mean] * (max_stock_level + 1)
+    for k in range(max_stock_level):
+        p[k + 1] = (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p[k]
+        r[k + 1] = r[k] - p[k + 1]
+        ebo[k + 1] = ebo[k] - r[k]
+    stock_level = pd.RangeIndex(max_stock_level + 1, name="stock_level")
+    return pd.DataFrame(
+        {
+            "item": name,
+            "p": p,
+            "shortage_prob": r,
+            "expected_backorders": ebo,
+            "unit_cost": unit_cost,
+            "cumulative_cost": [unit_cost * s for s in stock_level],
+        },
+        index=stock_level,
+    )
+
+
+def base_tables(
+    params: DepotMultiBaseSingleLRUInput,
+    depot_stock: int,
+    depot_ebo: float,
+    depot_vbo: float,
+    *,
+    raised_precision: bool = False,
+) -> dict[str, pd.DataFrame]:
+    """Each base's backorder table for base stock 0..s^max - depot_stock,
+    given the depot's EBO_0 and VBO_0 at `depot_stock`. A Poisson pipeline
+    (3.10) is Model 1's `backorder_table` with T_j = T_db + EBO_0/lambda_0;
+    a negative binomial one is `negative_binomial_table`. Where the
+    variance-to-mean ratio comes out at most 1 with the depot holding stock,
+    which (3.11)-(3.12) rule out and only rounding produces, the Poisson
+    limit (3.16)-(3.17) is used. At raised precision the tables hold
+    `Decimal` values, and `depot_ebo`/`depot_vbo` must be `Decimal`s."""
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    levels = max_total_stock(params) - depot_stock
+    tables = {}
+    with localcontext(decimal_context()):
+        moments = pipeline_moments(params, depot_ebo, depot_vbo)
+        for base in params.bases:
+            mean, variance, pipeline_time = moments.loc[base.base_name, ["mean", "variance", "pipeline_time"]]
+            ratio = variance / mean
+            if params.approximation == "metric" or depot_stock == 0 or ratio <= 1:
+                poisson = SingleBaseSingleLRUInput(
+                    arrival_rate=base.arrival_rate,
+                    mean_repair_time=float(pipeline_time),
+                    unit_cost=params.unit_cost,
+                    max_stock_level=levels,
+                    item_name=base.base_name,
+                )
+                tables[base.base_name] = backorder_table(poisson, raised_precision=raised, decimal_values=raised)
+            else:
+                tables[base.base_name] = negative_binomial_table(
+                    base.base_name, mean, ratio, params.unit_cost, levels
+                )
+    return tables
+
+
+def _fixed_depot_solutions(
+    params: DepotMultiBaseSingleLRUInput, depot: pd.DataFrame, depot_stock: int, *, raised_precision: bool
+) -> pd.DataFrame:
+    depot_ebo = depot.loc[depot_stock, "expected_backorders"]
+    depot_vbo = depot.loc[depot_stock, "backorder_variance"]
+    tables = base_tables(params, depot_stock, depot_ebo, depot_vbo, raised_precision=raised_precision)
+    levels = max_total_stock(params) - depot_stock
+    allocation = efficient_solutions(tables, params.unit_cost * max(levels, 1)).loc[:levels]
+    total_stock = pd.Index(allocation.index + depot_stock, name="total_stock")
+    stock = allocation.filter(like="stock_level_").set_index(total_stock)
+    return pd.DataFrame(
+        {
+            DEPOT_STOCK: depot_stock,
+            **stock,
+            "base_purchased": allocation["item_purchased"].to_numpy(),
+            "marginal_value": allocation["marginal_value"].to_numpy(),
+            "cumulative_cost": params.unit_cost * total_stock.to_numpy(),
+            "expected_backorders": allocation["expected_backorders"].to_numpy(),
+            "depot_expected_backorders": float(depot_ebo),
+            "depot_backorder_variance": float(depot_vbo),
+        },
+        index=total_stock,
+    )
+
+
+def fixed_depot_solutions(
+    params: DepotMultiBaseSingleLRUInput, depot_stock: int, *, raised_precision: bool = False
+) -> pd.DataFrame:
+    """Section 3.4: with `depot_stock` spares at the depot, Model 2's
+    `efficient_solutions` over the bases' tables for k = 0..s^max -
+    depot_stock base spares. One row per total stock (index `total_stock`,
+    depot_stock + k): the stock at the depot and at each base, the base
+    bought at that step, its quotient, the cost and F(s_0, k), plus the
+    depot's EBO_0 and VBO_0."""
+    if not 0 <= depot_stock <= max_total_stock(params):
+        raise ValueError(f"depot_stock must be between 0 and {max_total_stock(params)}")
+    check_computable(params)
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    return _fixed_depot_solutions(params, depot_table(params, raised_precision=raised), depot_stock, raised_precision=raised)
+
+
+def restricted_curves(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> Iterator[pd.DataFrame]:
+    """`fixed_depot_solutions` for depot stock 0, 1, ..., s^max, in turn."""
+    check_computable(params)
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    depot = depot_table(params, raised_precision=raised)
+    for depot_stock in range(max_total_stock(params) + 1):
+        yield _fixed_depot_solutions(params, depot, depot_stock, raised_precision=raised)
+
+
+def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
+    """Section 3.5 from the restricted curves (`fixed_depot_solutions`
+    tables, one per depot stock): at each total stock, the row with the
+    least expected backorders (3.28) — of equal ones, the one met first —
+    and `efficient`, whether its point (cost, expected backorders) is a
+    vertex of the southwestern boundary of the convex hull of all of them.
+
+    Takes the tables, not the schema, so the same function runs on
+    restricted curves computed any other way."""
+    best = None
+    for table in restricted:
+        table = table.drop(columns=["base_purchased", "marginal_value"], errors="ignore")
+        if best is None:
+            best = table.copy()
+            continue
+        new = table.index.difference(best.index)
+        shared = table.index.intersection(best.index)
+        better = shared[
+            table.loc[shared, "expected_backorders"].to_numpy() < best.loc[shared, "expected_backorders"].to_numpy()
+        ]
+        best.loc[better] = table.loc[better]
+        best = pd.concat([best, table.loc[new]]).sort_index()
+    if best is None:
+        raise ValueError("restricted must hold at least one table")
+    best["efficient"] = _southwest_vertices(best["cumulative_cost"].tolist(), best["expected_backorders"].tolist())
+    return best
+
+
+def _southwest_vertices(x: list[float], y: list[float]) -> list[bool]:
+    """Vertices of the lower convex hull of the points (x ascending), from
+    the first point to the first lowest one."""
+    end = min(range(len(y)), key=y.__getitem__)
+    hull: list[int] = []
+    for i in range(end + 1):
+        while len(hull) >= 2:
+            a, b = hull[-2], hull[-1]
+            if (x[b] - x[a]) * (y[i] - y[a]) - (y[b] - y[a]) * (x[i] - x[a]) > 0:
+                break
+            hull.pop()
+        hull.append(i)
+    vertices = set(hull)
+    return [i in vertices for i in range(len(x))]
+
+
+def analytic_efficient_curve(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
+    """`efficient_curve(restricted_curves(params))`, at raised precision if
+    asked; `ValueError` before anything is computed if the input cannot be
+    (`check_computable`)."""
+    check_computable(params)
+    return efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+
+
+def basket_for_availability_targets(
+    table: pd.DataFrame,
+    number_of_systems: int,
+    availability_targets: list[float],
+) -> pd.DataFrame:
+    """Model 1's function of the same name on the efficient-curve table,
+    with its `stock_level` column renamed to `total_stock`: the cheapest
+    total stock whose best split meets each target. Model 3 has a stock
+    level per location instead (`stock_level_depot`, `stock_level_<base>`)."""
+    baskets = _basket_for_availability_targets(table, number_of_systems, availability_targets)
+    return baskets.rename(columns={"stock_level": "total_stock"})

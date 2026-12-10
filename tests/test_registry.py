@@ -26,6 +26,7 @@ def test_get_model_returns_the_spec_and_rejects_unknown_names():
 def test_title_is_the_readme_heading():
     assert SPECS["single_base_single_lru"].title == "Model 1: single base, single LRU"
     assert SPECS["single_base_multi_lru"].title == "Model 2: one base, several LRU"
+    assert SPECS["depot_multi_base_single_lru"].title == "Model 3: a central depot and several bases, one LRU"
 
 
 @pytest.mark.parametrize("name", sorted(SPECS))

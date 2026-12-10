@@ -290,8 +290,9 @@ def test_column_docs_cover_every_template_column(spec):
     ]
     path_columns = set(docs.loc[docs["input_path"].notna(), "column"])
     assert path_columns == set(PATH_VALUES)
-    items = docs[docs["sheet"] == "items"]
-    path_of = dict(zip(items["column"], items["input_path"]))
+    (sheet,) = docs.loc[docs["input_path"].notna(), "sheet"].unique()
+    rows = docs[docs["sheet"] == sheet]
+    path_of = dict(zip(rows["column"], rows["input_path"]))
     assert path_of["number_of_systems"] == "arrival_rate: derived, calendar, removal_rate"
     assert path_of["utilization_per_system"] == "arrival_rate: derived, removal_rate"
     assert path_of["mtbr_hours"] == "arrival_rate: derived"
