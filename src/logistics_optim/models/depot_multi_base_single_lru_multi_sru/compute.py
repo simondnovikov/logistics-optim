@@ -135,8 +135,8 @@ DEPOT_CURVE_WORK = 1000.0
 CURVE_WORK = 1500.0
 CURVE_BASE_WORK = 60.0
 # Steps 1 and 2 are computed for a bound only where `steps_1_2_work` is at most
-# this too: many SRUs can make Step 1 slow below STEP_2_ROWS_COMPUTED
-STEPS_1_2_WORK_COMPUTED = 2e7
+# this too, a few seconds: many SRUs can make Step 1 slow below STEP_2_ROWS_COMPUTED
+STEPS_1_2_WORK_COMPUTED = 2e6
 # and `work` computes them only where the bound without them is at least this
 # many times `steps_1_2_work`: below it, that bound is already near the run
 STEPS_1_2_PAY_OFF = 10.0
@@ -188,8 +188,9 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
     every_point = step_1 + _every_point_work(params, in_decimal=in_decimal)
     steps_1_2 = steps_1_2_work(params, in_decimal=in_decimal)
     if (
-        not _steps_1_2_computed(params, _workshop_table_rows(workshop), raised_precision=raised_precision)
+        not math.isfinite(every_point)
         or not every_point >= STEPS_1_2_PAY_OFF * steps_1_2
+        or not _steps_1_2_computed(params, _workshop_table_rows(workshop), raised_precision=raised_precision)
     ):
         return finite_or_inf(every_point)
     row_work = DECIMAL_ROW_WORK if in_decimal else 1.0

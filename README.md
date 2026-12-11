@@ -43,16 +43,18 @@ model: a row of Model 1's recursion in double precision. Each model counts
 what its computation can at most do and weighs each count by a constant
 measured on one machine. Models 1 to 4 count from the input alone, in
 closed form. Model 5 may compute the first two of its three steps, as its
-`table_rows` does, and only where bounds on them keep that to a few
-seconds at most; it then raises where `table_rows` raises. There
-(`tests/test_work.py` checks it, with random inputs and inputs built to be
-slow) runs took up to about 4 microseconds per unit on a loaded machine,
-a unit taking about 2.5, and the test allows 7; so a caller can bound
+`table_rows` does, and only where a bound on them is at most 2,000,000
+units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
+of the run, which can be most of it); it then raises where `table_rows`
+raises. There (`tests/test_work.py` checks it, with random inputs and
+inputs built to be slow) runs took up to about 4.6 microseconds per unit
+on a loaded machine (Model 5 with many cheap bases), a unit taking about
+2.5, and the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model: about 1 to 2 times for Models 1 and 3, up
 to about 6 times for Model 2, up to about 15 times for Model 4, and for
-Model 5 about 0.7 to 4 times where its `work` computes those two steps
-(taking up to about three quarters of the run, usually under a quarter),
+Model 5 about 0.55 to 4 times where its `work` computes those two steps
+(usually taking under a quarter of the run, at worst about all of it),
 and up to about 140 times where it does not. It is `inf` for an input too
 large to count in a float, never NaN.
 

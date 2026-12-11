@@ -16,7 +16,7 @@ from logistics_optim.registry import get_model, list_models
 
 # `work` is an upper bound: a run takes at most C_MAX seconds per unit of it on
 # the development machine (where a unit, a row of Model 1's recursion, takes
-# about UNIT, and runs stay under 4e-6 per unit), with a margin for timer noise
+# about UNIT, and runs stay under about 4.6e-6 per unit, Model 5's many cheap bases the slowest), with a margin for timer noise
 # and a loaded machine; faster machines stay further below
 UNIT = 2.5e-6
 C_MAX = 7e-6
