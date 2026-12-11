@@ -41,7 +41,9 @@ class ModelSpec:
     pass the same `raised_precision` as to `core_table` (most models'
     bound does not depend on it). `work(params, raised_precision=False)`
     likewise bounds how many elementary steps computing it takes, so a
-    caller can decline a computation that would take too long. Its unit is
+    caller can decline a computation that would take too long; most models
+    count from the input alone, while Model 5 may compute its first two
+    steps, within bounds, and then raises where `table_rows` does. Its unit is
     one row of Model 1's recursion in double precision: a run takes at
     most a fixed number of seconds per unit, which `tests/test_work.py`
     checks. `example` is one valid raw input, the one in the repository's

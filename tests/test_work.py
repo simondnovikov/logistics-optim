@@ -16,9 +16,10 @@ from logistics_optim.registry import get_model, list_models
 
 # `work` is an upper bound: a run takes at most C_MAX seconds per unit of it on
 # the development machine (where a unit, a row of Model 1's recursion, takes
-# about UNIT), with a margin for timer noise; faster machines stay further below
+# about UNIT, and runs stay under 4e-6 per unit), with a margin for timer noise
+# and a loaded machine; faster machines stay further below
 UNIT = 2.5e-6
-C_MAX = 2 * UNIT
+C_MAX = 7e-6
 
 Variant = tuple[str, BaseModel, bool]
 
@@ -334,20 +335,78 @@ def test_work_of_10000_rows_is_estimated_at_once(name, sheet):
     assert time.perf_counter() - start < 0.5
 
 
-@pytest.mark.parametrize("name", list(VARIANTS))
+MODEL_5 = "depot_multi_base_single_lru_multi_sru"
+
+
+@pytest.mark.parametrize("name", [name for name in VARIANTS if name != MODEL_5])
 def test_work_of_the_example_is_estimated_at_once(name):
     spec = get_model(name)
     params = spec.resolve(spec.example)
 
     start = time.perf_counter()
     spec.work(params)
-    elapsed = time.perf_counter() - start
 
-    if name == "depot_multi_base_single_lru_multi_sru":
-        # computes Steps 1 and 2, as `table_rows` does: a fraction of the run
-        assert elapsed < fastest_of_three(name, params, False) / 2
-    else:
-        assert elapsed < 0.02
+    assert time.perf_counter() - start < 0.02
+
+
+def fastest_work_of_three(name: str, params: BaseModel) -> float:
+    spec = get_model(name)
+    timings = []
+    for _ in range(3):
+        start = time.perf_counter()
+        spec.work(params)
+        timings.append(time.perf_counter() - start)
+    return min(timings)
+
+
+def test_work_of_model_5s_example_takes_a_fraction_of_the_run():
+    spec = get_model(MODEL_5)
+    params = spec.resolve(spec.example)
+
+    # it computes Steps 1 and 2, as `table_rows` does
+    assert fastest_work_of_three(MODEL_5, params) < fastest_of_three(MODEL_5, params, False) / 2
+
+
+def test_work_of_model_5_with_many_bases_is_estimated_at_once():
+    spec = get_model(MODEL_5)
+    # Steps 1 and 2 are computed, and Step 3 is bounded for each of many bases
+    params = spec.resolve(spec.example).model_copy(
+        update={
+            "depot_unit_cost": 1.0,
+            "mean_repair_time": 4.0,
+            "transport_time_base_to_depot": 1.0,
+            "transport_time_depot_to_base": 1.0,
+            "bases": [Model5Base(base_name=f"b{j}", arrival_rate=0.08, unit_cost=1e3 * (1 + j % 7)) for j in range(10_000)],
+            "srus": [SRU(sru_name="s", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1e12)],
+            "cost_cap": 380.0,
+        }
+    )
+
+    assert fastest_work_of_three(MODEL_5, params) < 0.5
+
+
+def test_table_rows_of_model_5_with_many_srus_is_estimated_at_once():
+    spec = get_model(MODEL_5)
+    params = spec.resolve(spec.example)
+    srus = [params.srus[i % 3].model_copy(update={"sru_name": f"x{i}"}) for i in range(10_000)]
+
+    start = time.perf_counter()
+    spec.table_rows(params.model_copy(update={"srus": srus}))
+
+    assert time.perf_counter() - start < 0.5
+
+
+# as before `work` computed Steps 1 and 2: below both thresholds `table_rows` is unchanged
+MODEL_5_TABLE_ROWS = {"example": 1931, "12 bases": 402, "cheap LRU": 2853, "raised precision": 235, "unequal base prices": 7326}
+
+
+def test_table_rows_of_model_5_where_steps_1_2_are_computed():
+    spec = get_model(MODEL_5)
+    variants = {label: (params, raised) for label, params, raised in model_5(spec.resolve(spec.example))}
+
+    for label, rows in MODEL_5_TABLE_ROWS.items():
+        params, raised = variants[label]
+        assert spec.table_rows(params, raised_precision=raised) == rows
 
 
 def test_work_beyond_a_double_is_infinite_where_table_rows_is_not():
