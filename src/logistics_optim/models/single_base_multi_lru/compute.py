@@ -96,8 +96,12 @@ def sum_over_states(
     crossing `budget`, and one within a rounding tolerance of it."""
     a, b, c = polynomial
 
+    def terms(*pairs: tuple[float, float]) -> float:
+        # a zero coefficient contributes nothing, even where its factor overflows to infinity
+        return sum(coefficient * value for coefficient, value in pairs if coefficient)
+
     def at(left: float) -> float:
-        return a + b * left + c * left * left
+        return terms((a, 1.0), (b, left), (c, left * left))
 
     total, left = 0.0, budget
     for price, level in sorted(zip(costs, levels, strict=True)):
@@ -105,10 +109,10 @@ def sum_over_states(
         if units > 0:
             # the states before each of these purchases, the last of them with `last` left
             last = left - price * (units - 1)
-            total += (
-                units * a
-                + b * (units * last + price * units * (units - 1) / 2)
-                + c * (units * last * last + last * price * units * (units - 1) + price**2 * (units - 1) * units * (2 * units - 1) / 6)
+            total += terms(
+                (a, units),
+                (b, units * last + price * units * (units - 1) / 2),
+                (c, units * last * last + last * price * units * (units - 1) + price * price * (units - 1) * units * (2 * units - 1) / 6),
             )
             left -= price * units
         if units < level or not left > 0:

@@ -415,6 +415,19 @@ def test_table_rows_counts_what_the_cost_cap_buys():
     assert len(analytic_efficient_solutions(params)) <= table_rows(params)
 
 
+@pytest.mark.parametrize(
+    ("price", "cap", "most"), [(1e160, 1e161, 13), (1e199, 1e200, 13), (1e300, 1.7e308, 25), (1e-300, 1e10, 25)]
+)
+def test_table_rows_and_work_take_extreme_prices_and_caps(price, cap, most):
+    items = [
+        LRUItem(item_name=f"part{k}", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=price, max_stock_level=12)
+        for k in range(2)
+    ]
+    params = SingleBaseMultiLRUInput(items=items, cost_cap=cap)
+    assert len(analytic_efficient_solutions(params)) <= table_rows(params) <= most
+    assert compute.work(params) > 0
+
+
 def test_table_rows_bounds_random_tables_at_both_precisions():
     rng = random.Random(5)
     for _ in range(100):

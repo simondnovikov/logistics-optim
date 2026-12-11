@@ -44,7 +44,8 @@ computes.
     `analytic_efficient_solutions` can have, without computing it: step 0,
     and at most one step per stock level of every item and at most
     `allocation_steps` steps under `cost_cap` (the units the cap buys
-    cheapest first).
+    cheapest first, plus the step that crosses the cap and one more for
+    rounding).
   - `work(params, *, raised_precision=False)` — an upper bound on the
     elementary steps `analytic_efficient_solutions` takes, in Model 1's
     unit, known without running it: `RUN_WORK` (1,000), Model 1's
