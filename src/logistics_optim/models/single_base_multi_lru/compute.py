@@ -43,8 +43,11 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
 
 def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_efficient_solutions` can have, known without
-    computing it: one step per stock level of every item, and step 0."""
-    return sum(item.max_stock_level for item in params.items) + 1
+    computing it: step 0 and one row per step, at most one step per stock
+    level of every item and at most `allocation_steps` under the cost cap."""
+    levels = [item.max_stock_level for item in params.items]
+    steps = allocation_steps([item.unit_cost for item in params.items], [as_work(level) for level in levels], params.cost_cap)
+    return min(sum(levels), math.floor(steps)) + 1 if math.isfinite(steps) else sum(levels) + 1
 
 
 # The work of one step of the marginal allocation, and of each item's quotient
@@ -93,8 +96,12 @@ def sum_over_states(
     crossing `budget`, and one within a rounding tolerance of it."""
     a, b, c = polynomial
 
+    def terms(*pairs: tuple[float, float]) -> float:
+        # a zero coefficient contributes nothing, even where its factor overflows to infinity
+        return sum(coefficient * value for coefficient, value in pairs if coefficient)
+
     def at(left: float) -> float:
-        return a + b * left + c * left * left
+        return terms((a, 1.0), (b, left), (c, left * left))
 
     total, left = 0.0, budget
     for price, level in sorted(zip(costs, levels, strict=True)):
@@ -102,10 +109,10 @@ def sum_over_states(
         if units > 0:
             # the states before each of these purchases, the last of them with `last` left
             last = left - price * (units - 1)
-            total += (
-                units * a
-                + b * (units * last + price * units * (units - 1) / 2)
-                + c * (units * last * last + last * price * units * (units - 1) + price**2 * (units - 1) * units * (2 * units - 1) / 6)
+            total += terms(
+                (a, units),
+                (b, units * last + price * units * (units - 1) / 2),
+                (c, units * last * last + last * price * units * (units - 1) + price * price * (units - 1) * units * (2 * units - 1) / 6),
             )
             left -= price * units
         if units < level or not left > 0:

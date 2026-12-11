@@ -40,9 +40,12 @@ computes.
     not see a running total that is wrong but still positive: at the
     default lengths it can end near `1e-13` where the true value is far
     smaller.
-  - `table_rows(params)` — the most rows `analytic_efficient_solutions` can
-    have (one step per stock level of every item, plus step 0), without
-    computing it; `cost_cap` may end the table earlier.
+  - `table_rows(params, *, raised_precision=False)` — the most rows
+    `analytic_efficient_solutions` can have, without computing it: step 0,
+    and at most one step per stock level of every item and at most
+    `allocation_steps` steps under `cost_cap` (the units the cap buys
+    cheapest first, plus the step that crosses the cap and one more for
+    rounding).
   - `work(params, *, raised_precision=False)` — an upper bound on the
     elementary steps `analytic_efficient_solutions` takes, in Model 1's
     unit, known without running it: `RUN_WORK` (1,000), Model 1's
