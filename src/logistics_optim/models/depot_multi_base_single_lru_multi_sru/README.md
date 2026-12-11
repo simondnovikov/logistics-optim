@@ -143,8 +143,11 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
     - Step 3 is bounded by giving every point of Step 2 a curve, not only
       the efficient ones: with b left after its depot stock, `CURVE_WORK`
       (1,500), `CURVE_BASE_WORK` (60) per base, base tables of at most
-      b / c_0j + 3 rows, and Model 2's allocation over them for at most
-      b / min c_0j + 3 steps, each a point.
+      (b + `cost_cap_allowance`) / c_0j + 3 rows, and Model 2's
+      allocation over them for at most b / min c_0j + 3 steps, each a
+      point. The allowance, a billionth of the cheapest of the depot's
+      and the SRUs' prices, adds many rows only where those prices are
+      far above the bases'.
     - Summed over a depot table, b falls by c_00 a row, so that sum is
       quadratic in B; Model 2's `sum_over_states` bounds its sum over the
       SRU solutions.

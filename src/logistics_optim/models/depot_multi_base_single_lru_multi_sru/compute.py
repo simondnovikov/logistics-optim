@@ -134,8 +134,9 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
     with B of the cap left, gets a depot table of at most B / c_00 + 2
     rows, each a point of Step 2. Step 3 is bounded by giving every one of
     those points a curve, not only the efficient ones: with b left after
-    its depot stock, base tables of at most b / c_0j + 3 rows and Model 2's
-    allocation over them for at most b / min c_0j + 2 steps, each a point.
+    its depot stock, base tables of at most (b + `cost_cap_allowance`) /
+    c_0j + 3 rows and Model 2's allocation over them for at most b / min
+    c_0j + 3 steps, each a point.
     Summed over a depot table, b falls by c_00 a row, so that sum is
     quadratic in B; Model 2's `sum_over_states` bounds its sum over the SRU
     solutions."""
@@ -147,22 +148,24 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
     base_costs = [base.unit_cost for base in params.bases]
     cheapest = min(base_costs)
     step = allocation_work(1.0, bases, in_decimal=in_decimal) + point
-    # one of Step 3's curves at b left: fixed + per_budget * b
+    # one of Step 3's curves at b left: fixed + per_budget * b; a base's table
+    # also holds the rows `cost_cap_allowance` adds, at the depot's and SRUs' prices
     fixed = (
         CURVE_WORK
         + CURVE_SRU_WORK * columns
         + bases * (CURVE_BASE_WORK + TABLE_WORK + 3 * row_work)
+        + row_work * cost_cap_allowance(params) * sum(1 / cost for cost in base_costs)
         + 3 * step
     )
     per_budget = row_work * sum(1 / cost for cost in base_costs) + step / cheapest
     # a point of Step 2 with its curve, and the sum over a depot table at B left of
-    # (fixed + per_budget * b): at most B / c_00 + 2 rows, and b summed over them at
-    # most (B + c_00 / 2)^2 / (2 c_00)
+    # (fixed + per_budget * b): at most B / c_00 + 2 rows, and b, falling by c_00 a
+    # row while not negative, summed over them at most B^2 / (2 c_00) + B
     depot_cost = params.depot_unit_cost
     each = fixed + row_work + point
     polynomial = (
-        DEPOT_CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * each + per_budget * depot_cost / 8,
-        each / depot_cost + per_budget / 2,
+        DEPOT_CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * each,
+        each / depot_cost + per_budget,
         per_budget / (2 * depot_cost),
     )
     workshop = workshop_input(params)

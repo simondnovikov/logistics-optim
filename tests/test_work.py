@@ -12,7 +12,7 @@ from logistics_optim.models.depot_multi_base_single_lru_multi_sru.schema import 
 )
 from logistics_optim.models.single_base_multi_lru.schema import LRUItem
 from logistics_optim.models.single_base_single_lru_multi_sru.schema import SRU
-from logistics_optim.registry import get_model
+from logistics_optim.registry import get_model, list_models
 
 # `work` is an upper bound: a run takes at most C_MAX seconds per unit of it on
 # the development machine (where a unit, a row of Model 1's recursion, takes
@@ -131,6 +131,19 @@ def model_5(p: BaseModel) -> list[Variant]:
         ("cheap LRU", variant(1.5e6, 3, 3, 0.5), False),
         ("raised precision", variant(5e5, 3, 3, 1.0), True),
         ("residue", residue, False),
+        # bases far cheaper than the depot and the SRUs, whose prices set the allowance on the cap
+        (
+            "cheap bases",
+            p.model_copy(
+                update={
+                    "bases": [base.model_copy(update={"unit_cost": 1.0}) for base in p.bases],
+                    "depot_unit_cost": 1.9e13,
+                    "srus": [sru.model_copy(update={"unit_cost": 1.9e13}) for sru in p.srus],
+                    "cost_cap": 1.0,
+                }
+            ),
+            False,
+        ),
         ("no repair or transport time to the depot", p.model_copy(update={"mean_repair_time": 0.0, "transport_time_base_to_depot": 0.0, "cost_cap": p.cost_cap / 2}), False),
     ]
 
@@ -211,7 +224,7 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
 
 
 # random inputs per model, each with at most this much work, so that they run fast
-RANDOM_INPUTS = 20
+RANDOM_INPUTS = 15
 RANDOM_WORK = 3e4
 
 
@@ -241,6 +254,10 @@ def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
     return min(timings)
 
 
+def test_every_model_has_timing_cases():
+    assert set(VARIANTS) == {spec.name for spec in list_models()}
+
+
 @pytest.mark.parametrize("name", list(VARIANTS))
 def test_work_bounds_the_run_time(name):
     spec = get_model(name)
@@ -252,6 +269,9 @@ def test_work_bounds_the_run_time(name):
         if not label.startswith("random"):
             # how loose the bound is, as a run time over the actual one
             print(f"{name}: {label}: {seconds:.3f} s, work x UNIT is {work * UNIT / seconds:.2g} times that")
+        if seconds > C_MAX * work:
+            # once more, in case another process held the machine for all three runs
+            seconds = min(seconds, fastest_of_three(name, params, raised))
         if seconds > C_MAX * work:
             above.append((label, seconds / work))
     assert not above

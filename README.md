@@ -45,8 +45,8 @@ count by a constant measured on one machine. There (`tests/test_work.py`
 checks it, with random inputs and inputs built to be slow) no run took
 more than 5 microseconds per unit, a unit taking about 2.5; so a caller
 can bound the run time of any model by bounding `work`. How far above a
-run the bound is depends on the model: about 1 to 2 times for Models 1 to
-3, up to about 15 times for Model 4, and 20 to 100 times for Model 5,
+run the bound is depends on the model: about 1 to 2 times for Models 1
+and 3, up to about 6 times for Model 2, up to about 15 times for Model 4, and 20 to 100 times for Model 5,
 whose bound gives every point of Step 2 a curve of Step 3. It is `inf` for
 an input too large to count in a float, never NaN.
 
