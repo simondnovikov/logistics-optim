@@ -231,6 +231,31 @@ def test_efficient_flag_is_the_boundary_of_the_computed_points():
     assert (table["cumulative_cost"].diff().dropna() >= 0).all()
 
 
+def test_points_repeated_on_two_curves_do_not_keep_later_points_efficient():
+    """With no repair or transport time to the depot and an SRU costing what
+    the LRU costs, a spare of either at the depot lowers the backorders
+    alike, so many points occur on two of Step 2's curves; a point is
+    efficient exactly when it lies on the boundary of all the points."""
+    params = DepotMultiBaseSingleLRUMultiSRUInput(
+        unit_cost=1.0,
+        mean_repair_time=0.0,
+        transport_time_base_to_depot=0.0,
+        transport_time_depot_to_base=0.4,
+        bases=[Base(base_name="b0", arrival_rate=1.0), *(Base(base_name=f"b{i}", arrival_rate=0.3) for i in (1, 2, 3))],
+        srus=[SRU(sru_name="s0", arrival_rate=0.7, mean_repair_time=0.5, unit_cost=1.0)],
+        cost_cap=10.0,
+    )
+    for table in [depot_solutions(params), analytic_efficient_curve(params)]:
+        points = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
+        reference = pd.Series([on_southwest_boundary(points, x, y) for x, y in points], index=table.index)
+        # Step 2's curves flatten onto the bases' transport backorders, 0.76, within rounding;
+        # above that the reference's absolute tolerance of 1e-12 cannot blur two points at one cost
+        resolved = table["expected_backorders"] > 0.76 + 1e-9
+        assert table.loc[resolved, "efficient"].tolist() == reference[resolved].tolist()
+        assert not (table["efficient"] & ~reference).any()
+    assert depot_solutions(params).duplicated(["cumulative_cost", "expected_backorders"]).any()
+
+
 def efficient_stocks(params: DepotMultiBaseSingleLRUMultiSRUInput) -> tuple[set[Stock], set[Stock], dict]:
     """The stocks the heuristic computes, those it marks efficient, and
     every stock within the cap with its (cost, F)."""

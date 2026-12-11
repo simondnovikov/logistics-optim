@@ -410,19 +410,29 @@ def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
     """The points on the southwestern boundary of the convex hull (given
     with x ascending, and y ascending among equal x), from the first point
     to the first lowest one: its vertices and the points lying on its
-    edges, within `COLLINEAR_TOLERANCE`."""
-    end = min(range(len(y)), key=y.__getitem__)
+    edges, within `COLLINEAR_TOLERANCE`. Equal points count as one: all on
+    the boundary, or none."""
+    # a repeated point makes the turn test 0 >= 0, which would keep every later point; a point
+    # only near another is separated by the test itself
+    distinct: list[int] = []
+    group: list[int] = []
+    for i in range(len(x)):
+        if not (distinct and (x[distinct[-1]], y[distinct[-1]]) == (x[i], y[i])):
+            distinct.append(i)
+        group.append(len(distinct) - 1)
+    ux, uy = [x[i] for i in distinct], [y[i] for i in distinct]
+    end = min(range(len(uy)), key=uy.__getitem__)
     hull: list[int] = []
     for i in range(end + 1):
         while len(hull) >= 2:
             a, b = hull[-2], hull[-1]
-            turn, against = (x[b] - x[a]) * (y[i] - y[a]), (y[b] - y[a]) * (x[i] - x[a])
+            turn, against = (ux[b] - ux[a]) * (uy[i] - uy[a]), (uy[b] - uy[a]) * (ux[i] - ux[a])
             if turn - against >= -COLLINEAR_TOLERANCE * max(abs(turn), abs(against)):
                 break
             hull.pop()
         hull.append(i)
     on_boundary = set(hull)
-    return [i in on_boundary for i in range(len(x))]
+    return [group[i] in on_boundary for i in range(len(x))]
 
 
 def analytic_efficient_curve(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:

@@ -265,6 +265,21 @@ def test_a_point_on_an_edge_of_the_hull_is_efficient():
     assert efficient_curve([above])["efficient"].tolist() == [True, True, False, True]
 
 
+@pytest.mark.parametrize(
+    ("x", "y", "efficient"),
+    [
+        # (3, 0.36) lies above the chord from (2, 0.4) to (4, 0.1), once or twice
+        ([0, 1, 2, 3, 4], [1.0, 0.6, 0.4, 0.36, 0.1], [True, True, True, False, True]),
+        ([0, 1, 2, 3, 3, 4], [1.0, 0.6, 0.4, 0.36, 0.36, 0.1], [True, True, True, False, False, True]),
+        # a vertex given twice is efficient twice
+        ([0, 1, 2, 2, 3, 4], [1.0, 0.6, 0.4, 0.4, 0.36, 0.1], [True, True, True, True, False, True]),
+        ([0, 0, 1], [1.0, 1.0, 0.0], [True, True, True]),
+    ],
+)
+def test_a_repeated_point_counts_as_one(x, y, efficient):
+    assert compute.southwest_boundary(x, y) == efficient
+
+
 def test_example_needs_stock_at_the_depot_and_every_base_for_the_lowest_target():
     params = resolve(EXAMPLE)
     table = analytic_efficient_curve(params)

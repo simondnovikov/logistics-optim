@@ -23,7 +23,8 @@ arrival rates:
 
 - `item_name` — label for the LRU.
 - `unit_cost` — cost of one spare LRU, the same at the depot and at every
-  base.
+  base. The source allows a different price at the depot and at each
+  base; one price is narrower than that.
 - `mean_repair_time` — time to repair a defect LRU at the depot's workshop
   when a spare of the SRU it needs is in stock (Model 4's meaning). May
   be 0.
@@ -161,8 +162,12 @@ billionth of a spare of the cheapest kind over `cost_cap` is within it.
   solutions, keeping at each total LRU stock (depot and bases together)
   the row with the least expected backorders, and of equal ones the one
   with the least depot stock. A row left out costs the same as one kept
-  and has no fewer expected backorders, so it cannot change the convex
-  hull; leaving it out is what keeps the table within `table_rows`.
+  and has no fewer expected backorders, so the efficient curve is the
+  same; leaving it out is what keeps the table within `table_rows`. The
+  set of efficient solutions can be smaller than the source's: when two
+  splits of the same total have exactly equal expected backorders, the
+  source counts both, and the table keeps only the one with the least
+  depot stock.
 - `efficient_curve(restricted)` — Model 4's function, re-exported: every
   point sorted by cost and, among equal costs, by expected backorders
   (index `solution`), with `efficient`, whether it lies on the
@@ -191,7 +196,9 @@ ways:
 
 Step 3 adds no miss of its own: every base spare costs the same and each
 base's backorders are convex in its stock, so the marginal allocation
-gives the best split of every number of base spares. When an efficient
+gives the best split of every number of base spares. That rests on the one
+LRU price of this implementation; with different prices at the bases,
+Step 3 would have Step 1's kind of miss too. When an efficient
 solution is missed, a point the curve marks efficient can lie above the
 boundary of all solutions. The tests keep one case of each kind.
 
@@ -220,8 +227,10 @@ smaller than the exponential of minus that mean.
   `depot_curves`, `sru_solutions` and `precompute` call it.
 - The table has at most a row per SRU solution and total LRU stock, but
   the work grows with the number of Step 2's efficient solutions times
-  the LRU spares left for each: the example's 1,456 rows take about a
-  second. The default `cost_cap` (when the raw input leaves it blank) can
+  the LRU spares left for each, and with the number of bases, each of
+  which gets its own table for each of those solutions: the example's
+  1,456 rows take about a second, while 150 bases at a `table_rows` of
+  about 15,000 took 51 seconds. The default `cost_cap` (when the raw input leaves it blank) can
   allow far more when the SRUs are much cheaper than the LRU, the usual
   case: on the example's input `table_rows` is then about 150,000. A
   caller with a bound on the rows should give `cost_cap`, and can check

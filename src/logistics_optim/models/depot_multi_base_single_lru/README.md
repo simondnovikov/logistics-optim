@@ -112,8 +112,8 @@ sum.
   southwestern boundary of the convex hull of all of them: a vertex, or on
   an edge within `COLLINEAR_TOLERANCE`, from total stock 0 to the first row
   with the fewest expected backorders. `southwest_boundary(x, y)` is that
-  flag for any points given in order of x (and of y among equal x); Model 4
-  uses it too.
+  flag for any points given in order of x (and of y among equal x); equal
+  points count as one, all efficient or none. Models 4 and 5 use it too.
 - `analytic_efficient_curve(params, *, raised_precision=False)` —
   `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
   It has a row for every total stock, not only the efficient ones: a row

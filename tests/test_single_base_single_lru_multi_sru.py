@@ -282,6 +282,29 @@ def test_efficient_flag_is_the_boundary_of_the_computed_points(approximation):
     assert table["efficient"].iloc[0]
 
 
+def test_points_repeated_on_two_curves_do_not_keep_later_points_efficient():
+    """With no LRU repair time and an SRU costing what the LRU costs, a
+    spare of either lowers the backorders alike, so many points occur on
+    two curves; a point is efficient exactly when it lies on the boundary
+    of all the points, whichever curve it is on."""
+    params = SingleBaseSingleLRUMultiSRUInput(
+        unit_cost=1.0,
+        mean_repair_time=0.0,
+        srus=[SRU(sru_name="a", arrival_rate=0.7, mean_repair_time=0.5, unit_cost=1.0)],
+        cost_cap=6.0,
+        approximation="metric",
+    )
+    table = analytic_efficient_curve(params)
+    points = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
+
+    assert table.duplicated(["cumulative_cost", "expected_backorders"]).any()
+    # above 1e-9 the reference's absolute tolerance of 1e-12 cannot blur two points at one cost
+    resolved = table["expected_backorders"] > 1e-9
+    reference = [on_southwest_boundary(points, x, y) for x, y in points]
+    assert table.loc[resolved, "efficient"].tolist() == [r for r, keep in zip(reference, resolved) if keep]
+    assert not (table["efficient"] & ~pd.Series(reference, index=table.index)).any()
+
+
 @pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
 def test_on_this_input_the_efficient_points_are_the_brute_force_boundary(approximation):
     """The source promises no more than that misses are rare in practice;
