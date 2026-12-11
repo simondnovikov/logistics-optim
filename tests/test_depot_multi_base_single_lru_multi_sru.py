@@ -446,7 +446,7 @@ def test_precompute_records_the_prices_and_the_cost_cap_taken_by_default():
         ("all", "No cost_cap was given."),
     ]
     assert defaults[0].decision == "The item's unit_cost, 100, is used."
-    assert defaults[3].decision.startswith(f"cost_cap is {params.cost_cap:g}: Model 1's default horizon")
+    assert defaults[3].decision.startswith(f"cost_cap is {params.cost_cap:,.15g}: Model 1's default horizon")
     assert {check.level for check in defaults} == {"info"}
 
 

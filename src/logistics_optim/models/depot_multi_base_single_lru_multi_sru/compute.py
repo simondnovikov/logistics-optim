@@ -183,14 +183,14 @@ def _default_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -
     checks = []
     if raw.depot_unit_cost is None:
         checks.append(
-            Check("precompute", DEPOT, "No depot_unit_cost was given.", f"The item's unit_cost, {unit_cost:g}, is used.", "info")
+            Check("precompute", DEPOT, "No depot_unit_cost was given.", f"The item's unit_cost, {unit_cost:,.15g}, is used.", "info")
         )
     checks += [
         Check(
             "precompute",
             base.base_name,
             "No unit_cost was given for this base.",
-            f"The item's unit_cost, {unit_cost:g}, is used.",
+            f"The item's unit_cost, {unit_cost:,.15g}, is used.",
             "info",
         )
         for base in raw.bases
@@ -202,7 +202,7 @@ def _default_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -
                 "precompute",
                 "all",
                 "No cost_cap was given.",
-                f"cost_cap is {params.cost_cap:g}: Model 1's default horizon of spare LRUs for the whole fleet's "
+                f"cost_cap is {params.cost_cap:,.15g}: Model 1's default horizon of spare LRUs for the whole fleet's "
                 "pipeline with no stock anywhere, each at the dearest price of a spare LRU.",
                 "info",
             )
