@@ -17,6 +17,7 @@ import pandas as pd
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
+    NEGATIVE_BINOMIAL_ROW_WORK,
     empty_pipeline_table,
     negative_binomial_table,
     southwest_boundary,
@@ -25,6 +26,7 @@ from ..single_base_multi_lru.compute import (
     allocation_steps,
     allocation_work,
     efficient_solutions,
+    sum_over_states,
 )
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
@@ -84,37 +86,57 @@ def table_rows(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
     return math.ceil((steps + 1) * first - decrease * steps * (steps + 1) / 2)
 
 
-# The work of one SRU solution's curve beyond the LRU's table, and of one
-# point of the efficient curve (sorted, then judged against the hull), in the
-# unit of Model 1's `work`
-CURVE_WORK = 300.0
-POINT_WORK = 2.0
+# In the unit of Model 1's `work`: the work of one SRU solution's curve beyond
+# the LRU's table, and more per SRU (a column of it, the solution's stock);
+# of each SRU within one step of Step 1 beyond Model 2's allocation (its EBO_i
+# and VBO_i looked up and summed, its cost); and of one point of the efficient
+# curve (sorted, then judged against the hull), and more per SRU column. A
+# negative binomial table's row costs Model 3's `NEGATIVE_BINOMIAL_ROW_WORK`.
+CURVE_WORK = 400.0
+CURVE_SRU_WORK = 40.0
+STEP_SRU_WORK = 15.0
+POINT_WORK = 3.0
+POINT_SRU_WORK = 0.5
+# and of a run however small
+RUN_WORK = 3000.0
+
+
+def step_1_work(params: SingleBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:
+    """An upper bound on the work of `sru_steps(params, sru_tables(params))`:
+    Model 1's table for each SRU up to s_i^max + 1, and Model 2's
+    allocation over them for at most `allocation_steps` steps, each also
+    summing every SRU's EBO_i and VBO_i."""
+    costs, levels = sru_levels(params)
+    steps = allocation_steps(costs, levels, params.cost_cap)
+    return (
+        sum(table_work(level + 1, in_decimal=in_decimal) for level in levels)
+        + allocation_work(steps, len(levels), in_decimal=in_decimal)
+        + steps * STEP_SRU_WORK * len(levels)
+    )
+
+
+def sru_levels(params: SingleBaseSingleLRUMultiSRUInput) -> tuple[list[float], list[float]]:
+    """The SRUs' prices, and the stock levels past 0 their tables hold."""
+    return [sru.unit_cost for sru in params.srus], [as_work(level + 1) for level in max_sru_stock(params).values()]
 
 
 def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> float:
-    """An estimate of the elementary steps `analytic_efficient_curve(params,
+    """An upper bound, up to the constants measured for it, on the
+    elementary steps `analytic_efficient_curve(params,
     raised_precision=raised_precision)` takes, known without running it:
-    Model 1's table for each SRU up to s_i^max + 1; Model 2's allocation
-    over them for Model 2's `allocation_steps`, each step also summing the
-    SRUs' EBO_i and VBO_i; and for each SRU solution, the LRU's table over
-    the spares the rest of the cap buys, every row of which is a point of
-    the efficient curve. The SRU solutions' costs are taken to grow evenly
-    up to the cap."""
+    `step_1_work`, then for each SRU solution `CURVE_WORK`, the LRU's table
+    for the spares the rest of the cap buys, at most B / c_0 + 2 rows with
+    B left, and each row a point of the efficient curve. Model 2's
+    `sum_over_states` bounds the sum over the SRU solutions."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
-    levels = [as_work(level) for level in max_sru_stock(params).values()]
-    steps = allocation_steps(
-        [sru.unit_cost for sru in params.srus],
-        [sru.arrival_rate * sru.mean_repair_time for sru in params.srus],
-        [level + 1 for level in levels],
-        params.cost_cap,
-        in_decimal=in_decimal,
-    )
-    lru_rows = (steps + 1) * (params.cost_cap / params.unit_cost / 2 + 1)
+    srus = len(params.srus)
+    row = (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK) + POINT_WORK + POINT_SRU_WORK * srus
+    curve = CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * row
+    costs, levels = sru_levels(params)
     return finite_or_inf(
-        sum(table_work(level + 2, in_decimal=in_decimal) for level in levels)
-        + 2 * allocation_work(steps, len(params.srus))
-        + (steps + 1) * (CURVE_WORK + TABLE_WORK)
-        + lru_rows * ((DECIMAL_ROW_WORK if in_decimal else 1.0) + POINT_WORK)
+        RUN_WORK
+        + step_1_work(params, in_decimal=in_decimal)
+        + sum_over_states(costs, levels, params.cost_cap, (curve, row / params.unit_cost, 0.0))
     )
 
 

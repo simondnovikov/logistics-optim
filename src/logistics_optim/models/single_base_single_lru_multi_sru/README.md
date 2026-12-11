@@ -85,20 +85,24 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
   the cap: the k-th SRU solution costs at least k of the cheapest SRU,
   which bounds the LRU stocks left for it. On the example it is about 3
   times the actual number.
-- `work(params, *, raised_precision=False)` — an estimate of the
+- `work(params, *, raised_precision=False)` — an upper bound on the
   elementary steps `analytic_efficient_curve` takes at that precision, in
   Model 1's unit, known without running it:
-    - Model 1's table for each SRU;
-    - Model 2's allocation over them, for Model 2's `allocation_steps`
-      steps, each counted twice because a step also sums the SRUs'
-      backorders;
-    - for each SRU solution, `CURVE_WORK` (300), the LRU's table over the
-      spares the rest of the cap buys, and `POINT_WORK` (2) for each of its
-      rows in the efficient curve. The SRU solutions' costs are taken to
-      grow evenly up to the cap, so that their LRU tables are half the
-      cap's spares long on average. Where the SRUs' shortage probabilities
-      run out before the cap, Step 1 goes on buying SRUs at quotients of
-      rounding residue, each one a solution (Model 2's `allocation_steps`).
+    - `RUN_WORK` (3,000);
+    - `step_1_work(params, *, in_decimal)`: Model 1's table for each SRU
+      (`sru_levels` gives the prices and the levels the tables hold),
+      and Model 2's allocation over them for at most Model 2's
+      `allocation_steps` steps, each also summing every SRU's EBO_i and
+      VBO_i (`STEP_SRU_WORK`, 15 per SRU);
+    - for each SRU solution, `CURVE_WORK` (400) and `CURVE_SRU_WORK` (40)
+      per SRU, and the LRU's table: with B of the cap left, at most B /
+      c_0 + 2 rows, each a point of the efficient curve (`POINT_WORK`, 3,
+      and `POINT_SRU_WORK`, 0.5 per SRU column). Model 2's
+      `sum_over_states` bounds the sum over the solutions.
+
+  With mixed SRU prices the bound can be several times the run: Step 1
+  buys the SRUs that cut backorders most per unit of cost first, where the
+  bound takes the cheapest first.
 - `lru_stock_column(params)` — the name of the LRU's stock column.
 - `lru_arrival_rate(params)` — the SRUs' arrival rates added up.
 - `sru_tables(params, *, raised_precision=False)` — Model 1's

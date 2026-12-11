@@ -99,13 +99,16 @@ use the schemas and what each function computes.
     `default_max_stock_level`, which is as far as it does.
   - `table_rows(params)` — the number of rows `backorder_table` will have
     (`max_stock_level + 1`), without computing it.
-  - `work(params, *, raised_precision=False)` — an estimate of the
+  - `work(params, *, raised_precision=False)` — an upper bound on the
     elementary steps `backorder_table` takes at that precision, known
     without running it; its unit, one row of the recursion in double
     precision, is every model's. It is `table_work(rows, in_decimal=...)`:
-    `TABLE_WORK` (100) for building the table, and per row 1, or
-    `DECIMAL_ROW_WORK` (4) in decimal arithmetic. The constants were
-    measured on one machine, where a unit took about 2 microseconds. A
+    `TABLE_WORK` (250) for building the table, and per row 1, or
+    `DECIMAL_ROW_WORK` (5) in decimal arithmetic. Every model's `work`
+    counts what its computation can at most do, from closed forms on the
+    input alone, and weighs each count by a constant measured on one
+    machine, where a unit took about 2.5 microseconds; so it is an upper
+    bound on the run time up to those constants, not an estimate of it. A
     count beyond a float is `inf` (`as_work`), and every model's `work`
     gives `inf` rather than NaN (`finite_or_inf`).
   - `optimal_stock_level(table, backorder_cost)` — the cost-minimizing stock

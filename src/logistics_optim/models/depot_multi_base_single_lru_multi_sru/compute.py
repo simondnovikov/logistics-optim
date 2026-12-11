@@ -21,17 +21,15 @@ from ..depot_multi_base_single_lru.compute import (
 )
 from ..depot_multi_base_single_lru.schema import DEPOT
 from ..single_base_multi_lru.compute import (
-    allocation_steps,
     allocation_work,
     efficient_solutions,
-    saturation,
+    sum_over_states,
 )
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
     DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
     TABLE_WORK,
-    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
@@ -40,19 +38,19 @@ from ..single_base_single_lru.compute import (
 from ..single_base_single_lru.raw_schema import PATHS_AGREE_WITHIN
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
 from ..single_base_single_lru_multi_sru.compute import (
+    CURVE_SRU_WORK,
+    POINT_SRU_WORK,
     POINT_WORK,
     basket_for_availability_targets,  # noqa: F401 - re-exported, the same table shape
     efficient_curve,
     lru_spares_within,
-    max_sru_stock,
+    sru_levels,
     sru_steps,
     sru_tables,
+    step_1_work,
 )
 from ..single_base_single_lru_multi_sru.compute import (
     table_rows as _workshop_table_rows,
-)
-from ..single_base_single_lru_multi_sru.compute import (
-    work as _workshop_work,
 )
 from ..single_base_single_lru_multi_sru.schema import SingleBaseSingleLRUMultiSRUInput
 from .schema import DepotMultiBaseSingleLRUMultiSRUInput
@@ -119,126 +117,59 @@ def _most_base_spares(params: DepotMultiBaseSingleLRUMultiSRUInput, budget: floa
     return max(base_spares_within(params, budget).values())
 
 
-# The work of one of Step 3's curves beyond its tables and its allocation, in
-# the unit of Model 1's `work`
-CURVE_WORK = 1000.0
-# and of Step 2's depot table and curve for one SRU solution, beyond Model 4's
-DEPOT_CURVE_WORK = 1500.0
+# In the unit of Model 1's `work`: the work of one of Step 2's curves (one
+# SRU solution's depot table and curve) beyond the table's rows, and of one of
+# Step 3's curves beyond its tables, its allocation and its points; each also
+# more per base and per SRU column (`CURVE_SRU_WORK`, Model 4's)
+DEPOT_CURVE_WORK = 1000.0
+CURVE_WORK = 1500.0
+CURVE_BASE_WORK = 60.0
 
 
 def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> float:
-    """An estimate of the elementary steps `analytic_efficient_curve(params,
-    raised_precision=raised_precision)` takes, known without running it:
-    Model 4's `work` for Steps 1 and 2 on `workshop_input` and
-    `DEPOT_CURVE_WORK` more for each of Step 1's solutions (Model 2's
-    `allocation_steps` over the SRUs), then for each of Step 2's efficient
-    solutions (`step_3_curves`) a table per base and
-    Model 2's allocation over them, as long as the rest of the cap buys at
-    the cheapest base, and each of those rows a point of the efficient
-    curve."""
-    curves, rows = step_3_curves(params, raised_precision=raised_precision)
+    """An upper bound, up to the constants measured for it, on the
+    elementary steps `analytic_efficient_curve(params,
+    raised_precision=raised_precision)` takes, known without running it.
+    Step 1 is Model 4's `step_1_work` on `workshop_input`. Each SRU solution,
+    with B of the cap left, gets a depot table of at most B / c_00 + 2
+    rows, each a point of Step 2. Step 3 is bounded by giving every one of
+    those points a curve, not only the efficient ones: with b left after
+    its depot stock, base tables of at most b / c_0j + 3 rows and Model 2's
+    allocation over them for at most b / min c_0j + 2 steps, each a point.
+    Summed over a depot table, b falls by c_00 a row, so that sum is
+    quadratic in B; Model 2's `sum_over_states` bounds its sum over the SRU
+    solutions."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
-    bases = len(params.bases)
     row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
-    return finite_or_inf(
-        _workshop_work(workshop_input(params), raised_precision=raised_precision)
-        + (_sru_steps(params, in_decimal=in_decimal) + 1) * DEPOT_CURVE_WORK
-        + curves * (CURVE_WORK + bases * TABLE_WORK)
-        + rows * (bases * row_work + POINT_WORK)
-        + allocation_work(rows, bases)
-    )
-
-
-def _saturated_stock(mean: float) -> float:
-    # about where a Poisson pipeline's expected backorders fall below 1e-9
-    return mean + 6.5 * math.sqrt(mean) + 5
-
-
-def _expected_backorders(mean: float, stock: float) -> float:
-    # a Poisson pipeline's, in its normal approximation
-    if mean <= 0:
-        return 0.0
-    sigma = math.sqrt(mean)
-    z = (stock - mean) / sigma
-    density = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
-    return sigma * (density - z * (1 - (1 + math.erf(z / math.sqrt(2))) / 2))
-
-
-# how many SRU solutions step_3_curves looks at, evenly spread
-_SAMPLES = 64
-
-
-def _average_spare_cost(costs: list[float], means: list[float]) -> float:
-    # weighted by pipeline mean plus one: the marginal allocation buys more of an item with more units in its pipeline
-    weights = [mean + 1 for mean in means]
-    return sum(cost * weight for cost, weight in zip(costs, weights, strict=True)) / sum(weights)
-
-
-def _sru_levels(params: DepotMultiBaseSingleLRUMultiSRUInput) -> list[float]:
-    return [as_work(level + 1) for level in max_sru_stock(workshop_input(params)).values()]
-
-
-def _sru_steps(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:
-    srus = params.srus
-    return allocation_steps(
-        [sru.unit_cost for sru in srus],
-        [sru.arrival_rate * sru.mean_repair_time for sru in srus],
-        _sru_levels(params),
-        params.cost_cap,
-        in_decimal=in_decimal,
-    )
-
-
-def step_3_curves(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> tuple[float, float]:
-    """About how many efficient solutions Step 2 has, and how many rows
-    their Step 3 curves have together, from the pipelines' means alone; a
-    curve has a row per step of Model 2's allocation over the bases
-    (`allocation_steps`) that the rest of the cap pays for. Until the
-    depot's backorders vanish, Step 2's boundary has about a vertex per
-    spare the cap buys at the SRUs' and the depot LRU's prices averaged
-    with their pipeline means as weights, spread evenly in cost. Beyond, it
-    is flat, and every point of Step 2 with enough depot stock for the
-    depot's backorders to vanish lies on it. Step 1 is taken to take
-    `allocation_steps` over the SRUs, its solutions' costs to grow evenly
-    up to the SRUs' `saturation` and from there to the cap, and its k-th
-    solution to leave the SRUs' pipelines, as one, the backorders of a
-    pipeline of their means added up with k spares."""
-    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
-    cap, depot_cost = params.cost_cap, params.depot_unit_cost
-    means = pipeline_means(params)
+    bases, srus = len(params.bases), len(params.srus)
+    columns = bases + srus
+    point = POINT_WORK + POINT_SRU_WORK * columns
     base_costs = [base.unit_cost for base in params.bases]
-
-    def curve_rows(budget: float, base_means: list[float]) -> float:
-        levels = [max(budget, 0.0) / cost + 1 for cost in base_costs]
-        return allocation_steps(base_costs, base_means, levels, max(budget, min(base_costs)), in_decimal=in_decimal)
-
-    depot_mean = lru_arrival_rate(params) * depot_time(params)
-    sru_costs = [sru.unit_cost for sru in params.srus]
-    sru_means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
-    saturated = depot_cost * _saturated_stock(depot_mean) + sum(
-        cost * _saturated_stock(mean) for cost, mean in zip(sru_costs, sru_means, strict=True)
+    cheapest = min(base_costs)
+    step = allocation_work(1.0, bases, in_decimal=in_decimal) + point
+    # one of Step 3's curves at b left: fixed + per_budget * b
+    fixed = (
+        CURVE_WORK
+        + CURVE_SRU_WORK * columns
+        + bases * (CURVE_BASE_WORK + TABLE_WORK + 3 * row_work)
+        + 3 * step
     )
-    spent = min(cap, saturated)
-    vertices = spent / _average_spare_cost([*sru_costs, depot_cost], [*sru_means, depot_mean]) + 1
-    curves = vertices
-    rows = vertices * curve_rows(cap - spent / 2, [means[base.base_name] for base in params.bases])
-    steps = _sru_steps(params, in_decimal=in_decimal)
-    saturated_steps, saturated_cost = saturation(sru_costs, sru_means, _sru_levels(params), in_decimal=in_decimal)
-    middle, middle_cost = min(saturated_steps, steps), min(saturated_cost, cap)
-    flat_means = [base.arrival_rate * params.transport_time_depot_to_base for base in params.bases]
-    for first, last, cost_first, cost_last in ((0.0, middle, 0.0, middle_cost), (middle, steps, middle_cost, cap)):
-        for i in range(_SAMPLES + 1):
-            k = first + (last - first) * i / _SAMPLES
-            sru_cost = cost_first + (cost_last - cost_first) * i / _SAMPLES
-            mean = depot_mean + _expected_backorders(sum(sru_means), k)
-            budget = cap - sru_cost - depot_cost * _saturated_stock(mean)
-            points = max(budget / depot_cost + 1, 0.0)
-            # the trapezoidal rule's weight
-            weight = (last - first) / _SAMPLES / (2 if i in (0, _SAMPLES) else 1)
-            curves += weight * points
-            # the flat points' budgets fall evenly from `budget` to about 0
-            rows += weight * points * curve_rows(budget / 2, flat_means)
-    return curves, rows
+    per_budget = row_work * sum(1 / cost for cost in base_costs) + step / cheapest
+    # a point of Step 2 with its curve, and the sum over a depot table at B left of
+    # (fixed + per_budget * b): at most B / c_00 + 2 rows, and b summed over them at
+    # most (B + c_00 / 2)^2 / (2 c_00)
+    depot_cost = params.depot_unit_cost
+    each = fixed + row_work + point
+    polynomial = (
+        DEPOT_CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * each + per_budget * depot_cost / 8,
+        each / depot_cost + per_budget / 2,
+        per_budget / (2 * depot_cost),
+    )
+    workshop = workshop_input(params)
+    costs, levels = sru_levels(workshop)
+    return finite_or_inf(
+        step_1_work(workshop, in_decimal=in_decimal) + sum_over_states(costs, levels, params.cost_cap, polynomial)
+    )
 
 
 def pipeline_means(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[str, float]:

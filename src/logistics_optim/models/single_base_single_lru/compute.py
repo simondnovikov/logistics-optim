@@ -176,8 +176,8 @@ def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = Fal
 # The unit of every model's `work` estimate is one row of this recursion in
 # double precision. A row in `DECIMAL_DIGITS`-digit arithmetic, and building
 # the table around the rows, in that unit, measured on one machine:
-DECIMAL_ROW_WORK = 4.0
-TABLE_WORK = 100.0
+DECIMAL_ROW_WORK = 5.0
+TABLE_WORK = 250.0
 
 
 def as_work(count: int) -> float:

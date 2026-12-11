@@ -58,15 +58,20 @@ def table_rows(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool =
 CURVE_WORK = 2500.0
 # and of each base's table and allocation at one depot stock, beyond their rows
 BASE_WORK = 600.0
+# of one point of the efficient curve, and of a row of a negative binomial table
+POINT_WORK = 3.0
+NEGATIVE_BINOMIAL_ROW_WORK = 2.0
 
 
 def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
-    """An estimate of the elementary steps `analytic_efficient_curve(params,
-    raised_precision=raised_precision)` takes, known without running it. For each depot stock s_0 = 0..s^max, every
-    base gets a table of s^max - s_0 + 1 rows (Model 1's `table_work`; a
-    negative binomial one is about as long) and Model 2's allocation takes
-    s^max - s_0 steps over the bases: the square of s^max times the
-    number of bases."""
+    """An upper bound, up to the constants measured for it, on the
+    elementary steps `analytic_efficient_curve(params,
+    raised_precision=raised_precision)` takes, known without running it.
+    For each depot stock s_0 = 0..s^max, every base gets a table of s^max -
+    s_0 + 1 rows (Model 1's `table_work`; a negative binomial one is about as
+    long) and Model 2's allocation takes at most s^max - s_0 + 2 steps over
+    them, each a point of the curve: the square of s^max times the number
+    of bases."""
     top = as_work(max_total_stock(params))
     bases = len(params.bases)
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
@@ -74,8 +79,9 @@ def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False
     return finite_or_inf(
         table_work(top + 1, in_decimal=in_decimal)
         + (top + 1) * (CURVE_WORK + bases * BASE_WORK)
-        + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else 1.0)
-        + allocation_work(top * (top + 1) / 2, bases)
+        + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
+        + allocation_work(base_rows + top + 1, bases, in_decimal=in_decimal)
+        + base_rows * POINT_WORK
     )
 
 

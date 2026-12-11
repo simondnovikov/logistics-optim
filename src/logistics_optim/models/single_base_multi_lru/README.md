@@ -43,25 +43,29 @@ computes.
   - `table_rows(params)` — the most rows `analytic_efficient_solutions` can
     have (one step per stock level of every item, plus step 0), without
     computing it; `cost_cap` may end the table earlier.
-  - `work(params, *, raised_precision=False)` — an estimate of the
+  - `work(params, *, raised_precision=False)` — an upper bound on the
     elementary steps `analytic_efficient_solutions` takes, in Model 1's
-    unit, known without running it: Model 1's `table_work` for each item,
-    and `allocation_work(steps, items)` for the allocation, `STEP_WORK` (3)
-    a step and `QUOTIENT_WORK` (3.5) per item and step: every step forms
-    every item's quotient. `allocation_steps(costs, means, levels,
-    cost_cap, *, in_decimal=False)` estimates the steps in two parts:
-    - Until `saturation`, each item's shortage probability is above the
-      rounding residue of one minus a distribution function near 1 (about
-      5e-17 in doubles, scaled by the item's price over the cheapest, as
-      the quotients are). `saturated_levels(means, tails)` gives where
-      each item gets there. Up to it the allocation buys spares roughly in
-      proportion to what they cost together.
-    - From there the quotients are rounding residue, and the algorithm,
-      as the source states it, goes on buying one item at a time until
-      the cap or every table ends. That can be far more steps than the
-      cheap items need; the estimate counts them, at most as many spares
-      as the rest of the cap buys cheapest first. The algorithm is not
-      changed.
+    unit, known without running it: `RUN_WORK` (1,000), Model 1's
+    `table_work` for each item, and `allocation_work(steps, items,
+    in_decimal=...)` for the allocation: `STEP_WORK` (5) a step and
+    `QUOTIENT_WORK` (5.5), or `DECIMAL_QUOTIENT_WORK` (6) with `Decimal`
+    tables, per item and step, as every step forms the quotient of every
+    item in play and writes every item's stock.
+    - `allocation_steps(costs, levels, cost_cap)` bounds the steps. Each
+      step buys one unit, and every step but the last ends below the cap,
+      so there are at most as many as the units the cap pays for when the
+      cheapest are bought first, plus the last; and no more than the
+      tables hold. The algorithm itself may buy far fewer (it buys what
+      cuts backorders most per unit of cost first), or about that many:
+      once the shortage probabilities of cheap items are lost in rounding,
+      it goes on buying them at quotients of rounding residue until the
+      cap, as the source's procedure does.
+    - `sum_over_states(costs, levels, budget, (a, b, c))` is the same
+      bound for a sum over the states of such a sequence of a + b B +
+      c B^2, B being the budget left at a state: the state after k
+      purchases has at most the budget less the k cheapest units' cost
+      left. Models 4 and 5 use it for work that grows with what an SRU
+      solution leaves of the cap.
   - `efficient_solutions(item_tables, cost_cap)` — the core Marginal
     Allocation Algorithm. Takes tables directly (not the schema), so the
     same function runs on analytic or simulated item tables. Returns one row
