@@ -43,6 +43,15 @@ computes.
   - `table_rows(params)` — the most rows `analytic_efficient_solutions` can
     have (one step per stock level of every item, plus step 0), without
     computing it; `cost_cap` may end the table earlier.
+  - `work(params)` — an estimate of the elementary steps
+    `analytic_efficient_solutions` takes, in Model 1's unit, known without
+    running it: Model 1's `table_work` for each item, and
+    `allocation_work(steps, items)` for the allocation, `STEP_WORK` (3) a
+    step and `QUOTIENT_WORK` (3.5) per item and step.
+    `allocation_steps(costs, means, rows, cost_cap)` estimates the steps:
+    as many spares as the cap buys at `average_spare_cost(costs, means)`,
+    the prices averaged with each item's pipeline mean plus one as
+    weights, and at most the tables' rows.
   - `efficient_solutions(item_tables, cost_cap)` — the core Marginal
     Allocation Algorithm. Takes tables directly (not the schema), so the
     same function runs on analytic or simulated item tables. Returns one row

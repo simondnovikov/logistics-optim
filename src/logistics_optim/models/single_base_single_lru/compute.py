@@ -173,6 +173,25 @@ def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = Fal
     return params.max_stock_level + 1
 
 
+# The unit of every model's `work` estimate is one row of this recursion in
+# double precision. A row in `DECIMAL_DIGITS`-digit arithmetic, and building
+# the table around the rows, in that unit, measured on one machine:
+DECIMAL_ROW_WORK = 4.0
+TABLE_WORK = 100.0
+
+
+def table_work(rows: int, *, in_decimal: bool) -> float:
+    """The work of one `backorder_table` of `rows` rows."""
+    return TABLE_WORK + rows * (DECIMAL_ROW_WORK if in_decimal else 1.0)
+
+
+def work(params: SingleBaseSingleLRUInput) -> float:
+    """An estimate of the elementary steps `backorder_table` takes, known
+    without running it: its rows, each in the arithmetic it is run in by
+    default (`raised_precision_needed`)."""
+    return table_work(table_rows(params), in_decimal=raised_precision_needed(params))
+
+
 def backorder_table(
     params: SingleBaseSingleLRUInput, *, raised_precision: bool = False, decimal_values: bool = False
 ) -> pd.DataFrame:

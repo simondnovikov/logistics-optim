@@ -28,6 +28,7 @@ from .compute import (
     restricted_curves,
     southwest_boundary,
     table_rows,
+    work,
 )
 from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_stock_levels_by_location
@@ -46,6 +47,7 @@ SPEC = ModelSpec(
     resolve=resolve,
     core_table=analytic_efficient_curve,
     table_rows=table_rows,
+    work=work,
     precompute=precompute,
     postcheck=postcheck,
     availability_baskets=basket_for_availability_targets,
@@ -82,4 +84,5 @@ __all__ = [
     "restricted_curves",
     "southwest_boundary",
     "table_rows",
+    "work",
 ]

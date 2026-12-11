@@ -25,6 +25,8 @@ spec = get_model("single_base_multi_lru")
 params = spec.resolve(raw)                 # raw is a spec.raw_input instance
 rows = spec.table_rows(params)             # size of the table, before computing it;
                                            # raised_precision=True for a run at raised precision
+work = spec.work(params)                   # estimated steps of computing it, before doing so;
+                                           # raised_precision=True likewise
 before = spec.precompute(raw, params)      # how it will be computed; ValueError if it cannot be
 table = spec.core_table(params)            # has cumulative_cost, expected_backorders
 after = spec.postcheck(params, table)      # what the table shows that its reader has to know
@@ -34,6 +36,12 @@ figures = {name: plot(table) for name, plot in spec.plots.items()}
 
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.
+
+`work(params)` is a quick estimate of how many elementary steps computing
+the core table takes, in one unit for every model: a row of Model 1's
+recursion in double precision. Measured on one machine (`tests/test_work.py`
+prints it), a run took about 1.5 to 7 microseconds per unit, whatever the model;
+a caller can bound the run time of any model by bounding `work`.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
 (stage, item, finding, decision, level):

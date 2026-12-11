@@ -99,6 +99,12 @@ use the schemas and what each function computes.
     `default_max_stock_level`, which is as far as it does.
   - `table_rows(params)` — the number of rows `backorder_table` will have
     (`max_stock_level + 1`), without computing it.
+  - `work(params)` — an estimate of the elementary steps `backorder_table`
+    takes, known without running it; its unit, one row of the recursion
+    in double precision, is every model's. It is `table_work(rows,
+    in_decimal=...)`: `TABLE_WORK` (100) for building the table, and per
+    row 1, or `DECIMAL_ROW_WORK` (4) in decimal arithmetic. The constants
+    were measured on one machine, where a unit took about 2 microseconds.
   - `optimal_stock_level(table, backorder_cost)` — the cost-minimizing stock
     level for a given cost-per-spare vs. cost-per-shortage tradeoff.
   - `basket_for_target(table, *, target_ebo=None, budget=None)` — cheapest

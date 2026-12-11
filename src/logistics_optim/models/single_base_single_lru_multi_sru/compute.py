@@ -21,13 +21,21 @@ from ..depot_multi_base_single_lru.compute import (
     negative_binomial_table,
     southwest_boundary,
 )
-from ..single_base_multi_lru.compute import efficient_solutions
+from ..single_base_multi_lru.compute import (
+    allocation_steps,
+    allocation_work,
+    average_spare_cost,
+    efficient_solutions,
+)
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
+    DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
+    TABLE_WORK,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
+    table_work,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -75,6 +83,38 @@ def table_rows(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
     first = Fraction(params.cost_cap) / Fraction(params.unit_cost) + Fraction(_tolerance(params, params.unit_cost)) + 1
     decrease = Fraction(cheapest) / Fraction(params.unit_cost)
     return math.ceil((steps + 1) * first - decrease * steps * (steps + 1) / 2)
+
+
+# The work of one SRU solution's curve beyond the LRU's table, and of one
+# point of the efficient curve (sorted, then judged against the hull), in the
+# unit of Model 1's `work`
+CURVE_WORK = 300.0
+POINT_WORK = 2.0
+
+
+def work(params: SingleBaseSingleLRUMultiSRUInput) -> float:
+    """An estimate of the elementary steps `analytic_efficient_curve` takes,
+    known without running it: Model 1's table for each SRU up to s_i^max +
+    1; Model 2's allocation over them (`allocation_steps`), each step also
+    summing the SRUs' EBO_i and VBO_i; and for each SRU solution, the
+    LRU's table over the spares the rest of the cap buys, every row of
+    which is a point of the efficient curve. The k-th SRU solution is
+    taken to cost k times Model 2's `average_spare_cost` of the SRUs."""
+    in_decimal = raised_precision_needed(params)
+    levels = max_sru_stock(params)
+    costs = [sru.unit_cost for sru in params.srus]
+    means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
+    steps = allocation_steps(costs, means, sum(levels.values()), params.cost_cap)
+    # (steps + 1) curves, the k-th over the LRU spares the cap buys after k SRU spares, as a product, which
+    # overflows to infinity rather than to a difference of two
+    drop = average_spare_cost(costs, means) / params.unit_cost
+    lru_rows = max((steps + 1) * (params.cost_cap / params.unit_cost + 1 - drop * steps / 2), steps + 1)
+    return (
+        math.fsum(table_work(level + 2, in_decimal=in_decimal) for level in levels.values())
+        + 2 * allocation_work(steps, len(params.srus))
+        + (steps + 1) * (CURVE_WORK + TABLE_WORK)
+        + lru_rows * ((DECIMAL_ROW_WORK if in_decimal else 1.0) + POINT_WORK)
+    )
 
 
 def lru_arrival_rate(params: SingleBaseSingleLRUMultiSRUInput) -> float:

@@ -133,6 +133,25 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
     - With one price at the depot and every base, a cost is a total LRU
       stock, so Model 4's bound holds as well, and the lower of the two
       is given.
+- `work(params)` — an estimate of the elementary steps
+  `analytic_efficient_curve` takes, in Model 1's unit, known without
+  running it. Steps 1 and 2 are Model 4's `work` on `workshop_input`.
+  Step 3 gives each of Step 2's efficient solutions `CURVE_WORK` (1,000),
+  a table per base and Model 2's allocation over them, as long as the rest
+  of the cap buys. How many such solutions there are, and how long their
+  curves are together, is `step_3_curves(params)`, from the pipelines'
+  means alone:
+    - Before the depot's backorders vanish, Step 2's boundary has about a
+      vertex per spare the cap buys at the `average_spare_cost` of the SRUs
+      and the depot's LRU.
+    - Beyond that point, the boundary is flat within rounding, and nearly
+      every point of Step 2 with enough depot stock lies on it. That
+      happens with a cap far above the pipelines, or a cheap LRU, and
+      such inputs take far longer. Every SRU solution's flat points are
+      counted, with the SRUs' remaining backorders taken from a normal
+      approximation.
+
+  It tracks the run time within a factor of about 4 (`tests/test_work.py`).
 - `sru_solutions(params, *, raised_precision=False)` — Step 1: Model 4's
   `sru_steps` on `workshop_input`, every SRU solution whose cost is within
   the cap, with Model 4's `sru_solutions` columns (index `sru_step`).

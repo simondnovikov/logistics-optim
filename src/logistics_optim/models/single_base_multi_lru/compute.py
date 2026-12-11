@@ -6,6 +6,7 @@ equations (2.1)-(2.11), Steps 0-2 of the Marginal Allocation Algorithm.
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal, localcontext
 
 import pandas as pd
@@ -17,6 +18,8 @@ from ..single_base_single_lru.compute import (
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     check_computable,
     decimal_context,
+    raised_precision_needed,
+    table_work,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -40,6 +43,51 @@ def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = Fals
     """The most rows `analytic_efficient_solutions` can have, known without
     computing it: one step per stock level of every item, and step 0."""
     return sum(item.max_stock_level for item in params.items) + 1
+
+
+# The work of one step of the marginal allocation, and of each item's quotient
+# within it, in the unit of Model 1's `work`
+STEP_WORK = 3.0
+QUOTIENT_WORK = 3.5
+
+
+def allocation_work(steps: float, items: int) -> float:
+    """The work of `efficient_solutions` taking `steps` steps over `items` item tables."""
+    return steps * (STEP_WORK + QUOTIENT_WORK * items)
+
+
+def average_spare_cost(costs: list[float], means: list[float]) -> float:
+    """The items' `costs` averaged with their pipeline `means` (plus one) as
+    weights: roughly what a spare costs along the marginal allocation, which
+    buys more of an item with more units in its pipeline."""
+    weights = [mean + 1 for mean in means]
+    return math.fsum(cost * weight for cost, weight in zip(costs, weights, strict=True)) / math.fsum(weights)
+
+
+def allocation_steps(costs: list[float], means: list[float], rows: float, cost_cap: float) -> float:
+    """About how many steps the marginal allocation takes before its cost
+    reaches `cost_cap`: as many spares as the cap buys at
+    `average_spare_cost`, and at most the `rows` the item tables have past
+    stock 0."""
+    return min(rows, cost_cap / average_spare_cost(costs, means) + 1)
+
+
+def work(params: SingleBaseMultiLRUInput) -> float:
+    """An estimate of the elementary steps `analytic_efficient_solutions`
+    takes, known without running it: Model 1's `work` for each item's
+    table, and the marginal allocation's steps (`allocation_steps`), each
+    forming every item's quotient."""
+    tables = math.fsum(
+        table_work(item.max_stock_level + 1, in_decimal=raised_precision_needed(_as_model_1(item)))
+        for item in params.items
+    )
+    steps = allocation_steps(
+        [item.unit_cost for item in params.items],
+        [item.arrival_rate * item.mean_repair_time for item in params.items],
+        sum(item.max_stock_level for item in params.items),
+        params.cost_cap,
+    )
+    return tables + allocation_work(steps, len(params.items))
 
 
 def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:

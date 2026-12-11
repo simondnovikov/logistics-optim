@@ -59,6 +59,12 @@ sum.
   together, costing at most `cost_cap`; a cap within `COST_CAP_TOLERANCE`
   (a billionth of a spare) of a whole number of spares' cost buys that number.
   `table_rows(params)` is one more, computed without the table.
+- `work(params)` — an estimate of the elementary steps
+  `analytic_efficient_curve` takes, in Model 1's unit, known without
+  running it. Each depot stock s_0 gives every base a table of s^max - s_0
+  + 1 rows and Model 2's allocation s^max - s_0 steps over them, so the
+  work grows as the square of s^max times the number of bases. Each
+  depot stock also costs `CURVE_WORK` (1,000) for its own curve.
 - `depot_arrival_rate(params)` — the bases' arrival rates added up.
 - `depot_time(params)` — transport to the depot plus repair there.
 - `depot_table(params, *, raised_precision=False)` — Model 1's

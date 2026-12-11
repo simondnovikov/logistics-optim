@@ -32,6 +32,7 @@ from .compute import (
     restricted_curves,
     sru_solutions,
     table_rows,
+    work,
     workshop_input,
 )
 from .example import EXAMPLE
@@ -52,6 +53,7 @@ SPEC = ModelSpec(
     resolve=resolve,
     core_table=analytic_efficient_curve,
     table_rows=table_rows,
+    work=work,
     precompute=precompute,
     postcheck=postcheck,
     availability_baskets=basket_for_availability_targets,
@@ -92,5 +94,6 @@ __all__ = [
     "restricted_curves",
     "sru_solutions",
     "table_rows",
+    "work",
     "workshop_input",
 ]

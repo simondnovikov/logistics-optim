@@ -18,6 +18,7 @@ from .compute import (
     precompute,
     raised_precision_needed,
     table_rows,
+    work,
 )
 from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_metrics_vs_stock
@@ -31,6 +32,7 @@ SPEC = ModelSpec(
     resolve=resolve,
     core_table=backorder_table,
     table_rows=table_rows,
+    work=work,
     precompute=precompute,
     postcheck=postcheck,
     availability_baskets=basket_for_availability_targets,
@@ -55,4 +57,5 @@ __all__ = [
     "raised_precision_needed",
     "resolve",
     "table_rows",
+    "work",
 ]

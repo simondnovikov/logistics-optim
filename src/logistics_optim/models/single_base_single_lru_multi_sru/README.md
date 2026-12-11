@@ -85,6 +85,17 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
   the cap: the k-th SRU solution costs at least k of the cheapest SRU,
   which bounds the LRU stocks left for it. On the example it is about 3
   times the actual number.
+- `work(params)` — an estimate of the elementary steps
+  `analytic_efficient_curve` takes, in Model 1's unit, known without
+  running it:
+    - Model 1's table for each SRU;
+    - Model 2's allocation over them, for Model 2's `allocation_steps`
+      steps, each counted twice because a step also sums the SRUs'
+      backorders;
+    - for each SRU solution, `CURVE_WORK` (300), the LRU's table over the
+      spares the rest of the cap buys, and `POINT_WORK` (2) for each of its
+      rows in the efficient curve. The k-th SRU solution is taken to cost
+      k times the SRUs' `average_spare_cost`.
 - `lru_stock_column(params)` — the name of the LRU's stock column.
 - `lru_arrival_rate(params)` — the SRUs' arrival rates added up.
 - `sru_tables(params, *, raised_precision=False)` — Model 1's

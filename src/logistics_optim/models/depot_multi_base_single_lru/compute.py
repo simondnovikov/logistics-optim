@@ -15,13 +15,16 @@ from decimal import Decimal, localcontext
 import pandas as pd
 
 from ...checks import Check, out_of_range
-from ..single_base_multi_lru.compute import efficient_solutions
+from ..single_base_multi_lru.compute import allocation_work, efficient_solutions
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
+    DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
+    TABLE_WORK,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
+    table_work,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -46,6 +49,31 @@ def table_rows(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool =
     """Rows `analytic_efficient_curve` will have, known without computing
     it: one per total stock level 0..s^max."""
     return max_total_stock(params) + 1
+
+
+# The work of one restricted curve beyond its tables and its allocation (the
+# bases' pipeline moments, the curve's table, merging it into the best), in
+# the unit of Model 1's `work`
+CURVE_WORK = 1000.0
+
+
+def work(params: DepotMultiBaseSingleLRUInput) -> float:
+    """An estimate of the elementary steps `analytic_efficient_curve` takes,
+    known without running it. For each depot stock s_0 = 0..s^max, every
+    base gets a table of s^max - s_0 + 1 rows (Model 1's `table_work`; a
+    negative binomial one is about as long) and Model 2's allocation takes
+    s^max - s_0 steps over the bases: the square of s^max times the
+    number of bases."""
+    top = float(max_total_stock(params))
+    bases = len(params.bases)
+    in_decimal = raised_precision_needed(params)
+    base_rows = (top + 1) * (top + 2) / 2
+    return (
+        table_work(top + 1, in_decimal=in_decimal)
+        + (top + 1) * (CURVE_WORK + bases * TABLE_WORK)
+        + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else 1.0)
+        + allocation_work(top * (top + 1) / 2, bases)
+    )
 
 
 def depot_arrival_rate(params: DepotMultiBaseSingleLRUInput) -> float:
