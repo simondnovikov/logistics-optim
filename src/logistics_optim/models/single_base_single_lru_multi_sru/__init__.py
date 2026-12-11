@@ -26,6 +26,7 @@ from .compute import (
     raised_precision_needed,
     restricted_curves,
     sru_solutions,
+    sru_steps,
     sru_tables,
     table_rows,
 )
@@ -81,6 +82,7 @@ __all__ = [
     "restricted_curves",
     "sru_arrival_rates",
     "sru_solutions",
+    "sru_steps",
     "sru_tables",
     "table_rows",
 ]

@@ -116,6 +116,18 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
         ("srus", "mean_repair_time"),
         ("srus", "arrival_rate"),
     }
+    assert {(m.sheet, m.target) for m in results["depot_multi_base_single_lru_multi_sru"].missing} == {
+        ("items", "mean_repair_time"),
+        ("items", "unit_cost"),
+        ("bases", "base_name"),
+        ("bases", "arrival_rate"),
+        ("srus", "sru_name"),
+        ("srus", "unit_cost"),
+        ("srus", "mean_repair_time"),
+        ("srus", "arrival_rate"),
+        ("settings", "transport_time_base_to_depot"),
+        ("settings", "transport_time_depot_to_base"),
+    }
     arrival = next(m for m in results["single_base_single_lru"].missing if m.target == "arrival_rate")
     assert arrival.alternatives == (
         ("arrival_rate",),
@@ -270,4 +282,42 @@ def test_model_3s_workbook_lacks_the_srus_for_model_4():
     assert [(p.sheet, p.kind) for p in result.problems] == [("srus", "too_short")]
     assert {(m.sheet, m.target, m.rows) for m in result.missing} == {
         ("srus", target, None) for target in ("sru_name", "unit_cost", "mean_repair_time", "arrival_rate")
+    }
+
+
+MODEL_5 = get_model("depot_multi_base_single_lru_multi_sru")
+
+
+def test_model_3s_and_model_4s_workbooks_together_run_model_5():
+    """Model 3's items, bases and settings (its approximation included) and
+    Model 4's SRUs, their shares now of the bases' arrival rates added up."""
+    model_3 = MODEL_3.to_frames(RAW_EXAMPLES["depot_multi_base_single_lru"])
+    model_4 = MODEL_4.to_frames(RAW_EXAMPLES["single_base_single_lru_multi_sru"])
+    frames = model_3 | {"srus": model_4["srus"]}
+
+    results = by_model(frames)
+
+    assert results["depot_multi_base_single_lru"].can_run
+    assert results["depot_multi_base_single_lru_multi_sru"].can_run
+    raw = read_frames(MODEL_5, frames)
+    assert raw.bases == RAW_EXAMPLES["depot_multi_base_single_lru"].bases
+    assert [sru.model_dump() for sru in raw.srus] == [
+        sru.model_dump() for sru in RAW_EXAMPLES["single_base_single_lru_multi_sru"].srus
+    ]
+    params = MODEL_5.resolve(raw)
+    lru_rate = sum(base.arrival_rate for base in params.bases)
+    assert params.srus[0].arrival_rate == pytest.approx(0.5 * lru_rate)
+
+
+def test_model_4s_workbook_lacks_the_bases_and_transport_times_for_model_5():
+    result = by_model(MODEL_4.to_frames(RAW_EXAMPLES["single_base_single_lru_multi_sru"]))[
+        "depot_multi_base_single_lru_multi_sru"
+    ]
+
+    assert [(p.sheet, p.kind) for p in result.problems] == [("bases", "too_short")]
+    assert {(m.sheet, m.target, m.rows) for m in result.missing} == {
+        ("bases", "base_name", None),
+        ("bases", "arrival_rate", None),
+        ("settings", "transport_time_base_to_depot", (0,)),
+        ("settings", "transport_time_depot_to_base", (0,)),
     }

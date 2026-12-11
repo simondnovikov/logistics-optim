@@ -1,5 +1,7 @@
 import itertools
 import math
+import random
+from fractions import Fraction
 
 import pandas as pd
 import pytest
@@ -263,6 +265,84 @@ def test_a_point_on_an_edge_of_the_hull_is_efficient():
     assert efficient_curve([points])["efficient"].tolist() == [True, True, True, True]
     above = points.assign(expected_backorders=[3.0, 2.0, 1.01, 0.0])
     assert efficient_curve([above])["efficient"].tolist() == [True, True, False, True]
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "efficient"),
+    [
+        # (3, 0.36) lies above the chord from (2, 0.4) to (4, 0.1), once or twice
+        ([0, 1, 2, 3, 4], [1.0, 0.6, 0.4, 0.36, 0.1], [True, True, True, False, True]),
+        ([0, 1, 2, 3, 3, 4], [1.0, 0.6, 0.4, 0.36, 0.36, 0.1], [True, True, True, False, False, True]),
+        # a vertex given twice is efficient twice
+        ([0, 1, 2, 2, 3, 4], [1.0, 0.6, 0.4, 0.4, 0.36, 0.1], [True, True, True, True, False, True]),
+        ([0, 0, 1], [1.0, 1.0, 0.0], [True, True, True]),
+        # (1, 9) lies 4 above the chord whether given once or next to a near copy
+        ([0, 1, 1, 2], [10.0, 9.0, 9.0, 0.0], [True, False, False, True]),
+        ([0.0, 1.0, 1.0 + 2**-40, 2.0], [10.0, 9.0, 9.0 - 2**-30, 0.0], [True, False, False, True]),
+        # whether a point is on an edge depends on the edge's drop, not on its height
+        ([0, 1, 2], [2e-3, 1.5e-3, 0.0], [True, False, True]),
+        ([0, 1, 2], [1e6 + 2e-3, 1e6 + 1.5e-3, 1e6], [True, False, True]),
+    ],
+)
+def test_a_repeated_or_nearly_repeated_point_counts_as_one(x, y, efficient):
+    assert compute.southwest_boundary(x, y) == efficient
+
+
+def test_the_boundary_is_the_exact_one_on_random_points_with_near_copies():
+    rng = random.Random(0)
+    for _ in range(500):
+        points, x, y = [], 0, 20
+        for _ in range(rng.randint(2, 8)):
+            points.append((Fraction(x), Fraction(y)))
+            x, y = x + rng.randint(1, 3), max(0, y - rng.randint(0, 6))
+        points += [(Fraction(rng.randint(0, x)), Fraction(rng.randint(0, 20))) for _ in range(rng.randint(0, 3))]
+        floats = sorted({(float(px), float(py)) for px, py in points})
+        for px, py in list(floats):
+            if rng.random() < 0.5:
+                floats.append((px * (1 + 1e-14), py * (1 - 1e-14)))
+        floats.sort()
+        got = compute.southwest_boundary([p[0] for p in floats], [p[1] for p in floats])
+        exact = _exact_southwest([(Fraction(px), Fraction(py)) for px, py in floats])
+        for flag, (px, py), on in zip(got, floats, exact):
+            assert flag or not on, (floats, px, py)
+            # a point within the tolerance of an edge (drops here are at most 20) may count as on it
+            if flag and not on:
+                assert _distance_to_boundary(floats, exact, px, py) <= 1e-9 * 20
+
+
+def _exact_southwest(points: list[tuple[Fraction, Fraction]]) -> list[bool]:
+    """Section 2.1's definition: the points minimising cost + q * F for some
+    q > 0, up to the first point with the fewest F, in exact arithmetic."""
+    lowest = min(range(len(points)), key=lambda i: points[i][1])
+    candidates = range(lowest + 1)
+    on = []
+    for i, (xi, yi) in enumerate(points):
+        if xi > points[lowest][0] or (xi == points[lowest][0] and yi > points[lowest][1]):
+            on.append(False)
+            continue
+        low, high = Fraction(0), None
+        feasible = True
+        for j in candidates:
+            xj, yj = points[j]
+            # xi + q yi <= xj + q yj  <=>  q (yi - yj) <= xj - xi
+            if yi > yj:
+                bound = (xj - xi) / (yi - yj)
+                high = bound if high is None else min(high, bound)
+            elif yi < yj:
+                low = max(low, (xi - xj) / (yj - yi))
+            elif xi > xj:
+                feasible = False
+        on.append(feasible and (high is None or (high > 0 and low <= high)))
+    return on
+
+
+def _distance_to_boundary(points, exact, px, py) -> float:
+    vertices = [p for p, on in zip(points, exact) if on]
+    gaps = [abs(py - vy) + abs(px - vx) for vx, vy in vertices]
+    for (x1, y1), (x2, y2) in itertools.pairwise(vertices):
+        if x1 < px < x2:
+            gaps.append(abs(py - (y1 + (y2 - y1) * (px - x1) / (x2 - x1))))
+    return min(gaps)
 
 
 def test_example_needs_stock_at_the_depot_and_every_base_for_the_lowest_target():

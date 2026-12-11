@@ -274,7 +274,7 @@ def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
     }
 
 
-def _sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
+def sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
     """Model 2's marginal allocation over the SRU tables, kept while
     c^T s^(k) is within the cap (the step that crosses it ends the source's
     sequence and is dropped), with (4.1)'s and (4.2)'s sums in the
@@ -304,7 +304,7 @@ def sru_solutions(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision:
     quotient), `cumulative_cost` (c^T s^(k)), and `expected_backorders` and
     `backorder_variance`, the SRUs' EBO_i and VBO_i added up (4.1)-(4.2)."""
     check_computable(params)
-    steps = _sru_steps(params, sru_tables(params, raised_precision=raised_precision))
+    steps = sru_steps(params, sru_tables(params, raised_precision=raised_precision))
     return steps.astype({"expected_backorders": float, "backorder_variance": float})
 
 
@@ -392,7 +392,7 @@ def restricted_curves(
     SRUs' sums, (4.1)-(4.2)) and `lru_distribution` (`lru_table`'s)."""
     check_computable(params)
     raised = raised_precision_needed(params, raised_precision=raised_precision)
-    steps = _sru_steps(params, sru_tables(params, raised_precision=raised))
+    steps = sru_steps(params, sru_tables(params, raised_precision=raised))
     for step, solution in steps.iterrows():
         yield _restricted_curve(params, int(step), solution, raised_precision=raised)
 

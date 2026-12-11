@@ -1,0 +1,645 @@
+import itertools
+import math
+
+import pandas as pd
+import pytest
+from e2e_helpers import write_end_to_end_outputs
+from pydantic import ValidationError
+
+from logistics_optim.eligibility import read_frames
+from logistics_optim.models.depot_multi_base_single_lru import BaseRawInput
+from logistics_optim.models.depot_multi_base_single_lru.schema import Base
+from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
+    EXAMPLE,
+    DepotMultiBaseSingleLRUMultiSRUInput,
+    DepotMultiBaseSingleLRUMultiSRURawInput,
+    ItemRawInput,
+    SRURawInput,
+    analytic_efficient_curve,
+    base_curve,
+    base_tables,
+    basket_for_availability_targets,
+    compute,
+    depot_curves,
+    depot_lru_table,
+    depot_solutions,
+    postcheck,
+    precompute,
+    resolve,
+    restricted_curves,
+    sru_solutions,
+    table_rows,
+    workshop_input,
+)
+from logistics_optim.models.depot_multi_base_single_lru_multi_sru.plots import (
+    plot_efficient_curve,
+    plot_stock_levels,
+)
+from logistics_optim.models.single_base_single_lru_multi_sru import SRU
+from logistics_optim.models.single_base_single_lru_multi_sru import (
+    sru_solutions as model_4_sru_solutions,
+)
+from logistics_optim.registry import get_model
+from logistics_optim.tabular import TabularInputError
+
+
+def poisson_pmf(mean: float, k: int) -> float:
+    if mean == 0:
+        return float(k == 0)
+    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
+
+
+def poisson_ebo(mean: float, s: int) -> float:
+    """E[(X - s)+] for a Poisson X, summed term by term up to far beyond its mean."""
+    return sum((k - s) * poisson_pmf(mean, k) for k in range(s + 1, s + math.ceil(mean + 30 * math.sqrt(mean)) + 100))
+
+
+def small(
+    *,
+    lru_cost: float = 1.0,
+    b_cost: float = 2.0,
+    cost_cap: float = 8.0,
+    repair_time: float = 0.5,
+    to_depot: float = 0.5,
+    to_base: float = 0.5,
+) -> DepotMultiBaseSingleLRUMultiSRUInput:
+    return DepotMultiBaseSingleLRUMultiSRUInput(
+        unit_cost=lru_cost,
+        mean_repair_time=repair_time,
+        transport_time_base_to_depot=to_depot,
+        transport_time_depot_to_base=to_base,
+        bases=[Base(base_name="n", arrival_rate=1.0), Base(base_name="s", arrival_rate=0.5)],
+        srus=[
+            SRU(sru_name="a", arrival_rate=0.5, mean_repair_time=2.0, unit_cost=1.0),
+            SRU(sru_name="b", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=b_cost),
+        ],
+        cost_cap=cost_cap,
+    )
+
+
+Stock = tuple[tuple[int, ...], int, tuple[int, ...]]
+
+
+def stock_of(row: pd.Series, params: DepotMultiBaseSingleLRUMultiSRUInput) -> Stock:
+    """(SRU stocks, depot stock, base stocks) of a result row."""
+    return (
+        tuple(int(row[f"stock_level_{sru.sru_name}"]) for sru in params.srus),
+        int(row["stock_level_depot"]),
+        tuple(int(row[f"stock_level_{base.base_name}"]) for base in params.bases),
+    )
+
+
+def direct_depot_ebo(params: DepotMultiBaseSingleLRUMultiSRUInput, srus: tuple[int, ...], depot: int) -> float:
+    """EBO_00 from (5.1)-(5.2): Poisson SRU and depot pipelines, summed directly."""
+    sru_ebo = sum(poisson_ebo(sru.arrival_rate * sru.mean_repair_time, s) for sru, s in zip(params.srus, srus, strict=True))
+    lam_00 = sum(base.arrival_rate for base in params.bases)
+    t_00 = params.transport_time_base_to_depot + params.mean_repair_time
+    return poisson_ebo(lam_00 * t_00 + sru_ebo, depot)
+
+
+def direct_ebo(params: DepotMultiBaseSingleLRUMultiSRUInput, stock: Stock) -> float:
+    """F(s), the bases' EBO_0j added up, each a Poisson pipeline with mean (5.3)."""
+    srus, depot, bases = stock
+    depot_ebo = direct_depot_ebo(params, srus, depot)
+    lam_00 = sum(base.arrival_rate for base in params.bases)
+    return sum(
+        poisson_ebo(base.arrival_rate * (params.transport_time_depot_to_base + depot_ebo / lam_00), s)
+        for base, s in zip(params.bases, bases, strict=True)
+    )
+
+
+def cost_of(params: DepotMultiBaseSingleLRUMultiSRUInput, stock: Stock) -> float:
+    srus, depot, bases = stock
+    return sum(sru.unit_cost * s for sru, s in zip(params.srus, srus, strict=True)) + params.unit_cost * (
+        depot + sum(bases)
+    )
+
+
+def all_points(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[Stock, tuple[float, float]]:
+    """Every stock of the SRUs, the depot and the bases within the cost cap: (cost, F)."""
+    points = {}
+    sru_ranges = [range(math.floor(params.cost_cap / sru.unit_cost) + 1) for sru in params.srus]
+    for srus in itertools.product(*sru_ranges):
+        sru_cost = sum(sru.unit_cost * s for sru, s in zip(params.srus, srus, strict=True))
+        if sru_cost > params.cost_cap:
+            continue
+        spares = math.floor((params.cost_cap - sru_cost) / params.unit_cost)
+        for lru in itertools.product(range(spares + 1), repeat=1 + len(params.bases)):
+            if sum(lru) <= spares:
+                stock = (srus, lru[0], lru[1:])
+                points[stock] = (cost_of(params, stock), direct_ebo(params, stock))
+    return points
+
+
+def on_southwest_boundary(points: list[tuple[float, float]], x: float, y: float) -> bool:
+    """(x, y) lies on the southwestern boundary of the convex hull of
+    `points`: no dearer than the cheapest lowest point, no other point at
+    its cost lower, and on or below every segment between a point to its
+    left and one to its right."""
+    lowest = min(py for _, py in points)
+    end = min(px for px, py in points if py == lowest)
+    if x > end or any(px == x and py < y - 1e-12 for px, py in points):
+        return False
+    return all(
+        y <= ly + (ry - ly) * (x - lx) / (rx - lx) + 1e-12
+        for lx, ly in points
+        if lx < x
+        for rx, ry in points
+        if rx > x
+    )
+
+
+def test_step_1_is_model_4s_sru_solutions_for_the_depots_workshop():
+    params = small()
+
+    pd.testing.assert_frame_equal(sru_solutions(params), model_4_sru_solutions(workshop_input(params)))
+    assert workshop_input(params).mean_repair_time == 1.0
+
+
+def test_step_2_is_the_depots_backorders_over_every_depot_stock_of_every_sru_solution():
+    params = small()
+    solutions = sru_solutions(params)
+    curves = list(depot_curves(params))
+
+    assert len(curves) == len(solutions)
+    for (step, solution), curve in zip(solutions.iterrows(), curves, strict=True):
+        srus = (int(solution["stock_level_a"]), int(solution["stock_level_b"]))
+        sru_cost = solution["cumulative_cost"]
+        # every depot stock the cap leaves after the SRUs, and no more
+        assert curve["stock_level_depot"].tolist() == list(range(math.floor(params.cost_cap - sru_cost) + 1))
+        assert (curve["sru_step"] == step).all()
+        for _, row in curve.iterrows():
+            depot_ebo = direct_depot_ebo(params, srus, int(row["stock_level_depot"]))
+            assert row["depot_expected_backorders"] == pytest.approx(depot_ebo, rel=1e-12, abs=1e-14)
+            # (5.5): the bases hold nothing, so their backorders are their whole pipelines
+            assert row["expected_backorders"] == pytest.approx(1.5 * 0.5 + depot_ebo, rel=1e-12)
+            assert row["cumulative_cost"] == sru_cost + row["stock_level_depot"]
+
+
+def test_step_2s_efficient_solutions_are_the_boundary_of_its_curves():
+    table = depot_solutions(small())
+    points = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
+
+    assert table["efficient"].tolist() == [on_southwest_boundary(points, x, y) for x, y in points]
+
+
+def test_step_3_is_the_best_split_of_every_number_of_base_spares():
+    params = small()
+    step_2 = depot_solutions(params)
+
+    for _, solution in step_2[step_2["efficient"]].iterrows():
+        curve = base_curve(params, solution)
+        srus, depot, _ = stock_of(curve.iloc[0], params)
+        spares = math.floor(params.cost_cap - cost_of(params, (srus, depot, (0, 0))))
+        assert len(curve) == spares + 1
+        for k, row in curve.iterrows():
+            assert sum(stock_of(row, params)[2]) == k
+            best = min(direct_ebo(params, (srus, depot, (n, k - n))) for n in range(k + 1))
+            assert row["expected_backorders"] == pytest.approx(best, rel=1e-10, abs=1e-14)
+            assert row["cumulative_cost"] == pytest.approx(cost_of(params, stock_of(row, params)))
+
+
+def test_every_row_is_the_least_backorders_over_step_2s_efficient_depot_stocks():
+    """Each row, at its SRU solution and total LRU stock, has the least of
+    Step 3's backorders over the depot stocks Step 2 found efficient for
+    that SRU solution."""
+    params = small()
+    step_2 = depot_solutions(params)
+    efficient = step_2[step_2["efficient"]]
+    table = analytic_efficient_curve(params)
+
+    for _, row in table.iterrows():
+        srus, depot, bases = stock_of(row, params)
+        total = depot + sum(bases)
+        depots = efficient.loc[efficient["sru_step"] == row["sru_step"], "stock_level_depot"]
+        assert depot in depots.tolist()
+        best = min(
+            direct_ebo(params, (srus, d, (n, total - d - n))) for d in depots if d <= total for n in range(total - d + 1)
+        )
+        assert row["expected_backorders"] == pytest.approx(best, rel=1e-10, abs=1e-14)
+        assert row["expected_backorders"] == pytest.approx(direct_ebo(params, (srus, depot, bases)), rel=1e-10)
+    keys = list(zip(table["sru_step"], table.filter(regex="stock_level_(depot|n|s)$").sum(axis=1), strict=True))
+    assert len(keys) == len(set(keys))
+
+
+def test_efficient_flag_is_the_boundary_of_the_computed_points():
+    table = analytic_efficient_curve(small(lru_cost=2.0, cost_cap=6.0))
+    points = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
+
+    assert table["efficient"].tolist() == [on_southwest_boundary(points, x, y) for x, y in points]
+    assert table["efficient"].iloc[0]
+    assert (table["cumulative_cost"].diff().dropna() >= 0).all()
+
+
+def test_points_repeated_on_two_curves_do_not_keep_later_points_efficient():
+    """With no repair or transport time to the depot and an SRU costing what
+    the LRU costs, a spare of either at the depot lowers the backorders
+    alike, so many points occur on two of Step 2's curves; a point is
+    efficient exactly when it lies on the boundary of all the points."""
+    params = DepotMultiBaseSingleLRUMultiSRUInput(
+        unit_cost=1.0,
+        mean_repair_time=0.0,
+        transport_time_base_to_depot=0.0,
+        transport_time_depot_to_base=0.4,
+        bases=[Base(base_name="b0", arrival_rate=1.0), *(Base(base_name=f"b{i}", arrival_rate=0.3) for i in (1, 2, 3))],
+        srus=[SRU(sru_name="s0", arrival_rate=0.7, mean_repair_time=0.5, unit_cost=1.0)],
+        cost_cap=10.0,
+    )
+    for table in [depot_solutions(params), analytic_efficient_curve(params)]:
+        points = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
+        reference = pd.Series([on_southwest_boundary(points, x, y) for x, y in points], index=table.index)
+        # Step 2's curves flatten onto the bases' transport backorders, 0.76, within rounding;
+        # above that the reference's absolute tolerance of 1e-12 cannot blur two points at one cost
+        resolved = table["expected_backorders"] > 0.76 + 1e-9
+        assert table.loc[resolved, "efficient"].tolist() == reference[resolved].tolist()
+        assert not (table["efficient"] & ~reference).any()
+    assert depot_solutions(params).duplicated(["cumulative_cost", "expected_backorders"]).any()
+
+
+def efficient_stocks(params: DepotMultiBaseSingleLRUMultiSRUInput) -> tuple[set[Stock], set[Stock], dict]:
+    """The stocks the heuristic computes, those it marks efficient, and
+    every stock within the cap with its (cost, F)."""
+    table = analytic_efficient_curve(params)
+    computed = {stock_of(row, params) for _, row in table.iterrows()}
+    found = {stock_of(row, params) for _, row in table[table["efficient"]].iterrows()}
+    return computed, found, all_points(params)
+
+
+def test_on_this_input_the_efficient_points_are_the_brute_force_boundary():
+    """The source promises no more than a very good approximation in most
+    cases; on this input, with unequal SRU costs, its heuristic finds every
+    efficient solution of the brute-force boundary, and marks no other."""
+    params = small()
+    _, found, brute = efficient_stocks(params)
+    every = list(brute.values())
+
+    assert found == {stock for stock, (x, y) in brute.items() if on_southwest_boundary(every, x, y)}
+
+
+def test_step_2_can_rule_out_the_depot_stock_of_an_efficient_solution():
+    """With no SRU stock, Step 2 finds only none and three spare LRUs at the
+    depot efficient, with none at the bases, so Step 3 never puts a spare
+    at a base on top of two at the depot; the stock (no SRU, 2 at the
+    depot, 1 at base n), a vertex of the brute-force boundary, is never
+    computed, and the curve marks efficient the point of the same cost
+    with all three at the depot, which lies above that boundary."""
+    params = small(lru_cost=2.0, cost_cap=6.0)
+    computed, found, brute = efficient_stocks(params)
+    every = list(brute.values())
+
+    missed = {stock for stock, (x, y) in brute.items() if on_southwest_boundary(every, x, y)} - computed
+    assert missed == {((0, 0), 2, (1, 0))}
+    step_2 = depot_solutions(params)
+    no_srus = step_2[step_2["sru_step"] == 0]
+    assert no_srus.loc[no_srus["efficient"], "stock_level_depot"].tolist() == [0, 3]
+    assert [stock for stock in found if not on_southwest_boundary(every, *brute[stock])] == [((0, 0), 3, (0, 0))]
+
+
+def test_step_1_can_rule_out_the_sru_stock_of_an_efficient_solution():
+    """As in Model 4: with b at 2 and a at 1, Model 2's marginal allocation
+    buys b before a second a, so the SRU stock (2 a, 0 b) is not one of
+    Step 1's solutions, and the efficient stock (2 a, 2 at the depot, 1 at
+    base n) is never computed."""
+    params = small(lru_cost=2.0, cost_cap=8.0)
+    computed, _, brute = efficient_stocks(params)
+    every = list(brute.values())
+
+    missed = {stock for stock, (x, y) in brute.items() if on_southwest_boundary(every, x, y)} - computed
+    assert missed == {((2, 0), 2, (1, 0))}
+    assert (2, 0) not in set(map(tuple, sru_solutions(params)[["stock_level_a", "stock_level_b"]].to_numpy().tolist()))
+
+
+def test_example_needs_stock_at_the_depot_every_base_and_of_every_sru_for_the_lowest_target():
+    params = resolve(EXAMPLE)
+    table = analytic_efficient_curve(params)
+
+    lowest = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.80]).iloc[0]
+
+    assert table.loc[0, "expected_backorders"] / EXAMPLE.number_of_systems > 0.2
+    for column in ["stock_level_depot", "stock_level_north", "stock_level_south", "stock_level_east"]:
+        assert lowest[column] > 0, column
+    for sru in params.srus:
+        assert lowest[f"stock_level_{sru.sru_name}"] > 0, sru.sru_name
+
+
+def test_availability_baskets_are_the_cheapest_solution_meeting_each_target():
+    params = small(cost_cap=12.0)
+    table = analytic_efficient_curve(params)
+
+    baskets = basket_for_availability_targets(table, 10, [0.8, 0.9, 0.95])
+
+    for target, basket in baskets.iterrows():
+        meeting = table[table["expected_backorders"] <= (1 - target) * 10]
+        assert basket["cumulative_cost"] == meeting["cumulative_cost"].min()
+        assert basket["solution"] == meeting.index[0]
+
+
+def test_raised_precision_agrees_with_doubles():
+    params = small(cost_cap=12.0)
+
+    doubles = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
+
+    pd.testing.assert_frame_equal(doubles.drop(columns="expected_backorders"), raised.drop(columns="expected_backorders"))
+    assert raised["expected_backorders"].tolist() == pytest.approx(doubles["expected_backorders"].tolist(), rel=1e-12)
+
+
+def test_precompute_records_every_path_double_precision_and_metric():
+    given = raw()
+    checks = precompute(given, resolve(given))
+
+    assert [(check.item, check.level) for check in checks] == [
+        ("north", "info"),
+        ("south", "info"),
+        ("blade", "info"),
+        ("pump", "info"),
+        ("all", "info"),
+        ("all", "info"),
+    ]
+    assert checks[2].decision == "It is taken from the share path: 0.375 per day."
+    assert checks[4].finding.startswith("The mean number of units in every pipeline is at most 500 (the largest, depot's")
+    assert checks[5].finding == "The approximation is metric, the only one the source gives for this model."
+    assert precompute(None, small(), raised_precision=True)[0].finding == "Raised precision was requested."
+
+
+def test_precompute_warns_when_the_srus_do_not_add_up_to_the_bases():
+    given = raw(srus=[SRURawInput(sru_name="blade", unit_cost=10.0, mean_repair_time=10.0, arrival_rate=1.0)])
+
+    checks = precompute(given, resolve(given))
+
+    warning = next(check for check in checks if check.level == "warning")
+    assert warning.item == "engine"
+    assert warning.finding.startswith(
+        "The SRUs' arrival rates add up to 1 per day, more than 1% away from the bases' added up, 1.5;"
+    )
+
+
+def test_a_pipeline_above_the_threshold_is_computed_in_decimals_and_warned_about_by_name():
+    params = small(cost_cap=4.0).model_copy(
+        update={
+            "bases": [Base(base_name="n", arrival_rate=400.0), Base(base_name="s", arrival_rate=200.0)],
+            "srus": [
+                SRU(sru_name="a", arrival_rate=300.0, mean_repair_time=0.004, unit_cost=1.0),
+                SRU(sru_name="b", arrival_rate=300.0, mean_repair_time=0.002, unit_cost=2.0),
+            ],
+        }
+    )
+
+    checks = precompute(None, params)
+    table = analytic_efficient_curve(params)
+
+    assert [check.item for check in checks if check.level == "warning"] == ["depot", "n"]
+    assert checks[0].finding.startswith("The mean number of units in its pipeline with no SRU stock is 601.8,")
+    assert checks[1].finding.startswith(
+        "The mean number of units in its pipeline with no stock at the depot or of any SRU is 601.2,"
+    )
+    for solution, row in table.iterrows():
+        assert row["expected_backorders"] == pytest.approx(direct_ebo(params, stock_of(row, params)), rel=1e-9), solution
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+@pytest.mark.parametrize(
+    "function", [analytic_efficient_curve, sru_solutions, lambda params: list(depot_curves(params)), lambda params: precompute(None, params)]
+)
+@pytest.mark.parametrize(("where", "name"), [("srus", "depot"), ("bases", "n")])
+def test_a_pipeline_beyond_any_arithmetic_is_refused_by_name_before_anything_is_computed(monkeypatch, function, where, name):
+    def computed(*args, **kwargs):
+        raise AssertionError("a table was computed")
+
+    monkeypatch.setattr(compute, "backorder_table", computed)
+    monkeypatch.setattr(compute, "sru_tables", computed)
+    if where == "srus":
+        update = {"srus": [SRU(sru_name="a", arrival_rate=1e18, mean_repair_time=4.0, unit_cost=1.0)]}
+    else:
+        update = {"transport_time_depot_to_base": 1e19}
+    params = small(cost_cap=2.0).model_copy(update=update)
+
+    with pytest.raises(ValueError, match=f"{name}: the mean number of units in its pipeline, .* beyond the range"):
+        function(params)
+
+
+def test_postcheck_flags_a_negative_value_and_suggests_raised_precision():
+    params = small()
+    table = analytic_efficient_curve(params)
+    table.loc[table.index[-1], "depot_expected_backorders"] = -1e-15
+
+    (check,) = postcheck(params, table)
+
+    assert check.level == "warning" and check.suggests_raised_precision
+    assert check.finding.startswith(
+        f"depot_expected_backorders is outside its valid range (at least 0) in 1 of {len(table)}"
+    )
+    (raised,) = postcheck(params, table, raised_precision=True)
+    assert raised.level == "warning" and not raised.suggests_raised_precision
+
+
+def test_postcheck_flags_backorders_going_up_with_the_lru_stock():
+    params = small()
+    table = analytic_efficient_curve(params)
+    curve = table[table["sru_step"] == 0]
+    table.loc[curve.index[2], "expected_backorders"] = table.loc[curve.index[0], "expected_backorders"]
+
+    (check,) = postcheck(params, table)
+
+    assert check.finding == (
+        f"expected_backorders goes up with the LRU stock in 1 of {len(table)} rows, the first at SRU solution 0 "
+        "and LRU stock 2."
+    )
+
+
+def test_an_lru_pipeline_at_the_depot_with_no_mean_is_empty_and_flagged():
+    params = small(repair_time=0.0, to_depot=0.0)
+
+    table, distribution = depot_lru_table(params, 0.0, 3)
+
+    assert distribution == "empty"
+    assert table["p"].tolist() == [1.0, 0.0, 0.0, 0.0] and (table["expected_backorders"] == 0).all()
+    curve = analytic_efficient_curve(params)
+    curve.loc[5, "depot_distribution"] = "empty"
+    (check,) = postcheck(params, curve)
+    assert check.finding.startswith(f"The LRU's pipeline at the depot has no positive mean in 1 of {len(curve)} rows")
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_base_pipelines_with_no_mean_are_empty_and_flagged(raised_precision):
+    params = small(to_base=0.0)
+
+    tables = base_tables(params, 0.0, 2, raised_precision=raised_precision)
+
+    for table in tables.values():
+        assert [float(p) for p in table["p"]] == [1.0, 0.0, 0.0] and (table["expected_backorders"] == 0).all()
+    curve = analytic_efficient_curve(params)
+    curve.loc[3, "base_distribution"] = "empty"
+    (check,) = postcheck(params, curve)
+    assert check.finding.startswith(f"The bases' pipelines have no positive mean in 1 of {len(curve)} rows")
+
+
+def test_with_no_transport_or_repair_time_the_pipelines_hold_only_backorders():
+    params = small(repair_time=0.0, to_depot=0.0, to_base=0.0)
+
+    table = analytic_efficient_curve(params)
+
+    for solution, row in table.iterrows():
+        assert row["expected_backorders"] == pytest.approx(direct_ebo(params, stock_of(row, params)), rel=1e-9), solution
+    assert table.loc[0, "expected_backorders"] == pytest.approx(0.5 * 2.0 + 1.0 * 1.0)
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+@pytest.mark.parametrize("cost_cap", [1.0, 5.0, 12.0, 30.0])
+def test_table_rows_bounds_the_table(cost_cap):
+    params = small(cost_cap=cost_cap)
+
+    assert len(analytic_efficient_curve(params)) <= table_rows(params)
+
+
+def test_table_rows_of_a_huge_cost_cap_is_computed_at_once():
+    assert table_rows(small(cost_cap=1e200)) > 1e300
+
+
+def test_restricted_curves_hold_only_sru_solutions_step_2_found_efficient():
+    params = small()
+    step_2 = depot_solutions(params)
+
+    steps = [int(curve["sru_step"].iloc[0]) for curve in restricted_curves(params)]
+
+    assert steps == sorted(set(step_2.loc[step_2["efficient"], "sru_step"]))
+
+
+def raw(srus: list[SRURawInput] | None = None, **settings) -> DepotMultiBaseSingleLRUMultiSRURawInput:
+    return DepotMultiBaseSingleLRUMultiSRURawInput(
+        items=[ItemRawInput(item_name="engine", unit_cost=100.0, mean_repair_time=24.0, mean_repair_time_unit="hour")],
+        bases=[
+            BaseRawInput(base_name="north", arrival_rate=7.0, arrival_rate_time_unit="week", number_of_systems=8),
+            BaseRawInput(base_name="south", number_of_systems=4, utilization_per_system=6.0, mtbr_hours=48.0),
+        ],
+        srus=srus
+        or [
+            SRURawInput(sru_name="blade", unit_cost=10.0, mean_repair_time=10.0, share_of_lru_failures=0.25),
+            SRURawInput(
+                sru_name="pump", unit_cost=20.0, mean_repair_time=1.0, mean_repair_time_unit="week", arrival_rate=7.875,
+                arrival_rate_time_unit="week",
+            ),
+        ],
+        transport_time_base_to_depot=12.0,
+        transport_time_base_to_depot_unit="hour",
+        transport_time_depot_to_base=2.0,
+        **settings,
+    )
+
+
+def test_resolve_converts_every_time_to_days_and_derives_the_defaults():
+    params = resolve(raw())
+
+    assert [base.arrival_rate for base in params.bases] == pytest.approx([1.0, 0.5])
+    # a share is of the bases' rates added up
+    assert [sru.arrival_rate for sru in params.srus] == pytest.approx([0.375, 1.125])
+    assert [sru.mean_repair_time for sru in params.srus] == pytest.approx([10.0, 7.0])
+    assert (params.mean_repair_time, params.transport_time_base_to_depot) == pytest.approx((1.0, 0.5))
+    assert params.transport_time_depot_to_base == 2.0
+    # every LRU in transport or repair, 1.5 a day for 3.5 days, and the SRUs' 3.75 + 7.875
+    pipeline = 1.5 * 3.5 + 3.75 + 7.875
+    assert params.cost_cap == pytest.approx(100.0 * math.ceil(pipeline + 10 * math.sqrt(pipeline) + 10))
+    assert params.number_of_systems == 12
+    assert resolve(raw(number_of_systems=20, cost_cap=500.0)).number_of_systems == 20
+
+
+@pytest.mark.parametrize(
+    ("bases", "srus", "kind"),
+    [
+        (["north", "north"], ["blade"], "repeated_base_name"),
+        (["depot"], ["blade"], "reserved_base_name"),
+        (["north"], ["blade", "blade"], "repeated_sru_name"),
+        (["north"], ["depot"], "reserved_sru_name"),
+        (["north"], ["north"], "sru_named_as_base"),
+    ],
+)
+def test_names_must_differ_and_not_be_the_depots(bases, srus, kind):
+    with pytest.raises(ValidationError) as caught:
+        DepotMultiBaseSingleLRUMultiSRURawInput(
+            items=[ItemRawInput(unit_cost=1.0, mean_repair_time=1.0)],
+            bases=[BaseRawInput(base_name=name, arrival_rate=1.0) for name in bases],
+            srus=[SRURawInput(sru_name=name, unit_cost=1.0, mean_repair_time=1.0, arrival_rate=1.0) for name in srus],
+            transport_time_base_to_depot=1.0,
+            transport_time_depot_to_base=1.0,
+        )
+
+    assert [error["type"] for error in caught.value.errors()] == [kind]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"srus": [SRU(sru_name="n", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0)]},
+        {"srus": [SRU(sru_name="depot", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0)]},
+        {"bases": [Base(base_name="depot", arrival_rate=1.0)]},
+        {"cost_cap": 1e308, "unit_cost": 1e-10},
+    ],
+)
+def test_the_final_input_refuses_what_would_break_the_result(update):
+    with pytest.raises(ValidationError):
+        DepotMultiBaseSingleLRUMultiSRUInput.model_validate(small().model_dump() | update)
+
+
+def test_tabular_round_trip_sheets_and_another_models_approximation():
+    spec = get_model("depot_multi_base_single_lru_multi_sru")
+    frames = spec.tabular.to_frames(EXAMPLE)
+
+    assert list(frames) == ["items", "bases", "srus", "settings"]
+    assert list(frames["srus"].columns) == list(get_model("single_base_single_lru_multi_sru").tabular.to_frames(
+        get_model("single_base_single_lru_multi_sru").example
+    )["srus"].columns)
+    assert spec.tabular.from_frames(frames) == EXAMPLE
+    frames["settings"]["approximation"] = "vari-metric"
+    assert read_frames(spec, frames) == EXAMPLE
+    with pytest.raises(TabularInputError) as caught:
+        spec.tabular.from_frames(frames)
+    assert [str(problem) for problem in caught.value.problems] == ["settings, column approximation: unknown column"]
+
+
+def test_plots_return_figures():
+    table = analytic_efficient_curve(small())
+
+    assert plot_efficient_curve(table).axes[0].get_ylabel() == "Expected backorders at the bases"
+    labels = [line.get_label() for line in plot_stock_levels(table).axes[0].get_lines()]
+    assert labels == ["depot", "n", "s", "a", "b"]
+
+
+def test_end_to_end_pipeline_generates_inspectable_outputs():
+    """Mandatory final test: raw -> resolve -> the SRU solutions (Step 1),
+    the depot's curves and their hull (Step 2), the bases' allocation for
+    each efficient one and the efficient curve (Step 3) -> outputs, written
+    to real files for hand inspection."""
+    raw_input = EXAMPLE
+    params = resolve(raw_input)
+    table = analytic_efficient_curve(params)
+    baskets = basket_for_availability_targets(
+        table, number_of_systems=raw_input.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+    )
+    step_2 = depot_solutions(params)
+
+    output_dir = write_end_to_end_outputs(
+        "depot_multi_base_single_lru_multi_sru",
+        raw_input=pd.concat(
+            [
+                pd.DataFrame([base.model_dump() for base in raw_input.bases]).add_prefix("base_"),
+                pd.DataFrame([sru.model_dump() for sru in raw_input.srus]).add_prefix("sru_"),
+            ],
+            axis=1,
+        ).assign(
+            **{f"lru_{k}": v for k, v in raw_input.items[0].model_dump().items()},
+            **raw_input.model_dump(exclude={"items", "bases", "srus"}),
+        ),
+        sheets={
+            "efficient_curve": table,
+            "availability_targets": baskets,
+            "sru_solutions": sru_solutions(params),
+            "depot_solutions": step_2,
+        },
+        figures={
+            "efficient_curve": plot_efficient_curve(table),
+            "stock_levels": plot_stock_levels(table),
+        },
+    )
+
+    for name in ("input.csv", "outputs.xlsx", "efficient_curve.png", "stock_levels.png"):
+        assert (output_dir / name).exists()

@@ -72,9 +72,9 @@ one per sheet (no file I/O — read and write the frames however you like):
 - `to_frames(raw)` / `from_frames(frames)` — the conversion itself.
 
 A `list` field of the raw input becomes a sheet with one row per element
-(Model 2: `items`; Model 3: `items`, `bases`; Model 4: `items`, `srus`); the
-remaining fields are the columns of a single-row sheet (Model 1: `items`,
-Models 2 to 4: `settings`). A sheet that lists the same
+(Model 2: `items`; Model 3: `items`, `bases`; Model 4: `items`, `srus`;
+Model 5: `items`, `bases`, `srus`); the remaining fields are the columns of
+a single-row sheet (Model 1: `items`, Models 2 to 5: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
 schema defaults; sheet and column names are matched ignoring case and
