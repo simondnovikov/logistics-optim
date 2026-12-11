@@ -175,8 +175,8 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
     elementary steps `analytic_efficient_curve(params,
     raised_precision=raised_precision)` takes, known without running Step
     3: `steps_1_2_work`, then Step 3. Where `table_rows` computes Steps 1
-    and 2 and the bound without them is at least `STEPS_1_2_PAY_OFF` times
-    `steps_1_2_work`, they are computed, raising where `table_rows` raises,
+    and 2 and the bound without them is finite and at least
+    `STEPS_1_2_PAY_OFF` times `steps_1_2_work`, they are computed, raising where `table_rows` raises,
     and each of Step 2's efficient solutions, with b left for the bases,
     gets `base_curve`'s tables and Model 2's allocation over them for at
     most `allocation_steps` steps at the cheapest base's price, each a

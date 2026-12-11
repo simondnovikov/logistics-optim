@@ -132,8 +132,8 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       the example's input with a cap of 3.1 million (Model 4's bound
       20,823) it is 1,124,442 for 2,749 rows. A caller declining tables
       over some number of rows can then decline an input whose table is
-      within it: with 1,500 SRUs and a cap of 1 million, the bound is
-      42,174 for about 2,300 rows.
+      within it: with 100 SRUs (the example's three repeated) and a cap of
+      1 million, the bound is 42,174 for 2,213 rows.
     - With one price at the depot and every base, a cost is a total LRU
       stock, so Model 4's bound holds as well, and the lower of the two
       is given.
@@ -164,7 +164,8 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       at most `STEP_2_ROWS_COMPUTED`, and `steps_1_2_work` at most
       `STEPS_1_2_WORK_COMPUTED`, 2,000,000, a few seconds: many SRUs can
       make Step 1 slow below the first threshold), and where the bound above is at
-      least `STEPS_1_2_PAY_OFF` (10) times `steps_1_2_work`; below that it
+      least `STEPS_1_2_PAY_OFF` (10) times `steps_1_2_work` and finite (an
+      infinite one is returned as it is); below that it
       is already within 10 times of the bound on Steps 1 and 2, and
       computing them would cost about as much as the run. Step 3 is then
       counted on Step 2's efficient solutions alone, in a constant time
@@ -174,11 +175,13 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       2's allocation over them for at most `allocation_steps` steps at the
       cheapest base's price, each a point; and once, Model 4's `RUN_WORK`
       (3,000) for the run's own overhead, which is most of a small run.
-    - The bound is then 0.55 to about 4 times the run on the inputs of
-      `tests/test_work.py` (2.2 to 3.4 on the example, and 2.2 to 3.8 just
-      below `STEP_2_ROWS_COMPUTED`, depending on the machine's load), the lowest on its cheap bases (with 30 or 60 of them), where the bases'
-      tables are most of the run and the measured constants still cover
-      it. On 300 random inputs it was 2 times at the median and up to 41
+    - The bound is then about 1.2 to 4 times the run on the inputs of
+      `tests/test_work.py` (2.2 to 3.6 on the example, and 2.2 to 3.8 just
+      below `STEP_2_ROWS_COMPUTED`, depending on the machine's load), the
+      lowest on its cheap bases, where the bases' tables are most of the
+      run. Measured outside the test on a loaded machine, 30 or 60 such
+      bases ran at up to about 4.6e-6 s per unit, the bound about 0.55
+      times the run; the constants then rest on the test's `C_MAX`. On 300 random inputs it was 2 times at the median and up to 41
       times, the loosest all runs under half a second.
     - Evaluating it takes about as long as Steps 1 and 2 of the run: 6%
       to 26% of the run on the inputs of `tests/test_work.py` (23% to 26%
