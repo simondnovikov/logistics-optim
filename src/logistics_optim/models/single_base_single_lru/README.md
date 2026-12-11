@@ -105,7 +105,8 @@ use the schemas and what each function computes.
     `TABLE_WORK` (250) for building the table, and per row 1, or
     `DECIMAL_ROW_WORK` (5) in decimal arithmetic. Every model's `work`
     counts what its computation can at most do, from closed forms on the
-    input alone, and weighs each count by a constant measured on one
+    input alone (Model 5 may also compute its Steps 1 and 2, see its
+    README), and weighs each count by a constant measured on one
     machine, where a unit took about 2.5 microseconds; so it is an upper
     bound on the run time up to those constants, not an estimate of it. A
     count beyond a float is `inf` (`as_work`), and every model's `work`
