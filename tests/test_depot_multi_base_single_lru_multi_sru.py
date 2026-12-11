@@ -8,9 +8,6 @@ from pydantic import ValidationError
 
 from logistics_optim.eligibility import read_frames
 from logistics_optim.models.depot_multi_base_single_lru import BaseRawInput
-from logistics_optim.models.depot_multi_base_single_lru.compute import (
-    COLLINEAR_TOLERANCE,
-)
 from logistics_optim.models.depot_multi_base_single_lru.schema import Base
 from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
     EXAMPLE,
@@ -255,9 +252,7 @@ def test_points_repeated_on_two_curves_do_not_keep_later_points_efficient():
         # above that the reference's absolute tolerance of 1e-12 cannot blur two points at one cost
         resolved = table["expected_backorders"] > 0.76 + 1e-9
         assert table.loc[resolved, "efficient"].tolist() == reference[resolved].tolist()
-        # below it a point within the tolerance of the flat tail may count as on it, and no other
-        extra = table.loc[table["efficient"] & ~reference, "expected_backorders"]
-        assert ((extra - 0.76).abs() <= 0.76 * COLLINEAR_TOLERANCE).all()
+        assert not (table["efficient"] & ~reference).any()
     assert depot_solutions(params).duplicated(["cumulative_cost", "expected_backorders"]).any()
 
 

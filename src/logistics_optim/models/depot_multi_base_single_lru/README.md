@@ -110,12 +110,14 @@ sum.
   rows may come from different depot stocks. Its `efficient` column says
   whether the row's point (cost, expected backorders) lies on the
   southwestern boundary of the convex hull of all of them: a vertex, or on
-  an edge within `COLLINEAR_TOLERANCE`, from total stock 0 to the first row
+  an edge (see below), from total stock 0 to the first row
   with the fewest expected backorders. `southwest_boundary(x, y)` is that
   flag for any points given in order of x (and of y among equal x): it
   finds the boundary's vertices with no tolerance, then marks every point
-  within the tolerance of the edge over it, so equal or nearly equal points
-  are all efficient or all not. Models 4 and 5 use it too.
+  lying on the edge over it within `COLLINEAR_TOLERANCE` of that edge's
+  drop (plus `ROUNDING_ULPS` units of rounding), so equal points are all
+  efficient or all not; nothing past the first point with the fewest
+  expected backorders is. Models 4 and 5 use it too.
 - `analytic_efficient_curve(params, *, raised_precision=False)` —
   `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
   It has a row for every total stock, not only the efficient ones: a row

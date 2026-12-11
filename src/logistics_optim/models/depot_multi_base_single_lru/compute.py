@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bisect
 import math
+import sys
 from collections.abc import Iterable, Iterator
 from decimal import Decimal, localcontext
 
@@ -403,16 +404,18 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
     return best
 
 
-# relative tolerance within which a point counts as lying on a hull edge
+# a point counts as lying on a hull edge within this share of the edge's drop
 COLLINEAR_TOLERANCE = 1e-9
+# and within this many units in the last place of the edge's height there
+ROUNDING_ULPS = 64
 
 
 def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
     """The points on the southwestern boundary of the convex hull (given
     with x ascending, and y ascending among equal x), from the first point
     to the first lowest one: its vertices and the points lying on its
-    edges, within `COLLINEAR_TOLERANCE` of the edge's span. Equal points
-    are all on it or all off it."""
+    edges, within `COLLINEAR_TOLERANCE` of the edge's drop plus
+    `ROUNDING_ULPS` of rounding. Equal points are all on it or all off it."""
     end = min(range(len(y)), key=y.__getitem__)
     # the vertices, with no tolerance: a point kept for being nearly on an edge would let the
     # next turn be judged against a segment of rounding noise
@@ -432,12 +435,10 @@ def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
             continue
         k = min(bisect.bisect_right(corners, px), len(vertices) - 1)
         a, b = vertices[max(k - 1, 0)], vertices[k]
-        if x[b] == x[a]:
-            line, span = y[a], abs(y[a])
-        else:
-            line = y[a] + (y[b] - y[a]) * (px - x[a]) / (x[b] - x[a])
-            span = max(abs(y[a] - y[b]), abs(line))
-        on_boundary.append(py <= line + COLLINEAR_TOLERANCE * span)
+        line = y[a] if x[b] == x[a] else y[a] + (y[b] - y[a]) * (px - x[a]) / (x[b] - x[a])
+        # a share of the edge's drop, its shape not its height, and the rounding of the line itself
+        allowance = COLLINEAR_TOLERANCE * abs(y[a] - y[b]) + ROUNDING_ULPS * sys.float_info.epsilon * abs(line)
+        on_boundary.append(py <= line + allowance)
     return on_boundary
 
 

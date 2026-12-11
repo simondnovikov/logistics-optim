@@ -279,6 +279,9 @@ def test_a_point_on_an_edge_of_the_hull_is_efficient():
         # (1, 9) lies 4 above the chord whether given once or next to a near copy
         ([0, 1, 1, 2], [10.0, 9.0, 9.0, 0.0], [True, False, False, True]),
         ([0.0, 1.0, 1.0 + 2**-40, 2.0], [10.0, 9.0, 9.0 - 2**-30, 0.0], [True, False, False, True]),
+        # whether a point is on an edge depends on the edge's drop, not on its height
+        ([0, 1, 2], [2e-3, 1.5e-3, 0.0], [True, False, True]),
+        ([0, 1, 2], [1e6 + 2e-3, 1e6 + 1.5e-3, 1e6], [True, False, True]),
     ],
 )
 def test_a_repeated_or_nearly_repeated_point_counts_as_one(x, y, efficient):
@@ -301,8 +304,9 @@ def test_the_boundary_is_the_exact_one_on_random_points_with_near_copies():
         got = compute.southwest_boundary([p[0] for p in floats], [p[1] for p in floats])
         exact = _exact_southwest([(Fraction(px), Fraction(py)) for px, py in floats])
         for flag, (px, py), on in zip(got, floats, exact):
-            # a point within the tolerance of an edge may go either way; anything further must agree
-            if flag != on:
+            assert flag or not on, (floats, px, py)
+            # a point within the tolerance of an edge (drops here are at most 20) may count as on it
+            if flag and not on:
                 assert _distance_to_boundary(floats, exact, px, py) <= 1e-9 * 20
 
 
