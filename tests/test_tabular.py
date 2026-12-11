@@ -288,16 +288,13 @@ def test_column_docs_cover_every_template_column(spec):
     assert list(zip(docs["sheet"], docs["column"])) == [
         (sheet, column) for sheet, frame in template.items() for column in frame.columns
     ]
-    path_columns = set(docs.loc[docs["input_path"].notna(), "column"])
-    (sheet,) = docs.loc[docs["input_path"].notna(), "sheet"].unique()
-    rows = docs[docs["sheet"] == sheet]
-    path_of = dict(zip(rows["column"], rows["input_path"]))
-    if sheet == "srus":
-        assert path_of["arrival_rate"] == "arrival_rate: direct"
-        assert path_of["share_of_lru_failures"] == "arrival_rate: share"
-        assert path_columns == {"arrival_rate", "share_of_lru_failures"}
-        return
-    assert path_columns == set(PATH_VALUES)
-    assert path_of["number_of_systems"] == "arrival_rate: derived, calendar, removal_rate"
-    assert path_of["utilization_per_system"] == "arrival_rate: derived, removal_rate"
-    assert path_of["mtbr_hours"] == "arrival_rate: derived"
+    for sheet in docs.loc[docs["input_path"].notna(), "sheet"].unique():
+        rows = docs[(docs["sheet"] == sheet) & docs["input_path"].notna()]
+        path_of = dict(zip(rows["column"], rows["input_path"]))
+        if sheet == "srus":
+            assert path_of == {"arrival_rate": "arrival_rate: direct", "share_of_lru_failures": "arrival_rate: share"}
+            continue
+        assert set(path_of) == set(PATH_VALUES)
+        assert path_of["number_of_systems"] == "arrival_rate: derived, calendar, removal_rate"
+        assert path_of["utilization_per_system"] == "arrival_rate: derived, removal_rate"
+        assert path_of["mtbr_hours"] == "arrival_rate: derived"

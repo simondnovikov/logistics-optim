@@ -103,6 +103,9 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
     - `cumulative_cost`, the SRU stock's cost;
     - `expected_backorders` and `backorder_variance`, the SRUs' added up,
       read from the tables (not Model 2's running total).
+- `sru_steps(params, tables)` — `sru_solutions` from given `sru_tables`,
+  before its sums are rounded to doubles: at raised precision they keep
+  the tables' `Decimal` values. Model 5 calls it for its depot.
 - `lru_table(params, sru_ebo, sru_vbo, max_stock_level, *, sru_stocked,
   raised_precision=False)` — the LRU's backorder table for every LRU stock
   up to `max_stock_level`, given the SRUs' summed expected backorders and
