@@ -300,13 +300,19 @@ def test_model_3s_and_model_4s_workbooks_together_run_model_5():
     assert results["depot_multi_base_single_lru"].can_run
     assert results["depot_multi_base_single_lru_multi_sru"].can_run
     raw = read_frames(MODEL_5, frames)
-    assert raw.bases == RAW_EXAMPLES["depot_multi_base_single_lru"].bases
+    # Model 3's bases, with no price of their own: the item's unit_cost
+    assert [base.model_dump(exclude={"unit_cost"}) for base in raw.bases] == [
+        base.model_dump() for base in RAW_EXAMPLES["depot_multi_base_single_lru"].bases
+    ]
+    assert {base.unit_cost for base in raw.bases} == {None} and raw.depot_unit_cost is None
     assert [sru.model_dump() for sru in raw.srus] == [
         sru.model_dump() for sru in RAW_EXAMPLES["single_base_single_lru_multi_sru"].srus
     ]
     params = MODEL_5.resolve(raw)
     lru_rate = sum(base.arrival_rate for base in params.bases)
     assert params.srus[0].arrival_rate == pytest.approx(0.5 * lru_rate)
+    unit_cost = RAW_EXAMPLES["depot_multi_base_single_lru"].items[0].unit_cost
+    assert {params.depot_unit_cost, *(base.unit_cost for base in params.bases)} == {unit_cost}
 
 
 def test_model_4s_workbook_lacks_the_bases_and_transport_times_for_model_5():

@@ -36,7 +36,7 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
     )
 
 
-def table_rows(params: SingleBaseMultiLRUInput) -> int:
+def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_efficient_solutions` can have, known without
     computing it: one step per stock level of every item, and step 0."""
     return sum(item.max_stock_level for item in params.items) + 1

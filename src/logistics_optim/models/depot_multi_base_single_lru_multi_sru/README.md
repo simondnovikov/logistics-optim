@@ -5,8 +5,8 @@ defect is a defect in exactly one of its shop-replaceable units ("SRUs").
 The bases hold spare LRUs but no workshop: a defect LRU goes to the central
 depot, whose workshop repairs it by fitting a spare of the SRU it needs and
 repairs the SRU itself, while the depot sends a spare LRU to the base.
-Spares are bought of the LRU at the depot and at each base, and of each
-SRU at the depot. The result is the efficient curve: the solutions the
+Spares are bought of the LRU at the depot and at each base, each place at
+its own price, and of each SRU at the depot. The result is the efficient curve: the solutions the
 source's three-step heuristic computes, each a stock of the LRU at the
 depot and at every base and of every SRU, and which of them are efficient.
 This file documents the code in this directory — how to use the schemas
@@ -22,18 +22,17 @@ offered: it is the only one the source gives for this model.
 arrival rates:
 
 - `item_name` — label for the LRU.
-- `unit_cost` — cost of one spare LRU, the same at the depot and at every
-  base. The source allows a different price at the depot and at each
-  base; one price is narrower than that.
+- `depot_unit_cost` — cost of one spare LRU held at the depot.
 - `mean_repair_time` — time to repair a defect LRU at the depot's workshop
   when a spare of the SRU it needs is in stock (Model 4's meaning). May
   be 0.
 - `transport_time_base_to_depot` and `transport_time_depot_to_base` — the
   fixed transport times of a defect LRU to the depot and of a functioning
   one to a base, as in Model 3. Either may be 0.
-- `bases` — at least one of Model 3's `Base`: `base_name` and the
-  `arrival_rate` of defect LRUs there. The LRU's arrival rate at the
-  workshop is not a field: it is the bases' added up.
+- `bases` — at least one `Base`: Model 3's `base_name` and the
+  `arrival_rate` of defect LRUs there, and `unit_cost`, the cost of one
+  spare LRU held there. The LRU's arrival rate at the workshop is not a
+  field: it is the bases' added up.
 - `srus` — at least one of Model 4's `SRU`: `sru_name`, `arrival_rate` of
   its defects, `mean_repair_time` of one of its defect units (above 0) and
   `unit_cost` of one spare.
@@ -52,11 +51,13 @@ columns:
 
 - `items` — exactly one `ItemRawInput` row, the LRU: `item_name`,
   `unit_cost`, `mean_repair_time` and `mean_repair_time_unit`. Here
-  `mean_repair_time` may be 0, as in Model 4. The LRU's own arrival-rate
+  `mean_repair_time` may be 0, as in Model 4, and `unit_cost` is the price
+  of a spare LRU wherever no other is given. The LRU's own arrival-rate
   columns of Models 1 and 4 are not read: the bases give it.
-- `bases` — one row per base, Model 3's `BaseRawInput` unchanged: its
-  arrival rate in any of Model 1's four ways, and optionally
-  `number_of_systems`, the systems operating from it.
+- `bases` — one `BaseRawInput` row per base: Model 3's row (its arrival
+  rate in any of Model 1's four ways, and optionally `number_of_systems`,
+  the systems operating from it), and optionally `unit_cost`, the price of
+  a spare LRU held at that base. Model 3 does not read that column.
 - `srus` — one `SRURawInput` row per SRU: Model 4's row, with its two ways
   of giving the SRU's arrival rate (`INPUT_PATHS`):
     - `direct`: `arrival_rate`, with `arrival_rate_time_unit`;
@@ -64,8 +65,9 @@ columns:
       that are in this SRU (above 0, at most 1), of the bases' arrival
       rates added up.
 - `settings` — one row: `transport_time_base_to_depot` and
-  `transport_time_depot_to_base`, each with its `_unit`; `cost_cap`;
-  `number_of_systems`. It has no `approximation` column: Models 3 and 4
+  `transport_time_depot_to_base`, each with its `_unit`;
+  `depot_unit_cost`, optionally, the price of a spare LRU held at the
+  depot; `cost_cap`; `number_of_systems`. It has no `approximation` column: Models 3 and 4
   read that one, so a workbook holding it can still run this model, which
   ignores it.
 
@@ -74,10 +76,14 @@ Validation refuses repeated base names (`repeated_base_name`), a base named
 an SRU named `depot` (`reserved_sru_name`) and an SRU named like a base
 (`sru_named_as_base`), the last three reported on the `srus` sheet.
 
-`resolve()` converts every time to days and every rate to per day. When
-`cost_cap` is omitted it is the cost of Model 1's `default_max_stock_level`
-of spare LRUs for the whole fleet's pipeline with no stock anywhere: every
-defect LRU in transport or repair, and every defect SRU in repair. When
+`resolve()` converts every time to days and every rate to per day. A
+price of a spare LRU left blank at the depot or at a base is the item's
+`unit_cost`, so a workbook giving one price (Model 3's) runs with that
+price everywhere. When `cost_cap` is omitted it is the cost of Model 1's
+`default_max_stock_level` of spare LRUs, each at the dearest of the
+depot's and the bases' prices, for the whole fleet's pipeline with no
+stock anywhere: every defect LRU in transport or repair, and every defect
+SRU in repair. When
 `number_of_systems` is omitted on `settings`, it is the bases' added up,
 if every base gives one.
 
@@ -92,24 +98,41 @@ The source's procedure has three steps, each built from earlier models:
    This is Model 4's procedure for the depot's workshop, whose LRU repair
    time includes the transport to the depot.
 3. For each efficient solution of Step 2, the LRU stock at the bases, by
-   Model 2's marginal allocation over the bases as in Model 3; then the
-   convex hull of all those curves.
+   Model 2's marginal allocation over the bases, each at its own price,
+   as in Model 3; then the convex hull of all those curves.
 
 The cost cap is applied as in Model 4: a solution costing no more than a
-billionth of a spare of the cheapest kind over `cost_cap` is within it.
+billionth of a spare of the cheapest kind at the depot (an SRU or the
+LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
 
 - `lru_arrival_rate(params)` — the bases' arrival rates added up: the
   rate at which defect LRUs reach the workshop.
 - `depot_time(params)` — the transport time to the depot and the repair
   time together.
 - `workshop_input(params)` — the depot's workshop as Model 4's input, for
-  Steps 1 and 2: the LRU (named `depot`) with `depot_time` as its repair
-  time, the SRUs and the cost cap, under METRIC.
-- `table_rows(params)` — an upper bound on the rows of
-  `analytic_efficient_curve`, computed without it and without a loop over
-  the cap: the table has at most one row per SRU solution and total LRU
-  stock, which Model 4's `table_rows` bounds on `workshop_input`. On the
-  example it is about 6 times the actual number.
+  Steps 1 and 2: the LRU (named `depot`) at the depot's price, with
+  `depot_time` as its repair time, the SRUs and the cost cap, under METRIC.
+- `table_rows(params, *, raised_precision=False)` — an upper bound on the
+  rows of `analytic_efficient_curve(params,
+  raised_precision=raised_precision)`, computed without Step 3. The table
+  has at most one row per SRU solution and cost, and Step 3 gives each of
+  Step 2's efficient solutions a curve of at most one row per spare that
+  the rest of the cap buys at the cheapest base.
+    - When Model 4's `table_rows` on `workshop_input`, a bound on Step 2's
+      points, is at most `STEP_2_ROWS_COMPUTED` (20,000, about a second of
+      Step 2), `table_rows` computes Steps 1 and 2, at the precision
+      given, and counts those curves. Which of Step 2's points are
+      efficient can differ between doubles and decimals within rounding,
+      so pass the precision the table will be computed in. Computing Step
+      2 raises `check_computable`'s `ValueError` where it applies. On the
+      example the bound is 1,931 for 1,566 rows.
+    - Above that, nothing is computed: every point of Step 2 is counted
+      with a curve as long as the whole cap buys, which is far looser. On
+      the example's input with a cap of 3.1 million (Model 4's bound
+      20,823) it is 1,124,442 for 2,749 rows.
+    - With one price at the depot and every base, a cost is a total LRU
+      stock, so Model 4's bound holds as well, and the lower of the two
+      is given.
 - `sru_solutions(params, *, raised_precision=False)` — Step 1: Model 4's
   `sru_steps` on `workshop_input`, every SRU solution whose cost is within
   the cap, with Model 4's `sru_solutions` columns (index `sru_step`).
@@ -139,10 +162,19 @@ billionth of a spare of the cheapest kind over `cost_cap` is within it.
 - `depot_solutions(params, *, raised_precision=False)` — Step 2's convex
   hull: Model 4's `efficient_curve` over `depot_curves`, every point with
   `efficient`, whether it is one of Step 2's efficient solutions.
-- `base_tables(params, depot_ebo, max_stock_level, *,
+- `cost_cap_allowance(params)` — how far over `cost_cap` a solution may
+  cost and still be within it.
+- `base_spares_within(params, budget)` — for each base, the most spare
+  LRUs there alone that `budget` pays for, with that allowance.
+- `lru_cost(params, depot_stock, base_stock)` — the cost of the LRU
+  spares at the depot and at the bases, for each row of `base_stock`. It
+  counts the spares at each price first and multiplies once per price, so
+  that two stocks with as many spares at every price cost exactly the
+  same: with one price, the same total LRU stock.
+- `base_tables(params, depot_ebo, max_stock_levels, *,
   raised_precision=False)` — each base's backorder table for every base
-  stock up to `max_stock_level`, given the depot's expected backorders of
-  the LRU. A base's pipeline is Poisson, with the mean Model 3 gives it
+  stock up to its entry in `max_stock_levels`, at its own price, given
+  the depot's expected backorders of the LRU. A base's pipeline is Poisson, with the mean Model 3 gives it
   from the transport time from the depot and the depot's backorders. It is
   Model 1's `backorder_table`, or Model 3's `empty_pipeline_table` where
   the pipeline time is not positive as a double: only with no transport
@@ -150,24 +182,29 @@ billionth of a spare of the cheapest kind over `cost_cap` is within it.
   arithmetic used (`postcheck` reports it).
 - `base_curve(params, depot_solution, *, raised_precision=False)` — Step 3
   for one of Step 2's solutions (a row of `depot_solutions`): Model 2's
-  `efficient_solutions` over `base_tables`, one row per number of base
-  spares while the total cost is within the cap. Columns: the depot's,
-  each base's and each SRU's stock, `sru_step`, `cumulative_cost`,
-  `expected_backorders` (the bases' added up), the Step 2 solution's
+  `efficient_solutions` over `base_tables`, each base's spares at its own
+  price, one row per number of base spares while the total cost is within
+  the cap. As in Step 1, the step that would take the cost over the cap
+  ends the sequence and is dropped; each base's table reaches one spare
+  past what the rest of the cap buys there, so that step can be taken.
+  Columns: the depot's, each base's and each SRU's stock, `sru_step`,
+  `cumulative_cost` (`lru_cost` and the SRUs'), `expected_backorders`
+  (the bases' added up), the Step 2 solution's
   `depot_expected_backorders`, `sru_expected_backorders` and
   `depot_distribution`, and `base_distribution` (`poisson` or `empty`).
 - `restricted_curves(params, *, raised_precision=False)` — Step 3's curves,
   gathered by SRU solution (a generator): for each SRU solution that one
   of Step 2's efficient solutions has, the `base_curve`s of those
-  solutions, keeping at each total LRU stock (depot and bases together)
-  the row with the least expected backorders, and of equal ones the one
-  with the least depot stock. A row left out costs the same as one kept
-  and has no fewer expected backorders, so the efficient curve is the
-  same; leaving it out is what keeps the table within `table_rows`. The
-  set of efficient solutions can be smaller than the source's: when two
-  splits of the same total have equal expected backorders, the source
-  counts both, and the table keeps only one: the one with the least depot
-  stock, or, when they differ only by rounding, the lower.
+  solutions, keeping at each cost the row with the least expected
+  backorders, and of equal ones the one with the least depot stock. With
+  one price everywhere, a cost is a total LRU stock (depot and bases
+  together). A row left out costs the same as one kept and has no fewer
+  expected backorders, so the efficient curve is the same; leaving it out
+  is what keeps the table within `table_rows`. The set of efficient
+  solutions can be smaller than the source's: when two stocks of the same
+  cost have equal expected backorders, the source counts both, and the
+  table keeps only one: the one with the least depot stock, or, when they
+  differ only by rounding, the lower.
 - `efficient_curve(restricted)` — Model 4's function, re-exported: every
   point sorted by cost and, among equal costs, by expected backorders
   (index `solution`), with `efficient`, whether it lies on the
@@ -185,7 +222,7 @@ billionth of a spare of the cheapest kind over `cost_cap` is within it.
 
 The efficient curve is the source's heuristic, which the source says gives
 a very good approximation in most cases without proving it. Enumerating
-every stock of small cases shows it can miss efficient solutions in two
+every stock of small cases shows it can miss efficient solutions in three
 ways:
 
 - In Step 1, as in Model 4: with unequal SRU costs, Model 2's marginal
@@ -193,14 +230,25 @@ ways:
 - In Step 2, which decides the depot stock with no stock at the bases: a
   depot stock that is not efficient there can be part of an efficient
   solution once the bases hold stock, and Step 3 never sees it.
+- In Step 3, when the bases' prices differ, as in Step 1: Model 2's
+  marginal allocation ends at the first step that would take the cost
+  over the cap, so what the rest of the cap would still buy at a cheaper
+  base is never tried, and that stock can be efficient.
 
-Step 3 adds no miss of its own: every base spare costs the same and each
-base's backorders are convex in its stock, so the marginal allocation
-gives the best split of every number of base spares. That rests on the one
-LRU price of this implementation; with different prices at the bases,
-Step 3 would have Step 1's kind of miss too. When an efficient
-solution is missed, a point the curve marks efficient can lie above the
-boundary of all solutions. The tests keep one case of each kind.
+With one price at every base, Step 3 has no miss of its own: every base
+spare costs the same and each base's backorders are convex in its stock,
+so the marginal allocation gives the best split of every number of base
+spares. With unequal prices, the marginal allocation still gives every
+vertex of the boundary of one Step 2 solution's base stocks, as Model 2
+does, but only up to the step that ends it. Enumerating every stock of 324
+small cases (two bases, two SRUs, caps of 4 to 8 spares, depot and base
+prices from 1 to 3), Step 3 missed an efficient solution in 18 of the 252
+whose two bases' prices differ and in none of the other 72; every missed
+stock cost the cap, or less by at most the price of one base spare. This is part
+of the source's heuristic, and is not corrected. When an
+efficient solution is missed, a point the curve marks efficient can lie
+above the boundary of all solutions. The tests keep one case of each
+kind.
 
 ## Range, precision and checks
 
@@ -225,22 +273,25 @@ smaller than the exponential of minus that mean.
   raises `ValueError` naming the depot, the SRU or the base, before
   anything is computed. `analytic_efficient_curve`, `restricted_curves`,
   `depot_curves`, `sru_solutions` and `precompute` call it.
-- The table has at most a row per SRU solution and total LRU stock, but
+- The table has at most a row per SRU solution and cost, but
   the work grows with the number of Step 2's efficient solutions times
   the LRU spares left for each, and with the number of bases, each of
   which gets its own table for each of those solutions: the example's
-  1,456 rows take about a second, while 150 bases at a `table_rows` of
+  1,566 rows take about a second, while 150 bases at a `table_rows` of
   about 15,000 took 51 seconds. The default `cost_cap` (when the raw input leaves it blank) can
   allow far more when the SRUs are much cheaper than the LRU, the usual
-  case: on the example's input `table_rows` is then about 150,000. A
-  caller with a bound on the rows should give `cost_cap`, and can check
-  `table_rows` first.
+  case: on the example's input Model 4's bound on Step 2 alone is then
+  about 156,000, and `table_rows` about 23 million. A caller with a bound
+  on the rows should give `cost_cap`, and can check `table_rows` first.
 
 `precompute(raw, params, *, raised_precision=False)` records, when `raw`
 has them, each base's Model 1 input path check and each SRU's Model 4 path
 checks. It gives a `warning` when the SRUs' arrival rates add up to more
 than 1% away from the bases': the bases' sum is used as the workshop's
-arrival rate, and each SRU's own rate for its pipeline. Then a `warning`
+arrival rate, and each SRU's own rate for its pipeline. It records as
+`info` each price of a spare LRU left blank, at the depot or at a base,
+and taken from the item's `unit_cost`, and a `cost_cap` left blank with
+the value it was given. Then a `warning`
 for each pipeline whose largest mean is above 500, or one `info` check
 saying the computation runs in doubles or, when asked, in decimal; and an
 `info` check naming the approximation, METRIC.
@@ -250,8 +301,13 @@ for each of:
 
 - `expected_backorders`, `depot_expected_backorders` or
   `sru_expected_backorders` below zero;
-- `expected_backorders` going up with the total LRU stock on one SRU
-  solution's curve;
+- `expected_backorders` going up with the base stock on one of Step 3's
+  curves (one SRU solution and depot stock): with prices that differ,
+  more LRU stock elsewhere can cost more and back order more, so only
+  one curve is compared;
+- with one price at the depot and every base, `expected_backorders` going
+  up with the total LRU stock on one SRU solution's curve, where each row
+  is the least backorders at its total LRU stock;
 - rows where the depot's pipeline was taken as empty;
 - rows where the bases' pipelines were taken as empty.
 
@@ -266,8 +322,10 @@ gives one `info` check when it finds nothing.
   the LRU's stock at the depot and at each base, and each SRU's, along the
   efficient curve).
 - `example.py` — `EXAMPLE`, one filled-in raw input (an engine flown from
-  Model 3's three bases, with Model 4's three SRUs; the 80% target needs
-  spare engines at the depot and at every base and spares of every SRU),
+  Model 3's three bases, with Model 4's three SRUs, a price of its own at
+  the depot and at one base, the item's at the other two; the 80% target
+  needs spare engines at the depot and at every base and spares of every
+  SRU),
   the one in `examples/depot_multi_base_single_lru_multi_sru.xlsx`; it is
   `SPEC.example`.
 - `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`

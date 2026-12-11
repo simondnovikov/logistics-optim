@@ -4,8 +4,15 @@ import math
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ..depot_multi_base_single_lru.schema import DEPOT, Base
+from ..depot_multi_base_single_lru.schema import DEPOT
+from ..depot_multi_base_single_lru.schema import Base as _Model3Base
 from ..single_base_single_lru_multi_sru.schema import SRU
+
+
+class Base(_Model3Base):
+    """One base: Model 3's, with its own price of a spare LRU."""
+
+    unit_cost: float = Field(gt=0, description="Cost per spare LRU held at this base (c_0j).")
 
 
 class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
@@ -18,7 +25,7 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare LRU (c_00 = c_0j), the same at the depot and every base.")
+    depot_unit_cost: float = Field(gt=0, description="Cost per spare LRU held at the depot (c_00).")
     mean_repair_time: float = Field(
         ge=0,
         description=(
@@ -69,7 +76,8 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
         # the stock_level_<name> columns of the result must differ
         if {base.base_name for base in self.bases} & {sru.sru_name for sru in self.srus}:
             raise ValueError("no SRU may have a base's name")
-        for unit_cost in [self.unit_cost, *(sru.unit_cost for sru in self.srus)]:
+        prices = [self.depot_unit_cost, *(base.unit_cost for base in self.bases), *(sru.unit_cost for sru in self.srus)]
+        for unit_cost in prices:
             if not math.isfinite(self.cost_cap / unit_cost):
                 raise ValueError("cost_cap / unit_cost is not a finite number")
         return self

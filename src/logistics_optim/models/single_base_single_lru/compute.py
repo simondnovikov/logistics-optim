@@ -168,7 +168,7 @@ def postcheck(
     return [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
 
 
-def table_rows(params: SingleBaseSingleLRUInput) -> int:
+def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> int:
     """Rows `backorder_table` will have, known without computing it."""
     return params.max_stock_level + 1
 

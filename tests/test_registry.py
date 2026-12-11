@@ -81,3 +81,13 @@ def test_input_paths_match_what_the_validator_accepts():
                 raw_input(**required, **{c: values[c] for c in columns if c != dropped})
     # every path complete is accepted too: the first one is used
     raw_input(**required, **values)
+
+
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_table_rows_takes_the_precision_and_bounds_the_examples_table_at_it(name):
+    spec = SPECS[name]
+    params = spec.resolve(spec.example)
+
+    for raised_precision in (False, True):
+        rows = spec.table_rows(params, raised_precision=raised_precision)
+        assert len(spec.core_table(params, raised_precision=raised_precision)) <= rows

@@ -12,16 +12,19 @@ from logistics_optim.tabular import TabularLayout
 from .compute import (
     analytic_efficient_curve,
     base_curve,
+    base_spares_within,
     base_tables,
     basket_for_availability_targets,
     basket_for_target,
     check_computable,
+    cost_cap_allowance,
     depot_curves,
     depot_lru_table,
     depot_solutions,
     depot_time,
     efficient_curve,
     lru_arrival_rate,
+    lru_cost,
     pipeline_means,
     postcheck,
     precompute,
@@ -34,12 +37,13 @@ from .compute import (
 from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_stock_levels
 from .raw_schema import (
+    BaseRawInput,
     DepotMultiBaseSingleLRUMultiSRURawInput,
     ItemRawInput,
     SRURawInput,
     resolve,
 )
-from .schema import DepotMultiBaseSingleLRUMultiSRUInput
+from .schema import Base, DepotMultiBaseSingleLRUMultiSRUInput
 
 SPEC = ModelSpec(
     name="depot_multi_base_single_lru_multi_sru",
@@ -59,22 +63,27 @@ SPEC = ModelSpec(
 __all__ = [
     "EXAMPLE",
     "SPEC",
+    "Base",
+    "BaseRawInput",
     "DepotMultiBaseSingleLRUMultiSRUInput",
     "DepotMultiBaseSingleLRUMultiSRURawInput",
     "ItemRawInput",
     "SRURawInput",
     "analytic_efficient_curve",
     "base_curve",
+    "base_spares_within",
     "base_tables",
     "basket_for_availability_targets",
     "basket_for_target",
     "check_computable",
+    "cost_cap_allowance",
     "depot_curves",
     "depot_lru_table",
     "depot_solutions",
     "depot_time",
     "efficient_curve",
     "lru_arrival_rate",
+    "lru_cost",
     "pipeline_means",
     "postcheck",
     "precompute",

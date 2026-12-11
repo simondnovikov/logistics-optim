@@ -23,7 +23,8 @@ for spec in list_models():
 
 spec = get_model("single_base_multi_lru")
 params = spec.resolve(raw)                 # raw is a spec.raw_input instance
-rows = spec.table_rows(params)             # size of the table, before computing it
+rows = spec.table_rows(params)             # size of the table, before computing it;
+                                           # raised_precision=True for a run at raised precision
 before = spec.precompute(raw, params)      # how it will be computed; ValueError if it cannot be
 table = spec.core_table(params)            # has cumulative_cost, expected_backorders
 after = spec.postcheck(params, table)      # what the table shows that its reader has to know

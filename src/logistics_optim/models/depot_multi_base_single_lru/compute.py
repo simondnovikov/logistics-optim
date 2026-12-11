@@ -42,7 +42,7 @@ def max_total_stock(params: DepotMultiBaseSingleLRUInput) -> int:
     return math.floor(params.cost_cap / params.unit_cost + COST_CAP_TOLERANCE)
 
 
-def table_rows(params: DepotMultiBaseSingleLRUInput) -> int:
+def table_rows(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> int:
     """Rows `analytic_efficient_curve` will have, known without computing
     it: one per total stock level 0..s^max."""
     return max_total_stock(params) + 1

@@ -62,7 +62,7 @@ def lru_spares_within(params: SingleBaseSingleLRUMultiSRUInput, sru_cost: float)
     return math.floor((params.cost_cap - sru_cost) / params.unit_cost + _tolerance(params, params.unit_cost))
 
 
-def table_rows(params: SingleBaseSingleLRUMultiSRUInput) -> int:
+def table_rows(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_efficient_curve` can have, known without
     computing it: the k-th efficient SRU solution costs at least k times
     the cheapest SRU, which bounds the LRU stocks its curve can have."""
