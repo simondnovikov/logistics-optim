@@ -165,9 +165,9 @@ billionth of a spare of the cheapest kind over `cost_cap` is within it.
   and has no fewer expected backorders, so the efficient curve is the
   same; leaving it out is what keeps the table within `table_rows`. The
   set of efficient solutions can be smaller than the source's: when two
-  splits of the same total have exactly equal expected backorders, the
-  source counts both, and the table keeps only the one with the least
-  depot stock.
+  splits of the same total have equal expected backorders, the source
+  counts both, and the table keeps only one: the one with the least depot
+  stock, or, when they differ only by rounding, the lower.
 - `efficient_curve(restricted)` — Model 4's function, re-exported: every
   point sorted by cost and, among equal costs, by expected backorders
   (index `solution`), with `efficient`, whether it lies on the

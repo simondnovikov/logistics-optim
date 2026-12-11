@@ -6,6 +6,7 @@ Reference: Svanberg, Section 3, equations (3.1)-(3.28).
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Iterable, Iterator
 from decimal import Decimal, localcontext
@@ -410,29 +411,34 @@ def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
     """The points on the southwestern boundary of the convex hull (given
     with x ascending, and y ascending among equal x), from the first point
     to the first lowest one: its vertices and the points lying on its
-    edges, within `COLLINEAR_TOLERANCE`. Equal points count as one: all on
-    the boundary, or none."""
-    # a repeated point makes the turn test 0 >= 0, which would keep every later point; a point
-    # only near another is separated by the test itself
-    distinct: list[int] = []
-    group: list[int] = []
-    for i in range(len(x)):
-        if not (distinct and (x[distinct[-1]], y[distinct[-1]]) == (x[i], y[i])):
-            distinct.append(i)
-        group.append(len(distinct) - 1)
-    ux, uy = [x[i] for i in distinct], [y[i] for i in distinct]
-    end = min(range(len(uy)), key=uy.__getitem__)
-    hull: list[int] = []
+    edges, within `COLLINEAR_TOLERANCE` of the edge's span. Equal points
+    are all on it or all off it."""
+    end = min(range(len(y)), key=y.__getitem__)
+    # the vertices, with no tolerance: a point kept for being nearly on an edge would let the
+    # next turn be judged against a segment of rounding noise
+    vertices: list[int] = []
     for i in range(end + 1):
-        while len(hull) >= 2:
-            a, b = hull[-2], hull[-1]
-            turn, against = (ux[b] - ux[a]) * (uy[i] - uy[a]), (uy[b] - uy[a]) * (ux[i] - ux[a])
-            if turn - against >= -COLLINEAR_TOLERANCE * max(abs(turn), abs(against)):
+        while len(vertices) >= 2:
+            a, b = vertices[-2], vertices[-1]
+            if (x[b] - x[a]) * (y[i] - y[a]) > (y[b] - y[a]) * (x[i] - x[a]):
                 break
-            hull.pop()
-        hull.append(i)
-    on_boundary = set(hull)
-    return [group[i] in on_boundary for i in range(len(x))]
+            vertices.pop()
+        vertices.append(i)
+    corners = [x[v] for v in vertices]
+    on_boundary = []
+    for px, py in zip(x, y):
+        if px > x[end]:
+            on_boundary.append(False)
+            continue
+        k = min(bisect.bisect_right(corners, px), len(vertices) - 1)
+        a, b = vertices[max(k - 1, 0)], vertices[k]
+        if x[b] == x[a]:
+            line, span = y[a], abs(y[a])
+        else:
+            line = y[a] + (y[b] - y[a]) * (px - x[a]) / (x[b] - x[a])
+            span = max(abs(y[a] - y[b]), abs(line))
+        on_boundary.append(py <= line + COLLINEAR_TOLERANCE * span)
+    return on_boundary
 
 
 def analytic_efficient_curve(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
