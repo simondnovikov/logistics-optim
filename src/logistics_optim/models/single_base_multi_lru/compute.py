@@ -43,8 +43,11 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
 
 def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_efficient_solutions` can have, known without
-    computing it: one step per stock level of every item, and step 0."""
-    return sum(item.max_stock_level for item in params.items) + 1
+    computing it: step 0 and one row per step, at most one step per stock
+    level of every item and at most `allocation_steps` under the cost cap."""
+    levels = [item.max_stock_level for item in params.items]
+    steps = allocation_steps([item.unit_cost for item in params.items], [as_work(level) for level in levels], params.cost_cap)
+    return min(sum(levels), math.floor(steps)) + 1 if math.isfinite(steps) else sum(levels) + 1
 
 
 # The work of one step of the marginal allocation, and of each item's quotient

@@ -1,4 +1,5 @@
 import heapq
+import random
 from decimal import localcontext
 
 import pandas as pd
@@ -399,10 +400,38 @@ def test_item_beyond_any_arithmetic_is_refused_by_name_before_any_table_is_compu
 
 
 def test_table_rows_bounds_the_table_without_computing_it(params):
-    assert table_rows(params) == 20 + 15 + 20 + 1
-    assert len(analytic_efficient_solutions(params)) <= table_rows(params)
+    assert len(analytic_efficient_solutions(params)) <= table_rows(params) <= 20 + 15 + 20 + 1
     uncapped = params.model_copy(update={"cost_cap": 1e9})
-    assert len(analytic_efficient_solutions(uncapped)) == table_rows(uncapped)
+    assert len(analytic_efficient_solutions(uncapped)) == table_rows(uncapped) == 20 + 15 + 20 + 1
+
+
+def test_table_rows_counts_what_the_cost_cap_buys():
+    items = [
+        LRUItem(item_name=f"part{k}", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=100.0, max_stock_level=50)
+        for k in range(300)
+    ]
+    params = SingleBaseMultiLRUInput(items=items, cost_cap=1000.0)
+    assert table_rows(params) <= 1000.0 / 100.0 + 3
+    assert len(analytic_efficient_solutions(params)) <= table_rows(params)
+
+
+def test_table_rows_bounds_random_tables_at_both_precisions():
+    rng = random.Random(5)
+    for _ in range(100):
+        items = [
+            LRUItem(
+                item_name=f"i{j}",
+                arrival_rate=10 ** rng.uniform(-2, 1),
+                mean_repair_time=10 ** rng.uniform(-1, 1.5),
+                unit_cost=rng.choice([0.1, 0.3, 1.0, 2.0, 7.0, 1000.0]),
+                max_stock_level=rng.randint(0, 40),
+            )
+            for j in range(rng.randint(2, 6))
+        ]
+        params = SingleBaseMultiLRUInput(items=items, cost_cap=10 ** rng.uniform(-1, 3))
+        for raised in (False, True):
+            rows = len(analytic_efficient_solutions(params, raised_precision=raised))
+            assert rows <= table_rows(params, raised_precision=raised)
 
 
 @pytest.mark.parametrize("field", ["arrival_rate", "mean_repair_time", "unit_cost"])
