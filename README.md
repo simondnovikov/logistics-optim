@@ -37,11 +37,13 @@ figures = {name: plot(table) for name, plot in spec.plots.items()}
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.
 
-`work(params)` is a quick estimate of how many elementary steps computing
-the core table takes, in one unit for every model: a row of Model 1's
-recursion in double precision. Measured on one machine (`tests/test_work.py`
-prints it), a run took about 1.5 to 7 microseconds per unit, whatever the model;
-a caller can bound the run time of any model by bounding `work`.
+`work(params, raised_precision=False)` is a quick estimate of how many
+elementary steps computing the core table takes, in one unit for every
+model: a row of Model 1's recursion in double precision. It is `inf` for an
+input too large to count in a float, never NaN. Measured on one machine
+(`tests/test_work.py` prints it), a run took about 1.6 to 3.2 microseconds
+per unit, whatever the model and input there; a caller can bound the run
+time of any model by bounding `work`.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
 (stage, item, finding, decision, level):

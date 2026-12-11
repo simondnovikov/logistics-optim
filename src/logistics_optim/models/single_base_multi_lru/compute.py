@@ -9,15 +9,18 @@ from __future__ import annotations
 import math
 from decimal import Decimal, localcontext
 
+import numpy as np
 import pandas as pd
 
 from ...checks import Check, out_of_range
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
+    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     check_computable,
     decimal_context,
+    finite_or_inf,
     raised_precision_needed,
     table_work,
 )
@@ -56,38 +59,96 @@ def allocation_work(steps: float, items: int) -> float:
     return steps * (STEP_WORK + QUOTIENT_WORK * items)
 
 
-def average_spare_cost(costs: list[float], means: list[float]) -> float:
-    """The items' `costs` averaged with their pipeline `means` (plus one) as
-    weights: roughly what a spare costs along the marginal allocation, which
-    buys more of an item with more units in its pipeline."""
-    weights = [mean + 1 for mean in means]
-    return math.fsum(cost * weight for cost, weight in zip(costs, weights, strict=True)) / math.fsum(weights)
+def saturated_levels(means: np.ndarray, tails: np.ndarray) -> np.ndarray:
+    """About the stock level s beyond which a Poisson pipeline of each of
+    `means` has less than its `tails` probability, from P(X > s) ~
+    P(X = s + 1) / (1 - mean / (s + 2)) with Stirling's series for the
+    factorial; for all of them at once."""
+    with np.errstate(all="ignore"):
+        target = np.log(np.minimum(tails, 1.0))
+        low = means.copy()
+        high = means - target + np.sqrt(-2 * means * target) + 1
+        for _ in range(30):
+            middle = (low + high) / 2
+            x = middle + 2
+            log_factorial = (x - 0.5) * np.log(x) - x + 0.5 * math.log(2 * math.pi) + 1 / (12 * x)
+            log_tail = (
+                -means + (middle + 1) * np.log(means) - log_factorial - np.log(np.maximum(1 - means / x, 1e-300))
+            )
+            above = log_tail > target
+            low, high = np.where(above, middle, low), np.where(above, high, middle)
+    return np.where((means <= 0) | (tails >= 1), 0.0, np.where(np.isinf(means), np.inf, high))
 
 
-def allocation_steps(costs: list[float], means: list[float], rows: float, cost_cap: float) -> float:
-    """About how many steps the marginal allocation takes before its cost
-    reaches `cost_cap`: as many spares as the cap buys at
-    `average_spare_cost`, and at most the `rows` the item tables have past
-    stock 0."""
-    return min(rows, cost_cap / average_spare_cost(costs, means) + 1)
+def saturation(
+    costs: list[float], means: list[float], levels: list[float], *, in_decimal: bool = False
+) -> tuple[float, float]:
+    """About how many steps the marginal allocation over tables of `levels`
+    rows past stock 0, at `costs`, of pipelines of `means`, takes before
+    the quotients are rounding residue, and what they buy: each item up to
+    where its shortage probability is lost in the rounding of the tables'
+    arithmetic (`saturated_levels`), scaled by its price over the cheapest
+    as the quotients are."""
+    saturated = _saturated_levels(costs, means, levels, in_decimal=in_decimal)
+    return sum(saturated), sum(cost * level for cost, level in zip(costs, saturated, strict=True))
 
 
-def work(params: SingleBaseMultiLRUInput) -> float:
-    """An estimate of the elementary steps `analytic_efficient_solutions`
-    takes, known without running it: Model 1's `work` for each item's
-    table, and the marginal allocation's steps (`allocation_steps`), each
-    forming every item's quotient."""
-    tables = math.fsum(
-        table_work(item.max_stock_level + 1, in_decimal=raised_precision_needed(_as_model_1(item)))
+def _saturated_levels(costs: list[float], means: list[float], levels: list[float], *, in_decimal: bool) -> list[float]:
+    # the residue of one minus a distribution function near 1, as measured on Model 1's tables
+    rounding = 10.0**-DECIMAL_DIGITS if in_decimal else 5e-17
+    with np.errstate(all="ignore"):
+        tails = rounding * np.array(costs) / min(costs)
+    return np.minimum(np.array(levels, dtype=float), saturated_levels(np.array(means, dtype=float), tails)).tolist()
+
+
+def allocation_steps(
+    costs: list[float], means: list[float], levels: list[float], cost_cap: float, *, in_decimal: bool = False
+) -> float:
+    """About how many steps the marginal allocation over tables of `levels`
+    rows past stock 0, at `costs`, of pipelines of `means`, takes. Until
+    `saturation` it buys spares roughly in proportion to what they cost
+    together. From there the quotients are rounding residue, and it goes on
+    buying one item at a time, until the cap or every table ends: at most
+    as many spares as the rest of the cap buys, cheapest first. Then the
+    step crossing the cap."""
+    saturated = _saturated_levels(costs, means, levels, in_decimal=in_decimal)
+    saturated_steps, saturated_cost = sum(saturated), sum(c * s for c, s in zip(costs, saturated, strict=True))
+    if saturated_cost >= cost_cap:
+        return saturated_steps * cost_cap / saturated_cost + 1
+    rest = [level - low for level, low in zip(levels, saturated, strict=True)]
+    steps, left = saturated_steps, cost_cap - saturated_cost
+    for cost, level in sorted(zip(costs, rest, strict=True)):
+        bought = min(level, left / cost)
+        steps += bought
+        left -= bought * cost
+        if left <= 0:
+            break
+    return min(steps + 1, sum(levels))
+
+
+def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> float:
+    """An estimate of the elementary steps `analytic_efficient_solutions(
+    params, raised_precision=raised_precision)` takes, known without
+    running it: Model 1's `work` for each item's table, and the marginal
+    allocation's steps (`allocation_steps`), each forming every item's
+    quotient and writing every item's stock."""
+    tables = sum(
+        table_work(
+            as_work(item.max_stock_level + 1),
+            in_decimal=raised_precision_needed(_as_model_1(item), raised_precision=raised_precision),
+        )
         for item in params.items
     )
     steps = allocation_steps(
         [item.unit_cost for item in params.items],
         [item.arrival_rate * item.mean_repair_time for item in params.items],
-        sum(item.max_stock_level for item in params.items),
+        [as_work(item.max_stock_level) for item in params.items],
         params.cost_cap,
+        in_decimal=any(
+            raised_precision_needed(_as_model_1(item), raised_precision=raised_precision) for item in params.items
+        ),
     )
-    return tables + allocation_work(steps, len(params.items))
+    return finite_or_inf(tables + allocation_work(steps, len(params.items)))
 
 
 def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:

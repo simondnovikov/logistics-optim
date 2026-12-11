@@ -20,10 +20,11 @@ from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
     DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
-    TABLE_WORK,
+    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
+    finite_or_inf,
     table_work,
 )
 from ..single_base_single_lru.compute import (
@@ -54,23 +55,25 @@ def table_rows(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool =
 # The work of one restricted curve beyond its tables and its allocation (the
 # bases' pipeline moments, the curve's table, merging it into the best), in
 # the unit of Model 1's `work`
-CURVE_WORK = 1000.0
+CURVE_WORK = 2500.0
+# and of each base's table and allocation at one depot stock, beyond their rows
+BASE_WORK = 600.0
 
 
-def work(params: DepotMultiBaseSingleLRUInput) -> float:
-    """An estimate of the elementary steps `analytic_efficient_curve` takes,
-    known without running it. For each depot stock s_0 = 0..s^max, every
+def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
+    """An estimate of the elementary steps `analytic_efficient_curve(params,
+    raised_precision=raised_precision)` takes, known without running it. For each depot stock s_0 = 0..s^max, every
     base gets a table of s^max - s_0 + 1 rows (Model 1's `table_work`; a
     negative binomial one is about as long) and Model 2's allocation takes
     s^max - s_0 steps over the bases: the square of s^max times the
     number of bases."""
-    top = float(max_total_stock(params))
+    top = as_work(max_total_stock(params))
     bases = len(params.bases)
-    in_decimal = raised_precision_needed(params)
+    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     base_rows = (top + 1) * (top + 2) / 2
-    return (
+    return finite_or_inf(
         table_work(top + 1, in_decimal=in_decimal)
-        + (top + 1) * (CURVE_WORK + bases * TABLE_WORK)
+        + (top + 1) * (CURVE_WORK + bases * BASE_WORK)
         + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else 1.0)
         + allocation_work(top * (top + 1) / 2, bases)
     )

@@ -24,7 +24,6 @@ from ..depot_multi_base_single_lru.compute import (
 from ..single_base_multi_lru.compute import (
     allocation_steps,
     allocation_work,
-    average_spare_cost,
     efficient_solutions,
 )
 from ..single_base_single_lru.compute import (
@@ -32,9 +31,11 @@ from ..single_base_single_lru.compute import (
     DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
     TABLE_WORK,
+    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
+    finite_or_inf,
     table_work,
 )
 from ..single_base_single_lru.compute import (
@@ -57,10 +58,8 @@ def _tolerance(params: SingleBaseSingleLRUMultiSRUInput, unit_cost: float) -> fl
 def max_sru_stock(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, int]:
     """Each SRU's s_i^max: the most spares of it alone that cost at most
     `cost_cap`, allowing `COST_CAP_TOLERANCE` spares of the cheapest kind."""
-    return {
-        sru.sru_name: math.floor(params.cost_cap / sru.unit_cost + _tolerance(params, sru.unit_cost))
-        for sru in params.srus
-    }
+    allowance = COST_CAP_TOLERANCE * min(params.unit_cost, *(sru.unit_cost for sru in params.srus))
+    return {sru.sru_name: math.floor(params.cost_cap / sru.unit_cost + allowance / sru.unit_cost) for sru in params.srus}
 
 
 def lru_spares_within(params: SingleBaseSingleLRUMultiSRUInput, sru_cost: float) -> int:
@@ -92,25 +91,27 @@ CURVE_WORK = 300.0
 POINT_WORK = 2.0
 
 
-def work(params: SingleBaseSingleLRUMultiSRUInput) -> float:
-    """An estimate of the elementary steps `analytic_efficient_curve` takes,
-    known without running it: Model 1's table for each SRU up to s_i^max +
-    1; Model 2's allocation over them (`allocation_steps`), each step also
-    summing the SRUs' EBO_i and VBO_i; and for each SRU solution, the
-    LRU's table over the spares the rest of the cap buys, every row of
-    which is a point of the efficient curve. The k-th SRU solution is
-    taken to cost k times Model 2's `average_spare_cost` of the SRUs."""
-    in_decimal = raised_precision_needed(params)
-    levels = max_sru_stock(params)
-    costs = [sru.unit_cost for sru in params.srus]
-    means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
-    steps = allocation_steps(costs, means, sum(levels.values()), params.cost_cap)
-    # (steps + 1) curves, the k-th over the LRU spares the cap buys after k SRU spares, as a product, which
-    # overflows to infinity rather than to a difference of two
-    drop = average_spare_cost(costs, means) / params.unit_cost
-    lru_rows = max((steps + 1) * (params.cost_cap / params.unit_cost + 1 - drop * steps / 2), steps + 1)
-    return (
-        math.fsum(table_work(level + 2, in_decimal=in_decimal) for level in levels.values())
+def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> float:
+    """An estimate of the elementary steps `analytic_efficient_curve(params,
+    raised_precision=raised_precision)` takes, known without running it:
+    Model 1's table for each SRU up to s_i^max + 1; Model 2's allocation
+    over them for Model 2's `allocation_steps`, each step also summing the
+    SRUs' EBO_i and VBO_i; and for each SRU solution, the LRU's table over
+    the spares the rest of the cap buys, every row of which is a point of
+    the efficient curve. The SRU solutions' costs are taken to grow evenly
+    up to the cap."""
+    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
+    levels = [as_work(level) for level in max_sru_stock(params).values()]
+    steps = allocation_steps(
+        [sru.unit_cost for sru in params.srus],
+        [sru.arrival_rate * sru.mean_repair_time for sru in params.srus],
+        [level + 1 for level in levels],
+        params.cost_cap,
+        in_decimal=in_decimal,
+    )
+    lru_rows = (steps + 1) * (params.cost_cap / params.unit_cost / 2 + 1)
+    return finite_or_inf(
+        sum(table_work(level + 2, in_decimal=in_decimal) for level in levels)
         + 2 * allocation_work(steps, len(params.srus))
         + (steps + 1) * (CURVE_WORK + TABLE_WORK)
         + lru_rows * ((DECIMAL_ROW_WORK if in_decimal else 1.0) + POINT_WORK)
