@@ -145,6 +145,23 @@ def model_5(p: BaseModel) -> list[Variant]:
             False,
         ),
         ("no repair or transport time to the depot", p.model_copy(update={"mean_repair_time": 0.0, "transport_time_base_to_depot": 0.0, "cost_cap": p.cost_cap / 2}), False),
+        ("30 bases", variant(p.cost_cap, 30, 3, 1.0), False),
+        (
+            "unequal base prices",
+            p.model_copy(
+                update={
+                    "bases": [
+                        base.model_copy(update={"unit_cost": cost})
+                        for base, cost in zip(p.bases, [15_000.0, 61_000.0, 240_000.0], strict=True)
+                    ]
+                }
+            ),
+            False,
+        ),
+        # Model 4's bound on Step 2's points just below STEP_2_ROWS_COMPUTED (19,911),
+        # where Steps 1-2 are computed, and just above it (20,040), where they are not
+        ("Step 2 computed", p.model_copy(update={"cost_cap": 3.03e6}), False),
+        ("Step 2 not computed", p.model_copy(update={"cost_cap": 3.04e6}), False),
     ]
 
 
@@ -234,11 +251,11 @@ def random_variants(name: str, p: BaseModel) -> list[Variant]:
     variants = []
     while len(variants) < RANDOM_INPUTS:
         params, raised = random_input(name, p, rng), rng.random() < 0.2
-        if spec.work(params, raised_precision=raised) > RANDOM_WORK:
-            continue
         try:
             spec.precompute(None, params, raised_precision=raised)
         except ValueError:
+            continue
+        if spec.work(params, raised_precision=raised) > RANDOM_WORK:
             continue
         variants.append((f"random {len(variants)}", params, raised))
     return variants
@@ -324,8 +341,13 @@ def test_work_of_the_example_is_estimated_at_once(name):
 
     start = time.perf_counter()
     spec.work(params)
+    elapsed = time.perf_counter() - start
 
-    assert time.perf_counter() - start < 0.02
+    if name == "depot_multi_base_single_lru_multi_sru":
+        # computes Steps 1 and 2, as `table_rows` does: a fraction of the run
+        assert elapsed < fastest_of_three(name, params, False) / 2
+    else:
+        assert elapsed < 0.02
 
 
 def test_work_beyond_a_double_is_infinite_where_table_rows_is_not():
