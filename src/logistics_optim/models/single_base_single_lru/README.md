@@ -27,13 +27,12 @@ use the schemas and what each function computes.
   - `removal_rate`: `number_of_systems * utilization_per_system *
     removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled
     to 1,000 operating hours.
-
-  `arrival_rate_from_path(raw, path)` computes the rate, per day, from one
-  complete path (Model 3 uses it for its bases). When a row completes
-  several paths, `resolve()` uses the first in that order. `raw.path_checks()` records which paths were complete and which
-  was used (`info`), plus a `warning` for each other path whose arrival
-  rate is more than `PATHS_AGREE_WITHIN` (1%) of the used value away from
-  it, or cannot be computed at all.
+  - `arrival_rate_from_path(raw, path)` computes the rate, per day, from one
+    complete path (Model 3 uses it for its bases). When a row completes
+    several paths, `resolve()` uses the first in that order. `raw.path_checks()` records which paths were complete and which
+    was used (`info`), plus a `warning` for each other path whose arrival
+    rate is more than `PATHS_AGREE_WITHIN` (1%) of the used value away from
+    it, or cannot be computed at all.
 
 - `compute.py`:
   - `backorder_table(params, *, raised_precision=False, decimal_values=False)` — builds a table of backorder metrics (`p`,
