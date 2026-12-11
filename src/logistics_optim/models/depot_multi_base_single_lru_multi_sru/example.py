@@ -3,10 +3,13 @@
 bases, two giving fleet and reliability figures, the third its arrival rate
 directly, and an engine whose three SRUs are given as in Model 4: two by
 their share of the engine's failures, the third by its own arrival rate in
-another time unit. The SRUs' repair times are long against the engine's,
-and three days of transport from the depot keep enough engines in the
-bases' pipelines, so the lowest availability target (80%) needs spare
-engines at the depot and at every base, and spares of every SRU."""
+another time unit. A spare engine costs 61,000 at a base, 60,000 at the
+depot (`depot_unit_cost`) and 58,000 at the south base, which gives its
+own price; the other two bases leave theirs blank. The SRUs' repair times
+are long against the engine's, and three days of transport from the depot
+keep enough engines in the bases' pipelines, so the lowest availability
+target (80%) needs spare engines at the depot and at every base, and
+spares of every SRU."""
 
 from .raw_schema import (
     BaseRawInput,
@@ -16,10 +19,12 @@ from .raw_schema import (
 )
 
 EXAMPLE = DepotMultiBaseSingleLRUMultiSRURawInput(
-    items=[ItemRawInput(item_name="engine", unit_cost=60000.0, mean_repair_time=5.0)],
+    items=[ItemRawInput(item_name="engine", unit_cost=61000.0, mean_repair_time=5.0)],
     bases=[
         BaseRawInput(base_name="north", number_of_systems=16, utilization_per_system=6.0, mtbr_hours=120.0),
-        BaseRawInput(base_name="south", number_of_systems=12, utilization_per_system=6.0, mtbr_hours=120.0),
+        BaseRawInput(
+            base_name="south", number_of_systems=12, utilization_per_system=6.0, mtbr_hours=120.0, unit_cost=58000.0
+        ),
         BaseRawInput(base_name="east", arrival_rate=3.0, arrival_rate_time_unit="week"),
     ],
     srus=[
@@ -42,6 +47,7 @@ EXAMPLE = DepotMultiBaseSingleLRUMultiSRURawInput(
     transport_time_base_to_depot=2.0,
     transport_time_depot_to_base=72.0,
     transport_time_depot_to_base_unit="hour",
+    depot_unit_cost=60000.0,
     cost_cap=2_000_000.0,
     number_of_systems=36,
 )
