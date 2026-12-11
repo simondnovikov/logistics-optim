@@ -173,6 +173,38 @@ def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = Fal
     return params.max_stock_level + 1
 
 
+# The unit of every model's `work` estimate is one row of this recursion in
+# double precision. A row in `DECIMAL_DIGITS`-digit arithmetic, and building
+# the table around the rows, in that unit, measured on one machine:
+DECIMAL_ROW_WORK = 5.0
+TABLE_WORK = 250.0
+
+
+def as_work(count: int) -> float:
+    """`count` as a float, infinite beyond the range of one, so that an
+    estimate of work never raises on an input too large to compute."""
+    return float(count) if count <= sys.float_info.max else math.inf
+
+
+def finite_or_inf(work: float) -> float:
+    """`work`, infinite where its arithmetic made it NaN (an infinity less
+    another), so that a caller comparing it with a bound declines it."""
+    return math.inf if math.isnan(work) else work
+
+
+def table_work(rows: float, *, in_decimal: bool) -> float:
+    """The work of one `backorder_table` of `rows` rows."""
+    return TABLE_WORK + rows * (DECIMAL_ROW_WORK if in_decimal else 1.0)
+
+
+def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
+    """An estimate of the elementary steps `backorder_table(params,
+    raised_precision=raised_precision)` takes, known without running it:
+    its rows, each in the arithmetic it is run in."""
+    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
+    return finite_or_inf(table_work(as_work(table_rows(params)), in_decimal=in_decimal))
+
+
 def backorder_table(
     params: SingleBaseSingleLRUInput, *, raised_precision: bool = False, decimal_values: bool = False
 ) -> pd.DataFrame:

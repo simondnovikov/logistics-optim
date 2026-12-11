@@ -39,7 +39,12 @@ class ModelSpec:
     table can have when computed at that precision, known before the core
     table is computed, so a caller can decline a table it has no room for;
     pass the same `raised_precision` as to `core_table` (most models'
-    bound does not depend on it). `example` is one valid raw input, the one in the repository's
+    bound does not depend on it). `work(params, raised_precision=False)`
+    likewise bounds how many elementary steps computing it takes, so a
+    caller can decline a computation that would take too long. Its unit is
+    one row of Model 1's recursion in double precision: a run takes at
+    most a fixed number of seconds per unit, which `tests/test_work.py`
+    checks. `example` is one valid raw input, the one in the repository's
     `examples/<name>.xlsx`."""
 
     name: str
@@ -48,6 +53,7 @@ class ModelSpec:
     resolve: Callable[[Any], Any]
     core_table: Callable[..., pd.DataFrame]
     table_rows: Callable[..., int]
+    work: Callable[..., float]
     precompute: Callable[..., list[Check]]
     postcheck: Callable[..., list[Check]]
     availability_baskets: Callable[[pd.DataFrame, int, list[float]], pd.DataFrame]

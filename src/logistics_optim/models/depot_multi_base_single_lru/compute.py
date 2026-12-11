@@ -15,13 +15,17 @@ from decimal import Decimal, localcontext
 import pandas as pd
 
 from ...checks import Check, out_of_range
-from ..single_base_multi_lru.compute import efficient_solutions
+from ..single_base_multi_lru.compute import allocation_work, efficient_solutions
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
+    DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
+    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
+    finite_or_inf,
+    table_work,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -46,6 +50,39 @@ def table_rows(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool =
     """Rows `analytic_efficient_curve` will have, known without computing
     it: one per total stock level 0..s^max."""
     return max_total_stock(params) + 1
+
+
+# The work of one restricted curve beyond its tables and its allocation (the
+# bases' pipeline moments, the curve's table, merging it into the best), in
+# the unit of Model 1's `work`
+CURVE_WORK = 2500.0
+# and of each base's table and allocation at one depot stock, beyond their rows
+BASE_WORK = 600.0
+# of one point of the efficient curve, and of a row of a negative binomial table
+POINT_WORK = 3.0
+NEGATIVE_BINOMIAL_ROW_WORK = 2.0
+
+
+def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
+    """An upper bound, up to the constants measured for it, on the
+    elementary steps `analytic_efficient_curve(params,
+    raised_precision=raised_precision)` takes, known without running it.
+    For each depot stock s_0 = 0..s^max, every base gets a table of s^max -
+    s_0 + 1 rows (Model 1's `table_work`; a negative binomial one is about as
+    long) and Model 2's allocation takes at most s^max - s_0 + 2 steps over
+    them, each a point of the curve: the square of s^max times the number
+    of bases."""
+    top = as_work(max_total_stock(params))
+    bases = len(params.bases)
+    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
+    base_rows = (top + 1) * (top + 2) / 2
+    return finite_or_inf(
+        table_work(top + 1, in_decimal=in_decimal)
+        + (top + 1) * (CURVE_WORK + bases * BASE_WORK)
+        + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
+        + allocation_work(base_rows + top + 1, bases, in_decimal=in_decimal)
+        + base_rows * POINT_WORK
+    )
 
 
 def depot_arrival_rate(params: DepotMultiBaseSingleLRUInput) -> float:

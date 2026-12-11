@@ -1,0 +1,398 @@
+import math
+import random
+import time
+from collections.abc import Callable
+
+import pytest
+from pydantic import BaseModel
+
+from logistics_optim.models.depot_multi_base_single_lru.schema import Base
+from logistics_optim.models.depot_multi_base_single_lru_multi_sru.schema import (
+    Base as Model5Base,
+)
+from logistics_optim.models.single_base_multi_lru.schema import LRUItem
+from logistics_optim.models.single_base_single_lru_multi_sru.schema import SRU
+from logistics_optim.registry import get_model, list_models
+
+# `work` is an upper bound: a run takes at most C_MAX seconds per unit of it on
+# the development machine (where a unit, a row of Model 1's recursion, takes
+# about UNIT), with a margin for timer noise; faster machines stay further below
+UNIT = 2.5e-6
+C_MAX = 2 * UNIT
+
+Variant = tuple[str, BaseModel, bool]
+
+# SRUs whose shortage probabilities run out (cheap) or are left (dear) long
+# before the cap: Step 1 then goes on buying the cheap one at quotients of
+# rounding residue, one solution per spare
+RESIDUE_SRUS = [
+    SRU(sru_name="cheap", arrival_rate=0.1, mean_repair_time=1.0, unit_cost=0.025),
+    SRU(sru_name="dear", arrival_rate=1.0, mean_repair_time=10.0, unit_cost=1.0),
+]
+
+
+def model_1(p: BaseModel) -> list[Variant]:
+    return [
+        ("example", p, False),
+        ("100k rows", p.model_copy(update={"max_stock_level": 100_000}), False),
+        ("decimal, pipeline mean 600", p.model_copy(update={"max_stock_level": 30_000, "arrival_rate": 60.0}), False),
+        ("raised precision", p.model_copy(update={"max_stock_level": 30_000}), True),
+    ]
+
+
+def model_2(p: BaseModel) -> list[Variant]:
+    def items(count: int, scale: int) -> list[BaseModel]:
+        return [
+            p.items[i % 3].model_copy(
+                update={"item_name": f"i{i}", "max_stock_level": p.items[i % 3].max_stock_level * scale}
+            )
+            for i in range(count)
+        ]
+
+    # many cheap items run out of shortage probability long before the cap
+    cheap = [
+        LRUItem(item_name=f"c{i}", arrival_rate=0.01, mean_repair_time=1.0, unit_cost=0.001, max_stock_level=60)
+        for i in range(30)
+    ]
+    dear = LRUItem(item_name="dear", arrival_rate=40.0, mean_repair_time=10.0, unit_cost=1000.0, max_stock_level=10)
+    # one cheap item with a long pipeline bought first, among many dear ones
+    long = LRUItem(item_name="long", arrival_rate=1.0, mean_repair_time=300.0, unit_cost=1.0, max_stock_level=450)
+    dears = [
+        LRUItem(item_name=f"d{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1e6, max_stock_level=5)
+        for i in range(60)
+    ]
+    return [
+        ("example", p, False),
+        ("3 items", p.model_copy(update={"items": items(3, 50), "cost_cap": 3e7}), False),
+        ("24 items", p.model_copy(update={"items": items(24, 10), "cost_cap": 5e6}), False),
+        ("raised precision", p.model_copy(update={"items": items(3, 30), "cost_cap": 2e7}), True),
+        ("residue", p.model_copy(update={"items": [*cheap, dear], "cost_cap": 1e4 + 30 * 60 * 0.001}), False),
+        ("one cheap, 60 dear", p.model_copy(update={"items": [long, *dears], "cost_cap": 300.0}), False),
+        ("example's items x 150", p.model_copy(update={"items": items(150, 1), "cost_cap": 3e4}), False),
+    ]
+
+
+def model_3(p: BaseModel) -> list[Variant]:
+    def bases(count: int) -> list[Base]:
+        return [Base(base_name=f"b{i}", arrival_rate=p.bases[i % 3].arrival_rate) for i in range(count)]
+
+    return [
+        ("example", p, False),
+        ("12 bases, metric", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap / 3, "approximation": "metric"}), False),
+        ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap / 5}), False),
+        ("raised precision", p.model_copy(update={"cost_cap": p.cost_cap / 2}), True),
+    ]
+
+
+def model_4(p: BaseModel) -> list[Variant]:
+    def srus(count: int) -> list[BaseModel]:
+        return [p.srus[i % 3].model_copy(update={"sru_name": f"s{i}"}) for i in range(count)]
+
+    return [
+        ("example", p, False),
+        ("20 SRUs", p.model_copy(update={"srus": srus(20), "cost_cap": 1e6}), False),
+        ("200 SRUs", p.model_copy(update={"srus": srus(200), "cost_cap": 5e4}), False),
+        ("raised precision", p.model_copy(update={"srus": srus(3), "cost_cap": 5e5}), True),
+        ("residue", p.model_copy(update={"srus": RESIDUE_SRUS, "cost_cap": 52.0, "unit_cost": 1e3}), False),
+    ]
+
+
+def model_5(p: BaseModel) -> list[Variant]:
+    def variant(cost_cap: float, bases: int, srus: int, lru_cost: float) -> BaseModel:
+        return p.model_copy(
+            update={
+                # the fleet's arrival rate kept as it is
+                "bases": [
+                    Model5Base(
+                        base_name=f"b{i}",
+                        arrival_rate=p.bases[i % 3].arrival_rate * 3 / bases,
+                        unit_cost=p.bases[i % 3].unit_cost * lru_cost,
+                    )
+                    for i in range(bases)
+                ],
+                "srus": [p.srus[i % 3].model_copy(update={"sru_name": f"s{i}"}) for i in range(srus)],
+                "cost_cap": cost_cap,
+                "depot_unit_cost": p.depot_unit_cost * lru_cost,
+            }
+        )
+
+    residue = p.model_copy(
+        update={
+            "srus": RESIDUE_SRUS,
+            "cost_cap": 48.0,
+            "depot_unit_cost": 1e3,
+            "bases": [Model5Base(base_name="b0", arrival_rate=1.1, unit_cost=1e3)],
+        }
+    )
+    return [
+        ("example", p, False),
+        ("12 bases", variant(7e5, 12, 3, 1.0), False),
+        # far past where the depot's backorders vanish, where most of Step 2 is efficient
+        ("cheap LRU", variant(1.5e6, 3, 3, 0.5), False),
+        ("raised precision", variant(5e5, 3, 3, 1.0), True),
+        ("residue", residue, False),
+        # bases far cheaper than the depot and the SRUs, whose prices set the allowance on the cap
+        (
+            "cheap bases",
+            p.model_copy(
+                update={
+                    "bases": [base.model_copy(update={"unit_cost": 1.0}) for base in p.bases],
+                    "depot_unit_cost": 1.9e13,
+                    "srus": [sru.model_copy(update={"unit_cost": 1.9e13}) for sru in p.srus],
+                    "cost_cap": 1.0,
+                }
+            ),
+            False,
+        ),
+        ("no repair or transport time to the depot", p.model_copy(update={"mean_repair_time": 0.0, "transport_time_base_to_depot": 0.0, "cost_cap": p.cost_cap / 2}), False),
+    ]
+
+
+VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
+    "single_base_single_lru": model_1,
+    "single_base_multi_lru": model_2,
+    "depot_multi_base_single_lru": model_3,
+    "single_base_single_lru_multi_sru": model_4,
+    "depot_multi_base_single_lru_multi_sru": model_5,
+}
+
+
+def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
+    """An input of `name` with prices, rates and times spread over orders of magnitude."""
+
+    def spread(low: float, high: float) -> float:
+        return 10 ** rng.uniform(low, high)
+
+    if name == "single_base_single_lru":
+        return p.model_copy(
+            update={"arrival_rate": spread(-2, 2), "mean_repair_time": spread(-1, 2), "max_stock_level": rng.randint(1, 10_000)}
+        )
+    if name == "single_base_multi_lru":
+        items = [
+            LRUItem(
+                item_name=f"i{j}",
+                arrival_rate=spread(-2, 1),
+                mean_repair_time=spread(-1, 2.5),
+                unit_cost=spread(0, 4),
+                max_stock_level=rng.randint(1, 2000),
+            )
+            for j in range(rng.randint(2, 40))
+        ]
+        return p.model_copy(update={"items": items, "cost_cap": spread(1, 6)})
+    if name == "depot_multi_base_single_lru":
+        bases = [Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7)) for j in range(rng.randint(1, 12))]
+        return p.model_copy(
+            update={
+                "bases": bases,
+                "unit_cost": spread(0, 3),
+                "cost_cap": spread(1, 4),
+                "mean_repair_time": spread(-1, 1.5),
+                "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+                "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+                "approximation": rng.choice(["metric", "vari-metric"]),
+            }
+        )
+    srus = [
+        SRU(sru_name=f"s{j}", arrival_rate=spread(-2, 0.5), mean_repair_time=spread(-1, 2.5), unit_cost=spread(-1, 4))
+        for j in range(rng.randint(1, 6))
+    ]
+    if name == "single_base_single_lru_multi_sru":
+        return p.model_copy(
+            update={
+                "srus": srus,
+                "unit_cost": spread(0, 4),
+                "mean_repair_time": spread(-1, 1.5),
+                "cost_cap": spread(1, 5),
+                "approximation": rng.choice(["metric", "vari-metric"]),
+            }
+        )
+    bases = [
+        Model5Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7), unit_cost=spread(0, 4))
+        for j in range(rng.randint(1, 6))
+    ]
+    return p.model_copy(
+        update={
+            "srus": srus,
+            "bases": bases,
+            "depot_unit_cost": spread(0, 4),
+            "mean_repair_time": rng.choice([0.0, spread(-1, 1.5)]),
+            "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+            "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+            "cost_cap": spread(1, 5),
+        }
+    )
+
+
+# random inputs per model, each with at most this much work, so that they run fast
+RANDOM_INPUTS = 15
+RANDOM_WORK = 3e4
+
+
+def random_variants(name: str, p: BaseModel) -> list[Variant]:
+    spec = get_model(name)
+    rng = random.Random(name)
+    variants = []
+    while len(variants) < RANDOM_INPUTS:
+        params, raised = random_input(name, p, rng), rng.random() < 0.2
+        if spec.work(params, raised_precision=raised) > RANDOM_WORK:
+            continue
+        try:
+            spec.precompute(None, params, raised_precision=raised)
+        except ValueError:
+            continue
+        variants.append((f"random {len(variants)}", params, raised))
+    return variants
+
+
+def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
+    spec = get_model(name)
+    timings = []
+    for _ in range(3):
+        start = time.perf_counter()
+        spec.core_table(params, raised_precision=raised)
+        timings.append(time.perf_counter() - start)
+    return min(timings)
+
+
+def test_every_model_has_timing_cases():
+    assert set(VARIANTS) == {spec.name for spec in list_models()}
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_work_bounds_the_run_time(name):
+    spec = get_model(name)
+    example = spec.resolve(spec.example)
+    above = []
+    for label, params, raised in [*VARIANTS[name](example), *random_variants(name, example)]:
+        seconds = fastest_of_three(name, params, raised)
+        work = spec.work(params, raised_precision=raised)
+        if not label.startswith("random"):
+            # how loose the bound is, as a run time over the actual one
+            print(f"{name}: {label}: {seconds:.3f} s, work x UNIT is {work * UNIT / seconds:.2g} times that")
+        if seconds > C_MAX * work:
+            # once more, in case another process held the machine for all three runs
+            seconds = min(seconds, fastest_of_three(name, params, raised))
+        if seconds > C_MAX * work:
+            above.append((label, seconds / work))
+    assert not above
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_work_of_a_huge_input_is_estimated_at_once(name):
+    spec = get_model(name)
+    params = spec.resolve(spec.example)
+    update = {"max_stock_level": 10**200} if name == "single_base_single_lru" else {"cost_cap": 1e200}
+    if name == "single_base_multi_lru":
+        update["items"] = [item.model_copy(update={"max_stock_level": 10**200}) for item in params.items]
+
+    start = time.perf_counter()
+    work = spec.work(params.model_copy(update=update))
+
+    assert time.perf_counter() - start < 0.1
+    assert work >= 1e200 and not math.isnan(work)
+
+
+SHEETS = {
+    "single_base_multi_lru": ("items", "item_name"),
+    "depot_multi_base_single_lru": ("bases", "base_name"),
+    "single_base_single_lru_multi_sru": ("srus", "sru_name"),
+    "depot_multi_base_single_lru_multi_sru": ("srus", "sru_name"),
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "sheet"),
+    [*((name, sheet) for name, (sheet, _) in SHEETS.items()), ("depot_multi_base_single_lru_multi_sru", "bases")],
+)
+def test_work_of_10000_rows_is_estimated_at_once(name, sheet):
+    spec = get_model(name)
+    params = spec.resolve(spec.example)
+    rows = getattr(params, sheet)
+    label = {"items": "item_name", "bases": "base_name", "srus": "sru_name"}[sheet]
+    many = [rows[i % len(rows)].model_copy(update={label: f"x{i}"}) for i in range(10_000)]
+
+    start = time.perf_counter()
+    spec.work(params.model_copy(update={sheet: many}))
+
+    assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_work_of_the_example_is_estimated_at_once(name):
+    spec = get_model(name)
+    params = spec.resolve(spec.example)
+
+    start = time.perf_counter()
+    spec.work(params)
+
+    assert time.perf_counter() - start < 0.02
+
+
+def test_work_beyond_a_double_is_infinite_where_table_rows_is_not():
+    spec = get_model("single_base_single_lru")
+    params = spec.resolve(spec.example).model_copy(update={"max_stock_level": 10**400})
+
+    assert spec.table_rows(params) == 10**400 + 1
+    assert spec.work(params) == math.inf
+
+
+TINY = 1e-300
+ABSURD = {
+    "single_base_single_lru": [{"arrival_rate": 1e200, "mean_repair_time": 1e200}, {"max_stock_level": 10**400}],
+    "single_base_multi_lru": [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
+    "depot_multi_base_single_lru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
+    "single_base_single_lru_multi_sru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}, {"srus": TINY}],
+    "depot_multi_base_single_lru_multi_sru": [
+        {"cost_cap": 1.7e308},
+        {"depot_unit_cost": TINY},
+        {"srus": TINY},
+        {"mean_repair_time": 1e300},
+        {"srus": 1e200},
+    ],
+}
+
+
+def absurd(params: BaseModel, update: dict) -> BaseModel:
+    """`update` applied, where a value of `items` or `srus` is a price (or, for
+    an item, a stock level beyond a double), or for SRUs a rate and a time."""
+    rows = {}
+    for sheet in ("items", "srus"):
+        if sheet in update:
+            value = update.pop(sheet)
+            if value == 10**400:
+                change = {"max_stock_level": value}
+            elif value == 1e200:
+                change = {"arrival_rate": value, "mean_repair_time": value}
+            else:
+                change = {"unit_cost": value}
+            rows[sheet] = [row.model_copy(update=change) for row in getattr(params, sheet)]
+    return params.model_copy(update=update | rows)
+
+
+@pytest.mark.parametrize(("name", "update"), [(name, update) for name, updates in ABSURD.items() for update in updates])
+def test_work_is_never_nan_and_raises_only_where_table_rows_does(name, update):
+    spec = get_model(name)
+    params = absurd(spec.resolve(spec.example), dict(update))
+    try:
+        spec.table_rows(params)
+    except (ValueError, OverflowError):
+        return
+
+    work = spec.work(params)
+
+    assert work >= 0 and not math.isnan(work)
+
+
+def test_work_of_a_depot_with_no_time_does_not_raise():
+    spec = get_model("depot_multi_base_single_lru_multi_sru")
+    params = spec.resolve(spec.example).model_copy(update={"mean_repair_time": 0.0, "transport_time_base_to_depot": 0.0})
+
+    assert 0 < spec.work(params) < math.inf
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+def test_raised_precision_adds_work(name):
+    spec = get_model(name)
+    params = spec.resolve(spec.example)
+
+    assert spec.work(params, raised_precision=True) > spec.work(params)

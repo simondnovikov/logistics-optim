@@ -6,6 +6,7 @@ equations (2.1)-(2.11), Steps 0-2 of the Marginal Allocation Algorithm.
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal, localcontext
 
 import pandas as pd
@@ -13,10 +14,14 @@ import pandas as pd
 from ...checks import Check, out_of_range
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
+    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     check_computable,
     decimal_context,
+    finite_or_inf,
+    raised_precision_needed,
+    table_work,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -40,6 +45,85 @@ def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = Fals
     """The most rows `analytic_efficient_solutions` can have, known without
     computing it: one step per stock level of every item, and step 0."""
     return sum(item.max_stock_level for item in params.items) + 1
+
+
+# The work of one step of the marginal allocation, and of each item's quotient
+# and stock within it, in the unit of Model 1's `work`; a quotient of `Decimal`s
+# costs `DECIMAL_QUOTIENT_WORK`
+STEP_WORK = 5.0
+QUOTIENT_WORK = 5.5
+DECIMAL_QUOTIENT_WORK = 6.0
+# and of a run however small
+RUN_WORK = 1000.0
+
+
+def allocation_work(steps: float, items: int, *, in_decimal: bool = False) -> float:
+    """The work of `efficient_solutions` taking `steps` steps over `items`
+    item tables (of `Decimal`s if `in_decimal`): every step forms the
+    quotient of every item still in play and writes every item's stock."""
+    return steps * (STEP_WORK + (DECIMAL_QUOTIENT_WORK if in_decimal else QUOTIENT_WORK) * items)
+
+
+def _units_within(budget: float, price: float, level: float) -> float:
+    quotient = budget / price
+    if quotient >= level:
+        return level
+    return float(math.floor(quotient)) if 0 < quotient < math.inf else 0.0
+
+
+def allocation_steps(costs: list[float], levels: list[float], cost_cap: float) -> float:
+    """At most how many steps `efficient_solutions` takes over tables of
+    `levels` stock levels past 0, at `costs`. Each step buys one unit and
+    every step but the last ends below `cost_cap`, so all but the last buy
+    no more units than the cap pays for when the cheapest are bought first;
+    and no more than the tables hold."""
+    return min(sum_over_states(costs, levels, cost_cap, (1.0, 0.0, 0.0)) - 1, sum(levels) + 1)
+
+
+def sum_over_states(
+    costs: list[float], levels: list[float], budget: float, polynomial: tuple[float, float, float]
+) -> float:
+    """An upper bound on a + b B + c B^2 (`polynomial`, none of them
+    negative) summed over the states of a sequence of one-unit purchases
+    of items at `costs`, each at most its `levels`, made while the cost is
+    within `budget`, B being the budget left at a state (0 if none). The
+    state after k purchases has bought k units, so it has at most `budget`
+    less the k cheapest units' cost left; that sum is taken cheapest first,
+    in closed form per price, plus two states with nothing left: the one
+    crossing `budget`, and one within a rounding tolerance of it."""
+    a, b, c = polynomial
+
+    def at(left: float) -> float:
+        return a + b * left + c * left * left
+
+    total, left = 0.0, budget
+    for price, level in sorted(zip(costs, levels, strict=True)):
+        units = _units_within(left, price, level)
+        if units > 0:
+            # the states before each of these purchases, the last of them with `last` left
+            last = left - price * (units - 1)
+            total += (
+                units * a
+                + b * (units * last + price * units * (units - 1) / 2)
+                + c * (units * last * last + last * price * units * (units - 1) + price**2 * (units - 1) * units * (2 * units - 1) / 6)
+            )
+            left -= price * units
+        if units < level or not left > 0:
+            break
+    return total + at(max(left, 0.0)) + 2 * at(0.0)
+
+
+def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> float:
+    """An upper bound, up to the constants measured for it, on the
+    elementary steps `analytic_efficient_solutions(params,
+    raised_precision=raised_precision)` takes, known without running it:
+    Model 1's `table_work` for each item's table, and `allocation_work`
+    for at most `allocation_steps` steps."""
+    in_decimal = [raised_precision_needed(_as_model_1(item), raised_precision=raised_precision) for item in params.items]
+    levels = [as_work(item.max_stock_level) for item in params.items]
+    tables = sum(table_work(level + 1, in_decimal=decimal) for level, decimal in zip(levels, in_decimal, strict=True))
+    steps = allocation_steps([item.unit_cost for item in params.items], levels, params.cost_cap)
+    return finite_or_inf(RUN_WORK + tables + allocation_work(steps, len(params.items), in_decimal=raised_precision))
 
 
 def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:

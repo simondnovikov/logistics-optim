@@ -20,22 +20,34 @@ from ..depot_multi_base_single_lru.compute import (
     empty_pipeline_table,
 )
 from ..depot_multi_base_single_lru.schema import DEPOT
-from ..single_base_multi_lru.compute import efficient_solutions
+from ..single_base_multi_lru.compute import (
+    allocation_work,
+    efficient_solutions,
+    sum_over_states,
+)
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
+    DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
+    TABLE_WORK,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
+    finite_or_inf,
 )
 from ..single_base_single_lru.raw_schema import PATHS_AGREE_WITHIN
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
 from ..single_base_single_lru_multi_sru.compute import (
+    CURVE_SRU_WORK,
+    POINT_SRU_WORK,
+    POINT_WORK,
     basket_for_availability_targets,  # noqa: F401 - re-exported, the same table shape
     efficient_curve,
     lru_spares_within,
+    sru_levels,
     sru_steps,
     sru_tables,
+    step_1_work,
 )
 from ..single_base_single_lru_multi_sru.compute import (
     table_rows as _workshop_table_rows,
@@ -103,6 +115,64 @@ def table_rows(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision
 
 def _most_base_spares(params: DepotMultiBaseSingleLRUMultiSRUInput, budget: float) -> int:
     return max(base_spares_within(params, budget).values())
+
+
+# In the unit of Model 1's `work`: the work of one of Step 2's curves (one
+# SRU solution's depot table and curve) beyond the table's rows, and of one of
+# Step 3's curves beyond its tables, its allocation and its points; each also
+# more per base and per SRU column (`CURVE_SRU_WORK`, Model 4's)
+DEPOT_CURVE_WORK = 1000.0
+CURVE_WORK = 1500.0
+CURVE_BASE_WORK = 60.0
+
+
+def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> float:
+    """An upper bound, up to the constants measured for it, on the
+    elementary steps `analytic_efficient_curve(params,
+    raised_precision=raised_precision)` takes, known without running it.
+    Step 1 is Model 4's `step_1_work` on `workshop_input`. Each SRU solution,
+    with B of the cap left, gets a depot table of at most B / c_00 + 2
+    rows, each a point of Step 2. Step 3 is bounded by giving every one of
+    those points a curve, not only the efficient ones: with b left after
+    its depot stock, base tables of at most (b + `cost_cap_allowance`) /
+    c_0j + 3 rows and Model 2's allocation over them for at most b / min
+    c_0j + 3 steps, each a point.
+    Summed over a depot table, b falls by c_00 a row, so that sum is
+    quadratic in B; Model 2's `sum_over_states` bounds its sum over the SRU
+    solutions."""
+    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
+    row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
+    bases, srus = len(params.bases), len(params.srus)
+    columns = bases + srus
+    point = POINT_WORK + POINT_SRU_WORK * columns
+    base_costs = [base.unit_cost for base in params.bases]
+    cheapest = min(base_costs)
+    step = allocation_work(1.0, bases, in_decimal=in_decimal) + point
+    # one of Step 3's curves at b left: fixed + per_budget * b; a base's table
+    # also holds the rows `cost_cap_allowance` adds, at the depot's and SRUs' prices
+    fixed = (
+        CURVE_WORK
+        + CURVE_SRU_WORK * columns
+        + bases * (CURVE_BASE_WORK + TABLE_WORK + 3 * row_work)
+        + row_work * cost_cap_allowance(params) * sum(1 / cost for cost in base_costs)
+        + 3 * step
+    )
+    per_budget = row_work * sum(1 / cost for cost in base_costs) + step / cheapest
+    # a point of Step 2 with its curve, and the sum over a depot table at B left of
+    # (fixed + per_budget * b): at most B / c_00 + 2 rows, and b, falling by c_00 a
+    # row while not negative, summed over them at most B^2 / (2 c_00) + B
+    depot_cost = params.depot_unit_cost
+    each = fixed + row_work + point
+    polynomial = (
+        DEPOT_CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * each,
+        each / depot_cost + per_budget,
+        per_budget / (2 * depot_cost),
+    )
+    workshop = workshop_input(params)
+    costs, levels = sru_levels(workshop)
+    return finite_or_inf(
+        step_1_work(workshop, in_decimal=in_decimal) + sum_over_states(costs, levels, params.cost_cap, polynomial)
+    )
 
 
 def pipeline_means(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[str, float]:

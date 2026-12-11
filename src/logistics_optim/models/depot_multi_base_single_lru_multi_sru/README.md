@@ -133,6 +133,28 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
     - With one price at the depot and every base, a cost is a total LRU
       stock, so Model 4's bound holds as well, and the lower of the two
       is given.
+- `work(params, *, raised_precision=False)` — an upper bound on the
+  elementary steps `analytic_efficient_curve` takes at that precision, in
+  Model 1's unit, known without running it:
+    - Step 1 is Model 4's `step_1_work` on `workshop_input`.
+    - Each SRU solution, with B of the cap left, gets `DEPOT_CURVE_WORK`
+      (1,000) and a depot table of at most B / c_00 + 2 rows, each a point
+      of Step 2.
+    - Step 3 is bounded by giving every point of Step 2 a curve, not only
+      the efficient ones: with b left after its depot stock, `CURVE_WORK`
+      (1,500), `CURVE_BASE_WORK` (60) per base, base tables of at most
+      (b + `cost_cap_allowance`) / c_0j + 3 rows, and Model 2's
+      allocation over them for at most b / min c_0j + 3 steps, each a
+      point. The allowance, a billionth of the cheapest of the depot's
+      and the SRUs' prices, adds many rows only where those prices are
+      far above the bases'.
+    - Summed over a depot table, b falls by c_00 a row, so that sum is
+      quadratic in B; Model 2's `sum_over_states` bounds its sum over the
+      SRU solutions.
+
+  As only some of Step 2's points are efficient, the bound is far above
+  the run: on the example and the inputs of `tests/test_work.py`, 20 to
+  100 times.
 - `sru_solutions(params, *, raised_precision=False)` — Step 1: Model 4's
   `sru_steps` on `workshop_input`, every SRU solution whose cost is within
   the cap, with Model 4's `sru_solutions` columns (index `sru_step`).

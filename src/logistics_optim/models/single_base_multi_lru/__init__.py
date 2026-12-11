@@ -18,6 +18,7 @@ from .compute import (
     postcheck,
     precompute,
     table_rows,
+    work,
 )
 from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_stock_levels_by_item
@@ -31,6 +32,7 @@ SPEC = ModelSpec(
     resolve=resolve,
     core_table=analytic_efficient_solutions,
     table_rows=table_rows,
+    work=work,
     precompute=precompute,
     postcheck=postcheck,
     availability_baskets=basket_for_availability_targets,
@@ -55,4 +57,5 @@ __all__ = [
     "precompute",
     "resolve",
     "table_rows",
+    "work",
 ]
