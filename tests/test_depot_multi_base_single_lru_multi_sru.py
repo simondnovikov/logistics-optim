@@ -410,7 +410,8 @@ def test_raised_precision_agrees_with_doubles():
 
 
 def test_precompute_records_every_path_double_precision_and_metric():
-    given = raw()
+    given = raw(depot_unit_cost=90.0, cost_cap=500.0)
+    given.bases[0].unit_cost = 120.0
     checks = precompute(given, resolve(given))
 
     assert [(check.item, check.level) for check in checks] == [
@@ -418,13 +419,35 @@ def test_precompute_records_every_path_double_precision_and_metric():
         ("south", "info"),
         ("blade", "info"),
         ("pump", "info"),
+        ("south", "info"),
         ("all", "info"),
         ("all", "info"),
     ]
     assert checks[2].decision == "It is taken from the share path: 0.375 per day."
-    assert checks[4].finding.startswith("The mean number of units in every pipeline is at most 500 (the largest, depot's")
-    assert checks[5].finding == "The approximation is metric, the only one the source gives for this model."
+    assert (checks[4].finding, checks[4].decision) == (
+        "No unit_cost was given for this base.",
+        "The item's unit_cost, 100, is used.",
+    )
+    assert checks[5].finding.startswith("The mean number of units in every pipeline is at most 500 (the largest, depot's")
+    assert checks[6].finding == "The approximation is metric, the only one the source gives for this model."
     assert precompute(None, small(), raised_precision=True)[0].finding == "Raised precision was requested."
+
+
+def test_precompute_records_the_prices_and_the_cost_cap_taken_by_default():
+    given = raw()
+    params = resolve(given)
+
+    defaults = [check for check in precompute(given, params) if check.finding.startswith("No ")]
+
+    assert [(check.item, check.finding) for check in defaults] == [
+        ("depot", "No depot_unit_cost was given."),
+        ("north", "No unit_cost was given for this base."),
+        ("south", "No unit_cost was given for this base."),
+        ("all", "No cost_cap was given."),
+    ]
+    assert defaults[0].decision == "The item's unit_cost, 100, is used."
+    assert defaults[3].decision.startswith(f"cost_cap is {params.cost_cap:g}: Model 1's default horizon")
+    assert {check.level for check in defaults} == {"info"}
 
 
 def test_precompute_warns_when_the_srus_do_not_add_up_to_the_bases():
@@ -519,6 +542,22 @@ def test_postcheck_flags_backorders_going_up_with_the_base_stock_on_one_curve():
     assert [check.level for check in postcheck(params, analytic_efficient_curve(params))] == ["info"]
 
 
+def test_postcheck_with_one_price_flags_a_rise_with_the_total_lru_stock_across_curves():
+    params = small()
+    table = analytic_efficient_curve(params)
+    curve = table[table["sru_step"] == 0]
+    zero = curve.index[(curve["stock_level_depot"] == 0) & (curve["stock_level_n"] + curve["stock_level_s"] == 0)][0]
+    one = curve.index[(curve["stock_level_depot"] == 1) & (curve["stock_level_n"] + curve["stock_level_s"] == 0)][0]
+    table.loc[one, "expected_backorders"] = table.loc[zero, "expected_backorders"] + 0.5
+
+    (check,) = postcheck(params, table)
+
+    assert check.finding == (
+        f"expected_backorders goes up with the LRU stock in 1 of {len(table)} rows, the first at SRU solution 0 "
+        "and LRU stock 1."
+    )
+
+
 def test_an_lru_pipeline_at_the_depot_with_no_mean_is_empty_and_flagged():
     params = small(repair_time=0.0, to_depot=0.0)
 
@@ -566,6 +605,29 @@ def test_table_rows_bounds_the_table(monkeypatch, cost_cap, base_costs, step_2_c
         monkeypatch.setattr(compute, "STEP_2_ROWS_COMPUTED", 0)
 
     assert len(analytic_efficient_curve(params)) <= table_rows(params)
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_table_rows_bounds_the_table_at_the_precision_it_is_computed_in(raised_precision):
+    """On this input, which of Step 2's points are efficient differs
+    between doubles and decimals, and raised precision has more rows."""
+    params = DepotMultiBaseSingleLRUMultiSRUInput(
+        depot_unit_cost=1.0,
+        mean_repair_time=0.3,
+        transport_time_base_to_depot=0.5,
+        transport_time_depot_to_base=0.1,
+        bases=[Base(base_name="b0", arrival_rate=0.3, unit_cost=0.7)],
+        srus=[
+            SRU(sru_name="s0", arrival_rate=0.5, mean_repair_time=1.0, unit_cost=1.0),
+            SRU(sru_name="s1", arrival_rate=0.5, mean_repair_time=0.5, unit_cost=1.0),
+        ],
+        cost_cap=15.0,
+    )
+
+    rows = len(analytic_efficient_curve(params, raised_precision=raised_precision))
+
+    assert rows <= table_rows(params, raised_precision=raised_precision)
+    assert len(analytic_efficient_curve(params, raised_precision=True)) > table_rows(params)
 
 
 def test_table_rows_with_unequal_prices_is_the_curves_of_step_2s_efficient_solutions():

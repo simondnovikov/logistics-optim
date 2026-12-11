@@ -112,23 +112,27 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
 - `workshop_input(params)` — the depot's workshop as Model 4's input, for
   Steps 1 and 2: the LRU (named `depot`) at the depot's price, with
   `depot_time` as its repair time, the SRUs and the cost cap, under METRIC.
-- `table_rows(params)` — an upper bound on the rows of
-  `analytic_efficient_curve`, computed without Step 3. The table has at
-  most one row per SRU solution and cost, and Step 3 gives each of Step
-  2's efficient solutions a curve of at most one row per spare that the
-  rest of the cap buys at the cheapest base. When Model 4's `table_rows`
-  on `workshop_input`, a bound on Step 2's points, is at most
-  `STEP_2_ROWS_COMPUTED` (20,000, about a second of Step 2), Step 2 is
-  computed and those curves counted; above it, every point of Step 2 is
-  counted with a curve as long as the whole cap buys, which is far
-  looser. With one price at the depot and every base, a cost is a total
-  LRU stock, so Model 4's bound holds as well, and the lower of the two
-  is given. Where Step 2 is computed, it raises `check_computable`'s
-  `ValueError`. Step 2's efficient solutions are those of the run in its
-  default arithmetic: a run asked for at raised precision when it is not
-  needed can find a point on Step 2's boundary within rounding that the
-  double run did not, and one more curve. On the example the bound is
-  1,931 for 1,566 rows.
+- `table_rows(params, *, raised_precision=False)` — an upper bound on the
+  rows of `analytic_efficient_curve(params,
+  raised_precision=raised_precision)`, computed without Step 3. The table
+  has at most one row per SRU solution and cost, and Step 3 gives each of
+  Step 2's efficient solutions a curve of at most one row per spare that
+  the rest of the cap buys at the cheapest base.
+    - When Model 4's `table_rows` on `workshop_input`, a bound on Step 2's
+      points, is at most `STEP_2_ROWS_COMPUTED` (20,000, about a second of
+      Step 2), `table_rows` computes Steps 1 and 2, at the precision
+      given, and counts those curves. Which of Step 2's points are
+      efficient can differ between doubles and decimals within rounding,
+      so pass the precision the table will be computed in. Computing Step
+      2 raises `check_computable`'s `ValueError` where it applies. On the
+      example the bound is 1,931 for 1,566 rows.
+    - Above that, nothing is computed: every point of Step 2 is counted
+      with a curve as long as the whole cap buys, which is far looser. On
+      the example's input with a cap of 3.1 million (Model 4's bound
+      20,823) it is 1,124,442 for 2,749 rows.
+    - With one price at the depot and every base, a cost is a total LRU
+      stock, so Model 4's bound holds as well, and the lower of the two
+      is given.
 - `sru_solutions(params, *, raised_precision=False)` — Step 1: Model 4's
   `sru_steps` on `workshop_input`, every SRU solution whose cost is within
   the cap, with Model 4's `sru_solutions` columns (index `sru_step`).
@@ -218,7 +222,7 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
 
 The efficient curve is the source's heuristic, which the source says gives
 a very good approximation in most cases without proving it. Enumerating
-every stock of small cases shows it can miss efficient solutions in two
+every stock of small cases shows it can miss efficient solutions in three
 ways:
 
 - In Step 1, as in Model 4: with unequal SRU costs, Model 2's marginal
@@ -269,7 +273,7 @@ smaller than the exponential of minus that mean.
   raises `ValueError` naming the depot, the SRU or the base, before
   anything is computed. `analytic_efficient_curve`, `restricted_curves`,
   `depot_curves`, `sru_solutions` and `precompute` call it.
-- The table has at most a row per SRU solution and total LRU stock, but
+- The table has at most a row per SRU solution and cost, but
   the work grows with the number of Step 2's efficient solutions times
   the LRU spares left for each, and with the number of bases, each of
   which gets its own table for each of those solutions: the example's
@@ -284,7 +288,10 @@ smaller than the exponential of minus that mean.
 has them, each base's Model 1 input path check and each SRU's Model 4 path
 checks. It gives a `warning` when the SRUs' arrival rates add up to more
 than 1% away from the bases': the bases' sum is used as the workshop's
-arrival rate, and each SRU's own rate for its pipeline. Then a `warning`
+arrival rate, and each SRU's own rate for its pipeline. It records as
+`info` each price of a spare LRU left blank, at the depot or at a base,
+and taken from the item's `unit_cost`, and a `cost_cap` left blank with
+the value it was given. Then a `warning`
 for each pipeline whose largest mean is above 500, or one `info` check
 saying the computation runs in doubles or, when asked, in decimal; and an
 `info` check naming the approximation, METRIC.
@@ -298,6 +305,9 @@ for each of:
   curves (one SRU solution and depot stock): with prices that differ,
   more LRU stock elsewhere can cost more and back order more, so only
   one curve is compared;
+- with one price at the depot and every base, `expected_backorders` going
+  up with the total LRU stock on one SRU solution's curve, where each row
+  is the least backorders at its total LRU stock;
 - rows where the depot's pipeline was taken as empty;
 - rows where the bases' pipelines were taken as empty.
 

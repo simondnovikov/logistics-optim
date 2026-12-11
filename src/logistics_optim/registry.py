@@ -35,9 +35,11 @@ class ModelSpec:
     what the table shows that its reader has to know). All three take
     `raised_precision=True` to compute the same equations in more digits,
     which a postcheck finding may suggest (`Check.suggests_raised_precision`).
-    `table_rows(params)` is the most rows the core table can have, known
-    without computing it, so a caller can decline a table it has no room
-    for. `example` is one valid raw input, the one in the repository's
+    `table_rows(params, raised_precision=False)` is the most rows the core
+    table can have when computed at that precision, known before the core
+    table is computed, so a caller can decline a table it has no room for;
+    pass the same `raised_precision` as to `core_table` (most models'
+    bound does not depend on it). `example` is one valid raw input, the one in the repository's
     `examples/<name>.xlsx`."""
 
     name: str
@@ -45,7 +47,7 @@ class ModelSpec:
     final_input: type[BaseModel]
     resolve: Callable[[Any], Any]
     core_table: Callable[..., pd.DataFrame]
-    table_rows: Callable[[Any], int]
+    table_rows: Callable[..., int]
     precompute: Callable[..., list[Check]]
     postcheck: Callable[..., list[Check]]
     availability_baskets: Callable[[pd.DataFrame, int, list[float]], pd.DataFrame]

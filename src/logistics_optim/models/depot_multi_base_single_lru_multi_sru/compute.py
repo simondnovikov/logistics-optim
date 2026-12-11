@@ -72,7 +72,7 @@ def workshop_input(params: DepotMultiBaseSingleLRUMultiSRUInput) -> SingleBaseSi
     )
 
 
-def table_rows(params: DepotMultiBaseSingleLRUMultiSRUInput) -> int:
+def table_rows(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_efficient_curve` can have, known without
     computing Step 3. It has at most one row per SRU solution and cost, and
     Step 3 gives each of Step 2's efficient solutions a curve of at most one
@@ -80,14 +80,16 @@ def table_rows(params: DepotMultiBaseSingleLRUMultiSRUInput) -> int:
     With Model 4's bound on Step 2's points (`workshop_input`) at most
     `STEP_2_ROWS_COMPUTED`, Step 2 is computed and its efficient solutions'
     curves counted; above it, every point of Step 2 is given a curve as
-    long as the whole cap allows. With one LRU price everywhere a cost is a
-    total LRU stock, and Model 4's bound holds too. `ValueError` where Step
-    2 is computed and `check_computable` refuses."""
+    long as the whole cap allows, which is far looser. Step 2 is computed
+    at the precision the run uses: which of its points are efficient can
+    differ within rounding. With one LRU price everywhere a cost is a total
+    LRU stock, and Model 4's bound holds too. `ValueError` where Step 2 is
+    computed and `check_computable` refuses."""
     step_2_rows = _workshop_table_rows(workshop_input(params))
     if step_2_rows > STEP_2_ROWS_COMPUTED:
         bound = step_2_rows * (_most_base_spares(params, params.cost_cap) + 1)
     else:
-        step_2 = depot_solutions(params)
+        step_2 = depot_solutions(params, raised_precision=raised_precision)
         efficient = step_2[step_2["efficient"]]
         bound = sum(
             _most_base_spares(params, params.cost_cap - _sru_cost(params, row) - params.depot_unit_cost * row[DEPOT_STOCK])
@@ -141,11 +143,13 @@ def precompute(
 ) -> list[Check]:
     """How this input's table will be computed, as a record: the bases' and
     the SRUs' input paths, whether the SRUs' rates add up to the LRU's,
+    the prices and the cost cap taken by default,
     the arithmetic and the pipeline distributions. `ValueError` if it
     cannot be computed at all (`check_computable`)."""
     check_computable(params)
     return [
         *_path_checks(raw, params),
+        *_default_checks(raw, params),
         *_precision_checks(params, raised_precision=raised_precision),
         _approximation_check(),
     ]
@@ -166,6 +170,41 @@ def _path_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -> l
                 "The bases' sum is used as the LRU's arrival rate at the workshop, and each SRU's own rate for its "
                 "pipeline; check the bases' and the SRUs' rates or shares.",
                 "warning",
+            )
+        )
+    return checks
+
+
+def _default_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -> list[Check]:
+    items = getattr(raw, "items", None)
+    if not items:
+        return []
+    unit_cost = items[0].unit_cost
+    checks = []
+    if raw.depot_unit_cost is None:
+        checks.append(
+            Check("precompute", DEPOT, "No depot_unit_cost was given.", f"The item's unit_cost, {unit_cost:g}, is used.", "info")
+        )
+    checks += [
+        Check(
+            "precompute",
+            base.base_name,
+            "No unit_cost was given for this base.",
+            f"The item's unit_cost, {unit_cost:g}, is used.",
+            "info",
+        )
+        for base in raw.bases
+        if base.unit_cost is None
+    ]
+    if raw.cost_cap is None:
+        checks.append(
+            Check(
+                "precompute",
+                "all",
+                "No cost_cap was given.",
+                f"cost_cap is {params.cost_cap:g}: Model 1's default horizon of spare LRUs for the whole fleet's "
+                "pipeline with no stock anywhere, each at the dearest price of a spare LRU.",
+                "info",
             )
         )
     return checks
@@ -230,8 +269,10 @@ def postcheck(
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
     below zero, expected backorders that go up with the base stock on one
-    of Step 3's curves (one SRU solution and depot stock), and the rows
-    where a pipeline was taken as empty, with what would remove them."""
+    of Step 3's curves (one SRU solution and depot stock) or, with one LRU
+    price everywhere, with the total LRU stock on one SRU solution's curve,
+    and the rows where a pipeline was taken as empty, with what would
+    remove them."""
     findings = out_of_range(
         table,
         {
@@ -250,6 +291,17 @@ def postcheck(
             f"{len(table)} rows, the first at SRU solution {int(first['sru_step'])}, depot stock "
             f"{int(first[DEPOT_STOCK])} and base stock {int(first['base_stock'])}."
         )
+    if len({params.depot_unit_cost, *(base.unit_cost for base in params.bases)}) == 1:
+        # with one price, each row is the least backorders at its SRU solution and total LRU stock
+        lru_stock = base_stock + table[DEPOT_STOCK]
+        by_stock = table.assign(lru_stock=lru_stock).sort_values(["sru_step", "lru_stock"], kind="stable")
+        rises = by_stock.groupby("sru_step")["expected_backorders"].diff() > 0
+        if rises.any():
+            first = by_stock.loc[rises[rises].index[0]]
+            findings.append(
+                f"expected_backorders goes up with the LRU stock in {int(rises.sum())} of {len(table)} rows, the "
+                f"first at SRU solution {int(first['sru_step'])} and LRU stock {int(first['lru_stock'])}."
+            )
     empty = table["depot_distribution"] == "empty"
     if empty.any():
         findings.append(
