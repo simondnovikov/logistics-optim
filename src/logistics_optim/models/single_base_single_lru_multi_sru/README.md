@@ -99,10 +99,9 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
       c_0 + 2 rows, each a point of the efficient curve (`POINT_WORK`, 3,
       and `POINT_SRU_WORK`, 0.5 per SRU column). Model 2's
       `sum_over_states` bounds the sum over the solutions.
-
-  With mixed SRU prices the bound can be several times the run: Step 1
-  buys the SRUs that cut backorders most per unit of cost first, where the
-  bound takes the cheapest first.
+    - With mixed SRU prices the bound can be several times the run: Step 1
+      buys the SRUs that cut backorders most per unit of cost first, where
+      the bound takes the cheapest first.
 - `lru_stock_column(params)` — the name of the LRU's stock column.
 - `lru_arrival_rate(params)` — the SRUs' arrival rates added up.
 - `sru_tables(params, *, raised_precision=False)` — Model 1's

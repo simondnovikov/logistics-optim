@@ -151,10 +151,9 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
     - Summed over a depot table, b falls by c_00 a row, so that sum is
       quadratic in B; Model 2's `sum_over_states` bounds its sum over the
       SRU solutions.
-
-  As only some of Step 2's points are efficient, the bound is far above
-  the run: on the example and the inputs of `tests/test_work.py`, 20 to
-  100 times.
+    - As only some of Step 2's points are efficient, the bound is far above
+      the run: on the example and the inputs of `tests/test_work.py`, 7 to
+      110 times.
 - `sru_solutions(params, *, raised_precision=False)` — Step 1: Model 4's
   `sru_steps` on `workshop_input`, every SRU solution whose cost is within
   the cap, with Model 4's `sru_solutions` columns (index `sru_step`).
