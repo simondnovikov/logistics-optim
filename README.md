@@ -42,7 +42,7 @@ model's README documents them.
 elementary steps computing the core table takes, in one unit for every
 model: a row of Model 1's recursion in double precision. Each model counts
 what its computation can at most do and weighs each count by a constant
-measured on one machine. Models 1 to 4 and 7 count from the input alone,
+measured on one machine. Models 1 to 4, 6 and 7 count from the input alone,
 in closed form. Model 5 may compute the first two of its three steps, as its
 `table_rows` does, and only where a bound on them is at most 2,000,000
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
@@ -52,7 +52,7 @@ inputs built to be slow) runs took up to about 4 microseconds per unit,
 and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model: about 1 to 2 times for Models 1 and 3, up
+bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6, up
 to about 6 times for Model 2, up to about 15 times for Model 4, about 1.3
 to 2.5 times for Model 7, and for Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
@@ -91,11 +91,12 @@ target. The row it finds is the cheapest among the table's rows, which
 are what the model's own algorithm computed: in Model 2 those are the
 steps of an allocation by total expected backorders, not every stock.
 
-- **Models 1, 3, 4 and 5** have one LRU installed once on every system, so
+- **Models 1, 3, 4, 5 and 6** have one LRU installed once on every system, so
   every backorder is an empty slot on a system of its own, and the column
   is `1 - expected_backorders / number_of_systems`
-  (`logistics_optim.availability.single_lru_availability`). In Models 3
-  and 5 `expected_backorders` is the bases' backorders added up and
+  (`logistics_optim.availability.single_lru_availability`). In Models 3,
+  5 and 6 `expected_backorders` is the bases' backorders added up (in
+  Model 6 under lateral supply) and
   `number_of_systems` the whole fleet; in Models 4 and 5 an SRU or depot
   backorder delays resupply and holds down no system of its own.
   - The formula counts every backorder as a system down, so it is the
@@ -109,7 +110,7 @@ steps of an allocation by total expected backorders, not every stock.
     target is found at s = 4, where the share of systems up reaches it at
     s = 3. At `lambda * T = 20`, N = 40 the gap is about 1e-6 with no
     stock.
-  - In Models 3 and 5 the limit is per base: a base's backorders hold down
+  - In Models 3, 5 and 6 the limit is per base: a base's backorders hold down
     only that base's systems, so the gap is set by each base's fleet. A base of 2 systems with a pipeline of mean
     3 and no stock, in a fleet of 100 whose other bases have none, gives
     0.970 against 0.982. The bases' own fleet sizes are not kept after
@@ -169,9 +170,9 @@ one per sheet (no file I/O — read and write the frames however you like):
 - `to_frames(raw)` / `from_frames(frames)` — the conversion itself.
 
 A `list` field of the raw input becomes a sheet with one row per element
-(Model 2: `items`; Model 3: `items`, `bases`; Model 4: `items`, `srus`;
+(Model 2: `items`; Models 3 and 6: `items`, `bases`; Model 4: `items`, `srus`;
 Model 5: `items`, `bases`, `srus`); the remaining fields are the columns of
-a single-row sheet (Models 1 and 7: `items`, Models 2 to 5: `settings`). A sheet that lists the same
+a single-row sheet (Models 1 and 7: `items`, Models 2 to 6: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
 schema defaults; sheet and column names are matched ignoring case and
