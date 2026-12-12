@@ -68,7 +68,7 @@ class ItemRawInput(BaseModel):
         gt=0,
         description=(
             "Defect arrivals over the fleet per arrival_rate_time_unit, if known; taken as not driven by flying "
-            "hours (use factor 1)."
+            "hours (use factor 1) unless mtbr_hours or removals_per_1000_hours is also given."
         ),
     )
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
@@ -153,6 +153,13 @@ class ApplicationRawInput(BaseModel):
 
 def _repeated(names: list[str]) -> list[str]:
     return sorted(name for name, count in Counter(names).items() if count > 1)
+
+
+def per_flying_hour(item: ItemRawInput, sheets: dict[str, list] | None = None) -> bool:
+    """Whether any complete path for the item's arrival rate counts it per
+    flying hour, whichever path gives the rate: the data then says that its
+    demand follows flying hours."""
+    return any(path in PER_HOUR_PATHS for path in complete_paths(item, "arrival_rate", sheets))
 
 
 class AircraftAvailabilityRawInput(BaseModel):
@@ -300,6 +307,19 @@ class AircraftAvailabilityRawInput(BaseModel):
                     "info",
                 )
             )
+            hourly = [path for path in (used, *others) if path in PER_HOUR_PATHS]
+            if hourly and used not in PER_HOUR_PATHS:
+                checks.append(
+                    Check(
+                        "precompute",
+                        item.item_name,
+                        f"The {used} path gives the arrival rate, and the {', '.join(hourly)} path counts it per "
+                        "flying hour.",
+                        "Its demand is taken as driven by flying hours: its backorders fall on the subtypes by the "
+                        "hours they fly (use factors).",
+                        "info",
+                    )
+                )
             for other in others:
                 try:
                     other_rate = self.arrival_rate_from_path(item, other)
@@ -359,7 +379,7 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
                 "unit_cost": item.unit_cost,
                 "max_stock_level": max_stock_level,
                 "stock_on_hand": item.stock_on_hand,
-                "demand_per_flying_hour": path in PER_HOUR_PATHS,
+                "demand_per_flying_hour": per_flying_hour(item, raw.sheets()),
             }
         )
     cost_cap = raw.cost_cap

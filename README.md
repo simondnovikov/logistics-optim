@@ -54,7 +54,9 @@ bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a call
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model: about 1 to 2 times for Models 1 and 3, up
 to about 6 times for Model 2, up to about 15 times for Model 4, about 2 to
-18 times for Model 8 (the most at raised precision), and for
+20 times for Model 8 (the most at raised precision; its `work` also counts
+the item tables its `precompute` and `postcheck` compute again, and the
+three together took up to about 3.2 microseconds a unit), and for
 Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
 and up to about 140 times where it does not. It is `inf` for an input too

@@ -372,7 +372,10 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     elementary steps `analytic_shopping_list(params,
     raised_precision=raised_precision)` takes, known without running it:
     Model 1's `table_work` for each item's table, its levels from the stock
-    on hand with their applications, and the steps of the list."""
+    on hand with their applications, and the steps of the list. It also
+    counts the item tables `precompute` (up to the stock on hand) and
+    `postcheck` (up to `max_stock_level` at most) compute again, so that
+    it bounds the three together."""
     applications: dict[str, int] = defaultdict(int)
     for a in params.applications:
         applications[a.item_name] += 1
@@ -380,7 +383,9 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     tables = levels = 0.0
     for item in params.items:
         in_decimal = raised_precision_needed(_as_model_1(item), raised_precision=raised_precision)
-        tables += table_work(as_work(item.max_stock_level) + 1, in_decimal=in_decimal)
+        rows = as_work(item.max_stock_level) + 1
+        tables += 2 * table_work(rows, in_decimal=in_decimal)
+        tables += table_work(as_work(item.stock_on_hand) + 1, in_decimal=in_decimal)
         levels += as_work(item.max_stock_level - item.stock_on_hand + 1) * (
             LEVEL_WORK + APPLICATION_WORK * applications[item.item_name]
         )

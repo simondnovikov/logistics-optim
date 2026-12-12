@@ -220,6 +220,26 @@ def test_resolve_marks_only_the_flying_hour_paths_as_demand_per_flying_hour():
     assert factors["radar", "single_seat"] != 1.0
 
 
+
+def test_an_item_with_any_flying_hour_path_has_use_factors_whichever_path_gives_its_rate():
+    flown = resolve(EXAMPLE)
+    rate = next(i for i in flown.items if i.item_name == "hydraulic_pump").arrival_rate
+    items = [
+        item.model_copy(update={"arrival_rate": rate, "arrival_rate_time_unit": "day"})
+        if item.item_name == "hydraulic_pump"
+        else item
+        for item in EXAMPLE.items
+    ]
+    both = AircraftAvailabilityRawInput.model_validate(EXAMPLE.model_dump() | {"items": [i.model_dump() for i in items]})
+    params = resolve(both)
+
+    # the direct path comes first and gives the rate, but removals_per_1000_hours is complete too
+    pump = next(i for i in params.items if i.item_name == "hydraulic_pump")
+    assert pump.arrival_rate == pytest.approx(rate) and pump.demand_per_flying_hour
+    assert use_factors(params) == pytest.approx(use_factors(flown))
+    records = [c for c in precompute(both, params) if c.item == "hydraulic_pump" and "per flying hour" in c.finding]
+    assert len(records) == 1 and records[0].level == "info" and "use factors" in records[0].decision
+
 def test_every_row_is_the_product_formula_at_its_stock_levels(params):
     table = analytic_shopping_list(params)
 

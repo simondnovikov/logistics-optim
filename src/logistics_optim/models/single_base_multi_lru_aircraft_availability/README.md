@@ -44,20 +44,23 @@ All times in days.
 
 - `items` (`ItemRawInput`): the arrival rate in one of four ways
   (`INPUT_PATHS`, the first complete one used):
-  - `arrival_rate` directly. It is taken as not driven by flying hours:
-    `resolve()` sets `demand_per_flying_hour` to `False`, so its use
-    factors are 1. Give `mtbr_hours` or `removals_per_1000_hours` for an
-    item whose removals follow flying hours.
+  - `arrival_rate` directly.
   - `mtbr_hours`, flying hours between removals of one installed unit,
     with `subtypes.utilization_per_system`: the rate is the hours its
     installed units fly (the sum over its subtypes of `qpa *
     application_share * number_of_systems * utilization_per_system`) over
-    `mtbr_hours`. `demand_per_flying_hour` is `True`.
+    `mtbr_hours`.
   - `mtbr_calendar_time` of one installed unit, over the number of
-    installed units. `demand_per_flying_hour` is `False`.
+    installed units.
   - `removals_per_1000_hours` of one installed unit, with
     `subtypes.utilization_per_system`, on the same hours.
-    `demand_per_flying_hour` is `True`.
+
+  `resolve()` sets `demand_per_flying_hour` when any complete path for
+  the item is per flying hour (`mtbr_hours` or `removals_per_1000_hours`,
+  `per_flying_hour()`), whichever path gives the rate: the data then says
+  its demand follows flying hours. An item given only `arrival_rate` or
+  `mtbr_calendar_time` is taken as not driven by flying hours, and its
+  use factors are 1.
 
   The rates are per installed unit, so with `qpa` 1 per system: with one
   subtype, `qpa` 1 and share 1 these are Model 1's columns of the same
@@ -73,8 +76,10 @@ All times in days.
   every aircraft of every subtype; `resolve()` writes those rows out.
 - `cost_cap` defaults to the cost of buying every item from its stock on
   hand to its `max_stock_level`.
-- `path_checks()` records, per item, the path used and a warning for
-  another complete path more than 1% away; `number_of_systems` is a
+- `path_checks()` records, per item, the path used, an `info` check when
+  that path is not per flying hour but another complete one is (the item
+  then has use factors), and a warning for another complete path more
+  than 1% away; `number_of_systems` is a
   property, as on the final input.
 - Validation names the sheet: repeated item, subtype or application
   names, an application naming an item or subtype that is not there,
@@ -142,7 +147,10 @@ All times in days.
   and `max_stock_level`, and at most Model 2's `allocation_steps` under
   `cost_cap` (a step buys at least one unit), plus step 0.
 - `work(params, *, raised_precision=False)` — an upper bound in Model 1's
-  unit: `RUN_WORK` (1,000), Model 1's `table_work` per item, per stock
+  unit on the core table, `precompute` and `postcheck` together (the last
+  two compute item tables again): `RUN_WORK` (1,000), Model 1's
+  `table_work` per item three times (up to `max_stock_level` twice, up to
+  `stock_on_hand` once), per stock
   level from the stock on hand `LEVEL_WORK` (3) plus `APPLICATION_WORK`
   (0.5) per subtype the item is on (`DECIMAL_TIMES`, 30, times that at
   raised precision), and per step of the list (`allocation_steps`)
