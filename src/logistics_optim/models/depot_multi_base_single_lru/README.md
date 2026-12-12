@@ -134,12 +134,18 @@ sum.
   backorders. With `number_of_systems` it also has `availability`, right
   after `expected_backorders`: `1 - expected_backorders /
   number_of_systems`, the bases' backorders added up over the whole fleet
-  (`logistics_optim.availability.single_lru_availability`). That is the
-  expected fraction of systems up, because a system carries one LRU and
-  waits only for a spare at its own base: every base backorder holds down
-  one system of that base, and no two hold down the same one. It is below
-  zero where the expected backorders exceed the fleet, which the
-  pipelines, infinite-source, allow.
+  (`logistics_optim.availability.single_lru_availability`). A system
+  carries one LRU and waits only for a spare at its own base, so every
+  base backorder is an empty slot on a system of that base, and under the
+  source's infinite-source assumption this is the expected fraction of
+  systems up. A base's backorders can exceed its own systems, though, and
+  the formula still counts each as a system down: it is then below the
+  share of systems up (a base of 2 systems with a pipeline of mean 3 and
+  no stock, in a fleet of 100 whose other bases have no backorders: 0.970
+  against 0.982). The bases' own fleet sizes are not kept after
+  `resolve()`, so the table cannot show where this happens. It is below
+  zero where the expected backorders exceed the whole fleet; `postcheck`
+  warns there and keeps the values.
 - `basket_for_target` — re-exported unchanged from Model 1.
 - `basket_for_availability_targets(table, availability_targets)` — Model
   1's function of the same name on the full table's `availability`, with

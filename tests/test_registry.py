@@ -52,7 +52,11 @@ def test_spec_pointers_run_the_model_end_to_end(name):
     assert postchecked and all(check.stage == "postcheck" for check in postchecked)
 
     raised = spec.core_table(params, raised_precision=True)
-    assert [check.level for check in spec.postcheck(params, raised, raised_precision=True)] == ["info"]
+    # Models 4 and 5's examples have more expected backorders than systems at their cheapest rows
+    checks = spec.postcheck(params, raised, raised_precision=True)
+    below_zero = [check for check in checks if check.finding.startswith("availability is below 0")]
+    assert [check.level for check in checks if check not in below_zero] == ["info"]
+    assert (len(below_zero) == 1) == (raised["availability"] < 0).any()
 
     baskets = spec.availability_baskets(table, [0.80, 0.90, 0.95])
     assert list(baskets.index) == [0.80, 0.90, 0.95]

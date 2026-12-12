@@ -373,7 +373,6 @@ def test_availability_baskets_are_the_cheapest_solution_meeting_each_target():
 
     baskets = basket_for_availability_targets(table, [0.8, 0.9, 0.95])
 
-    assert (table["availability"] == 1 - table["expected_backorders"] / 24).all()
     for target, row in baskets.iterrows():
         meets = table[1 - table["expected_backorders"] / 24 >= target]
         assert row["solution"] == meets.index[0]
@@ -381,6 +380,18 @@ def test_availability_baskets_are_the_cheapest_solution_meeting_each_target():
         assert row["achieved_availability"] == table.loc[row["solution"], "availability"]
     assert "stock_level" not in baskets.columns
     assert baskets["cumulative_cost"].is_monotonic_increasing
+
+
+@pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
+def test_availability_is_the_fleet_less_the_lrus_backorders_summed_directly(approximation):
+    params = small(approximation).model_copy(update={"number_of_systems": 3})
+
+    table = analytic_efficient_curve(params)
+
+    for solution, row in table.iterrows():
+        direct = direct_lru_ebo(params, int(row["stock_level_item"]), stock_of(row, params))
+        assert row["availability"] == pytest.approx(1 - direct / 3, rel=1e-9, abs=1e-14), solution
+    assert "availability" not in analytic_efficient_curve(small(approximation)).columns
 
 
 def test_raised_precision_agrees_with_doubles():
@@ -400,10 +411,13 @@ def test_raised_precision_removes_the_residue_of_deep_sru_stocks():
     doubles = postcheck(params, analytic_efficient_curve(params))
     raised = analytic_efficient_curve(params, raised_precision=True)
 
+    # the example's cheapest row has more expected backorders than systems
+    assert doubles[-1].finding.startswith("availability is below 0 in 1 of ")
+    doubles = doubles[:-1]
     assert [check.level for check in doubles] == ["warning", "warning"]
     assert all(check.suggests_raised_precision for check in doubles)
     assert doubles[1].finding.startswith("sru_backorder_variance is not above sru_expected_backorders in ")
-    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
+    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info", "warning"]
 
 
 def test_precompute_records_double_precision_and_the_approximation():

@@ -272,12 +272,17 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
   `number_of_systems` it also has `availability`, right after
   `expected_backorders`: `1 - expected_backorders / number_of_systems`
   (`logistics_optim.availability.single_lru_availability`), the bases'
-  backorders (5.6) added up over the whole fleet. As in Model 3, that is
-  the expected fraction of systems up: a system carries one LRU and waits
-  only for a spare at its own base, so every base backorder holds down a
-  system of its own; depot and SRU backorders delay resupply and hold down
-  no system themselves. It is below zero where the expected backorders
-  exceed the fleet, which the pipelines, infinite-source, allow.
+  backorders (5.6) added up over the whole fleet. As in Model 3, a system
+  carries one LRU and waits only for a spare at its own base, so every
+  base backorder is an empty slot on a system of that base (depot and SRU
+  backorders delay resupply and hold down no system themselves), and
+  under the source's infinite-source assumption this is the expected
+  fraction of systems up. Where a base's backorders can exceed its own
+  systems, the formula still counts each as a system down and is below
+  the share of systems up; the bases' own fleet sizes are not kept after
+  `resolve()`, so the table cannot show where. It is below zero where the
+  expected backorders exceed the whole fleet; `postcheck` warns there and
+  keeps the values.
 - `basket_for_target` — re-exported unchanged from Model 1.
 - `basket_for_availability_targets(table, availability_targets)` — Model
   4's function, re-exported: for each target, the cheapest computed

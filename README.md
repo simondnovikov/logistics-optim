@@ -84,40 +84,60 @@ input gives `number_of_systems`. Without a fleet size there is no
 availability, and the column is left out rather than filled with NaN, so
 that a NaN in it always means what Model 2's does (below).
 `availability_baskets(table, targets)` reads the column: for each target,
-the first (cheapest) row whose availability is at least the target, with
-that availability as `achieved_availability`. It raises `ValueError` for a
-table without the column, or when no row reaches a target.
+the first row, in order of cost, whose availability is at least the
+target, with that availability as `achieved_availability`. It raises
+`ValueError` for a table without the column, or when no row reaches a
+target. The row it finds is the cheapest among the table's rows, which
+are what the model's own algorithm computed: in Model 2 those are the
+steps of an allocation by total expected backorders, not every stock.
 
 - **Models 1, 3, 4 and 5** have one LRU installed once on every system, so
-  every backorder is an empty slot on a system of its own and
-  `availability = 1 - expected_backorders / number_of_systems` exactly
+  every backorder is an empty slot on a system of its own, and the column
+  is `1 - expected_backorders / number_of_systems`
   (`logistics_optim.availability.single_lru_availability`). In Models 3
   and 5 `expected_backorders` is the bases' backorders added up and
-  `number_of_systems` the whole fleet; in Models 4 and 5 an SRU backorder
-  delays a repair and holds down no system of its own. The models'
-  pipelines are infinite-source (Poisson or negative binomial), so the
-  expected backorders can exceed `number_of_systems`, and the availability
-  is then below zero.
+  `number_of_systems` the whole fleet; in Models 4 and 5 an SRU or depot
+  backorder delays resupply and holds down no system of its own.
+  - This is the share of systems up under the models' infinite-source
+    assumption: the pipelines (Poisson or negative binomial) have no limit
+    on the units in them, so the backorders B can exceed the systems N
+    they hold down, and the formula counts each of them as a system down.
+    The share of systems up in the same pipeline, counting at most N of
+    them down, is `1 - E[min(B, N)] / N`, above the formula wherever B can
+    exceed N. Model 1 at `lambda * T = 3`, N = 2, no stock: -0.50 against
+    0.124.
+  - In Models 3 and 5 the limit is per base: a base's backorders hold down
+    only that base's systems. A base of 2 systems with a pipeline of mean
+    3 and no stock, in a fleet of 100 whose other bases have none, gives
+    0.970 against 0.982. The bases' own fleet sizes are not kept after
+    `resolve()`, so the table cannot show where this happens.
+  - The values are kept as the model gives them. Where the column is below
+    zero, `postcheck` adds a `warning`.
 - **Model 2** has several LRUs on every system, and two backorders on the
   same system hold down one system, so `1 - expected_backorders /
-  number_of_systems` would understate it. Its availability is the Aircraft
-  Availability Model's (O'Malley, T. J., *The Aircraft Availability Model:
-  Conceptual Framework and Mathematics*, LMI, 1983, DTIC ADA132927,
-  equations (2.1) and (2.5); Sherbrooke's form):
+  number_of_systems` would understate the systems up. Its availability is
+  the Aircraft Availability Model's (O'Malley, T. J., *The Aircraft
+  Availability Model: Conceptual Framework and Mathematics*, LMI, 1983,
+  DTIC ADA132927, equations (2.1) and (2.5); Sherbrooke's form):
   `prod_j (1 - EBO_j(s_j) / (N * Z_j)) ** Z_j` over the items j, with
   `N = number_of_systems` and `Z_j = 1`, one unit of every item on every
   system (`logistics_optim.availability.aircraft_availability`, which
-  takes other `Z_j` too). It assumes each item's backorders are spread at
-  random over the systems, independently of the other items' (the items'
-  pipelines are independent), and that no part is moved from one system
-  to another (no cannibalization). It is not from the source of Model 2's
-  allocation, which minimizes the total expected backorders and is
-  unchanged: the column is computed from the allocation's steps
-  afterwards. Where some item's expected backorders exceed
-  `number_of_systems`, the formula's factor `1 - EBO_j / N`, the
-  probability that a system has that item, would be negative, and a
-  product of two negative factors positive: the availability is NaN
-  there, and `postcheck` records those steps as `info`.
+  takes other `Z_j` too).
+  - It assumes each item's backorders are spread at random over the
+    systems, independently of the other items' (the items' pipelines are
+    independent), and that no part is moved from one system to another
+    (no cannibalization).
+  - The formula comes from O'Malley, not from the source of Model 2. That
+    source's allocation minimizes the total expected backorders and is
+    unchanged; the column only measures its steps. A target's basket is
+    therefore the first step of that allocation reaching it, and an
+    allocation by this availability itself (as in the Aircraft
+    Availability Model) can reach the same target for less.
+  - Where some item's expected backorders exceed `number_of_systems`, the
+    formula's factor `1 - EBO_j / N`, the probability that a system has
+    that item, would be negative, and a product of two negative factors
+    positive. The availability is NaN there, and `postcheck` warns about
+    those steps.
 
 ## Filling in a workbook by hand
 

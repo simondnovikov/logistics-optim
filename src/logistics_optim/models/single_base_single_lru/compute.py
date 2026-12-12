@@ -13,7 +13,12 @@ from typing import Any
 
 import pandas as pd
 
-from ...availability import insert_availability, single_lru_availability
+from ...availability import (
+    below_zero_checks,
+    in_range_check,
+    insert_availability,
+    single_lru_availability,
+)
 from ...checks import Check, out_of_range
 from .schema import SingleBaseSingleLRUInput
 
@@ -144,10 +149,11 @@ def postcheck(
     params: SingleBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
-    outside their valid range, with what would remove them."""
+    outside their valid range, with what would remove them, and an
+    availability below zero, which is the model's own (`below_zero_checks`)."""
     findings = out_of_range(table, _BOUNDS)
     if not findings:
-        return [Check("postcheck", params.item_name, "Every value is within its valid range.", "", "info")]
+        return [in_range_check(table, params.item_name), *below_zero_checks(table, params.item_name)]
     lam_t = params.arrival_rate * params.mean_repair_time
     beyond = f"read entries beyond stock level {default_max_stock_level(lam_t)} as zero, or lower max_stock_level"
     if raised_precision_needed(params, raised_precision=raised_precision):
@@ -155,7 +161,8 @@ def postcheck(
             "These entries lie below what the recursion resolves even in "
             f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean; {beyond}."
         )
-        return [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
+        checks = [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
+        return checks + below_zero_checks(table, params.item_name)
     if params.max_stock_level > default_max_stock_level(lam_t):
         decision = (
             "This is rounding residue of the recursion. Computing this model at raised precision "
@@ -166,7 +173,8 @@ def postcheck(
             "This is rounding residue of double-precision arithmetic at stock levels where the true value is "
             f"close to its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
         )
-    return [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
+    checks = [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
+    return checks + below_zero_checks(table, params.item_name)
 
 
 def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> int:
@@ -309,16 +317,20 @@ def basket_for_target(
 
 
 def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
-    """Cheapest basket for each of several availability targets (e.g. [0.8,
-    0.9, 0.95]), one row per target: the first row of `table` whose
+    """A basket for each of several availability targets (e.g. [0.8, 0.9,
+    0.95]), one row per target: the first row of `table` whose
     `availability` column is at least the target, and that column's value
     as `achieved_availability`. Organizations typically think in these
     terms rather than in absolute EBO, so this is the usual entry point for
     target-driven basket selection.
 
     The column is each model's own (`number_of_systems` has to be given for
-    the table to have one); this function works on any table with
-    `availability` and `cumulative_cost` columns in order of cost.
+    the table to have one); this function works on any table with an
+    `availability` column whose rows are in order of cost. The first row
+    reaching a target is the cheapest basket only among the table's rows:
+    here every stock level, but in Model 2 the steps of an allocation made
+    by another measure (total expected backorders), where a stock off that
+    path can reach the target for less.
     """
     if "availability" not in table.columns:
         raise ValueError("the table has no availability column: its input gave no number_of_systems")

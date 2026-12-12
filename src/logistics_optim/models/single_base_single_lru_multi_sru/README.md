@@ -164,12 +164,15 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
   `number_of_systems` it also has `availability`, right after
   `expected_backorders`: `1 - expected_backorders / number_of_systems`
   (`logistics_optim.availability.single_lru_availability`), from the
-  LRU's backorders only. That is the expected fraction of systems up,
-  because a system carries one LRU: every LRU backorder holds down a
-  system of its own, while an SRU backorder delays the repair of an LRU
-  and holds down no system itself. It is below zero where the LRU's
-  expected backorders exceed the fleet, which the pipelines,
-  infinite-source, allow.
+  LRU's backorders only: a system carries one LRU, so every LRU backorder
+  is an empty slot on a system of its own, while an SRU backorder delays
+  the repair of an LRU and holds down no system itself. Under the
+  source's infinite-source assumption this is the expected fraction of
+  systems up; where the LRU's backorders can exceed the systems the
+  formula still counts each as a system down, and is below the share of
+  systems up (as in Model 1). It is below zero where the expected
+  backorders exceed the fleet; `postcheck` warns there and keeps the
+  values.
 - `basket_for_target` — re-exported unchanged from Model 1.
 - `basket_for_availability_targets(table, availability_targets)` — Model
   1's function of the same name on the full table's `availability`, with

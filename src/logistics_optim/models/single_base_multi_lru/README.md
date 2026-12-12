@@ -44,7 +44,7 @@ computes.
     not see a running total that is wrong but still positive: at the
     default lengths it can end near `1e-13` where the true value is far
     smaller. When `availability` is NaN at some steps (below), one more
-    `info` check says at how many.
+    `warning` says at how many.
   - `table_rows(params, *, raised_precision=False)` — the most rows
     `analytic_efficient_solutions` can have, without computing it: step 0,
     and at most one step per stock level of every item and at most
@@ -105,9 +105,10 @@ computes.
     The formula assumes each item's backorders are spread at random over
     the systems, independently of the other items' (as the items'
     pipelines are), and that no part is moved from one system to another
-    (no cannibalization). It does not come from Section 2 of the paper,
-    whose allocation minimizes the total expected backorders: the
-    allocation is the paper's, and the column only evaluates its steps.
+    (no cannibalization). The formula comes from O'Malley, not from
+    Section 2 of the paper, whose allocation minimizes the total expected
+    backorders: the allocation is the paper's, and the column only
+    measures its steps.
     Where some item's expected backorders exceed `number_of_systems`, its
     factor `1 - EBO_j / N`, the probability that a system has the item,
     would be negative (and two such factors would make a positive product
@@ -124,7 +125,14 @@ computes.
   - `basket_for_availability_targets(table, availability_targets)` — Model
     1's function of the same name on the table's `availability`, with its
     output's `stock_level` column renamed to `step` (Model 2 has no single
-    scalar stock level; see the per-item columns on `table` instead).
+    scalar stock level; see the per-item columns on `table` instead). For
+    each target it is the first step of the paper's allocation (by total
+    expected backorders) that reaches it, not the cheapest stock that
+    does: the allocation does not aim at this availability, and a model
+    that allocates by the availability itself (the Aircraft Availability
+    Model's) can reach the same target for less. With three items of
+    `lambda_j * T_j` 3, 1 and 0.5 at costs 1, 5 and 2 and 4 systems, the
+    80% target's step costs 12, while stocks (4, 1, 1) reach it for 11.
 - `plots.py` — `plot_efficient_curve` re-exported unchanged from Model 1;
   `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
   cost, showing how the algorithm spreads the budget across items.

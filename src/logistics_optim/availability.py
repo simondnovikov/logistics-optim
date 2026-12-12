@@ -14,16 +14,54 @@ from collections.abc import Mapping
 import numpy as np
 import pandas as pd
 
+from .checks import Check
+
 
 def single_lru_availability(expected_backorders: pd.Series, number_of_systems: int) -> pd.Series:
     """`1 - expected_backorders / number_of_systems`, in the arithmetic of
-    `expected_backorders` (`Decimal`s in the active decimal context). The
-    expected fraction of systems up when each system has one unit of a
-    single LRU installed: a backorder is an empty slot, and with one slot
-    per system every backorder holds down a system of its own. Below zero
-    where the expected backorders exceed `number_of_systems`, which the
-    models' infinite-source pipelines allow."""
+    `expected_backorders` (`Decimal`s in the active decimal context). With
+    one unit of a single LRU installed on each system, a backorder is an
+    empty slot on a system of its own, so under the sources'
+    infinite-source assumption (a pipeline with no limit on the units in
+    it) this is the expected fraction of systems up. It counts every
+    backorder as a system down, also those beyond the systems there are to
+    hold down: wherever the backorders can exceed them it is below the
+    share of systems up, `1 - E[min(B, N)] / N`, and it falls below zero
+    where the expected backorders exceed `number_of_systems`."""
     return (1 - expected_backorders / number_of_systems).rename("availability")
+
+
+def in_range_check(table: pd.DataFrame, item: str) -> Check:
+    """The `info` postcheck saying that no value is out of its valid range,
+    leaving out `availability` when `below_zero_checks` reports it."""
+    if "availability" in table.columns and (table["availability"].astype(float) < 0).any():
+        return Check("postcheck", item, "Every value but availability is within its valid range.", "", "info")
+    return Check("postcheck", item, "Every value is within its valid range.", "", "info")
+
+
+def below_zero_checks(table: pd.DataFrame, item: str) -> list[Check]:
+    """A `warning` when `single_lru_availability` is below zero somewhere in
+    `table`: more expected backorders than systems."""
+    if "availability" not in table.columns:
+        return []
+    values = table["availability"].astype(float)
+    below = values[values < 0]
+    if below.empty:
+        return []
+    return [
+        Check(
+            "postcheck",
+            item,
+            f"availability is below 0 in {len(below)} of {len(values)} rows, the first at "
+            f"{table.index.name or 'row'} {below.index[0]}, the lowest {float(below.min())!r}: the expected "
+            "backorders exceed number_of_systems there.",
+            "The model's pipeline has no limit on the units in it, so its backorders can exceed the systems they "
+            "hold down, and 1 - expected_backorders / number_of_systems counts each of them as a system down. "
+            "The values are kept as the model gives them: they understate the share of systems up, there and "
+            "wherever the backorders can exceed the systems, and meet no availability target.",
+            "warning",
+        )
+    ]
 
 
 def aircraft_availability(
@@ -44,6 +82,9 @@ def aircraft_availability(
     formula takes EBO_j / (N Z_j) as the probability that a slot is
     empty."""
     quantity = quantity_per_system or {}
+    unknown = set(quantity) - set(item_backorders.columns)
+    if unknown:
+        raise ValueError(f"quantity_per_system names items that item_backorders has no column for: {sorted(unknown)}")
     per_system = np.array([quantity.get(column, 1) for column in item_backorders.columns], dtype=float)
     empty_share = item_backorders.astype(float).to_numpy() / (number_of_systems * per_system)
     factors = 1 - empty_share

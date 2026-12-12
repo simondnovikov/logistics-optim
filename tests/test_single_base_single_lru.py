@@ -391,6 +391,23 @@ def test_availability_is_the_fleet_less_its_expected_backorders(params, number_o
     assert (table.loc[0, "availability"] < 0) == (number_of_systems == 2)
 
 
+def test_postcheck_warns_where_availability_is_below_zero_and_keeps_the_values(params):
+    fleet = params.model_copy(update={"number_of_systems": 2})
+    table = backorder_table(fleet)
+
+    checks = postcheck(fleet, table)
+
+    in_range, below = checks
+    assert in_range.level == "info" and in_range.finding == "Every value but availability is within its valid range."
+    assert below.level == "warning" and not below.suggests_raised_precision
+    assert below.finding.startswith("availability is below 0 in 2 of 21 rows, the first at stock_level 0")
+    assert table.loc[0, "availability"] == pytest.approx(1 - 3 / 2)
+    roomy = params.model_copy(update={"number_of_systems": 4})
+    assert [check.finding for check in postcheck(roomy, backorder_table(roomy))] == [
+        "Every value is within its valid range."
+    ]
+
+
 def test_availability_is_left_out_without_a_fleet_size(params):
     assert "availability" not in backorder_table(params).columns
 

@@ -14,7 +14,12 @@ from decimal import Decimal
 import numpy as np
 import pandas as pd
 
-from ...availability import insert_availability, single_lru_availability
+from ...availability import (
+    below_zero_checks,
+    in_range_check,
+    insert_availability,
+    single_lru_availability,
+)
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
@@ -424,7 +429,8 @@ def postcheck(
     of Step 3's curves (one SRU solution and depot stock) or, with one LRU
     price everywhere, with the total LRU stock on one SRU solution's curve,
     and the rows where a pipeline was taken as empty, with what would
-    remove them."""
+    remove them; and an availability below zero, which is the model's own
+    (`below_zero_checks`)."""
     findings = out_of_range(
         table,
         {
@@ -469,18 +475,20 @@ def postcheck(
             "although they hold a small positive number of units."
         )
     if not findings:
-        return [Check("postcheck", "all", "Every value is within its valid range.", "", "info")]
+        return [in_range_check(table, "all"), *below_zero_checks(table, "all")]
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
             "read their values as zero, or lower cost_cap."
         )
-        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
+        checks = [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
+        return checks + below_zero_checks(table, "all")
     decision = (
         "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
         f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
     )
-    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
+    checks = [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
+    return checks + below_zero_checks(table, "all")
 
 
 def _sru_stock(params: DepotMultiBaseSingleLRUMultiSRUInput, row: pd.Series) -> dict[str, int]:

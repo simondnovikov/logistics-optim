@@ -170,7 +170,7 @@ def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_pr
     """What the computed table shows that its reader has to know: a running
     total or a quotient below zero, a total that goes up, or an
     availability outside [0, 1], with what would remove it; and the steps
-    without an availability (`aircraft_availability`'s NaN), as `info`."""
+    without an availability (`aircraft_availability`'s NaN)."""
     bounds = {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)}
     if "availability" in table.columns:
         bounds["availability"] = (0.0, 1.0)
@@ -214,8 +214,9 @@ def _undefined_availability(table: pd.DataFrame) -> list[Check]:
             f"{undefined.idxmax()}: there some item's expected backorders exceed number_of_systems. The "
             "availability formula takes an item's expected backorders over number_of_systems as the "
             "probability that a system is missing it, which cannot exceed 1.",
-            "These steps are given no availability, and no availability target is met at them.",
-            "info",
+            "These steps are given no availability, and no availability target is met at them. Buying "
+            "stock of the items short there moves past them.",
+            "warning",
         )
     ]
 
@@ -373,10 +374,15 @@ def optimal_solution(table: pd.DataFrame, backorder_cost: float) -> pd.Series:
 
 
 def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
-    """Same as Model 1's function of the same name, on the `availability`
-    column of `efficient_solutions` (the Aircraft Availability Model's), with
-    the output's `stock_level` column renamed to `step` — Model 2 doesn't
-    have a single scalar stock level (see the per-item
-    `stock_level_<item_name>` columns on `table` instead)."""
+    """Model 1's function of the same name on the `availability` column of
+    `efficient_solutions`, with the output's `stock_level` column renamed to
+    `step` — Model 2 doesn't have a single scalar stock level (see the
+    per-item `stock_level_<item_name>` columns on `table` instead).
+
+    For each target this is the first step of the source's allocation, which
+    minimizes total expected backorders, that reaches it, not the cheapest
+    stock that does: the availability is the Aircraft Availability Model's
+    (O'Malley 1983), not the source's measure, and a model that allocates
+    by that availability itself can reach the same target for less."""
     baskets = _basket_for_availability_targets(table, availability_targets)
     return baskets.rename(columns={"stock_level": "step"})

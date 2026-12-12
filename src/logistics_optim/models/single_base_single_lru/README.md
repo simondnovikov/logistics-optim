@@ -44,14 +44,18 @@ use the schemas and what each function computes.
     table. With `number_of_systems` it also has `availability`, right after
     `expected_backorders`: `1 - expected_backorders / number_of_systems`
     (`logistics_optim.availability.single_lru_availability`, in the
-    table's arithmetic). That is the expected fraction of systems up, not
-    waiting for a spare, because each system has one unit of the LRU
-    installed: a backorder is an empty slot, and with one slot per system
-    every backorder holds down a system of its own. The pipeline is
-    Poisson, with no limit on the units in it, so the expected backorders
-    can exceed `number_of_systems` (at `s` below `lambda * T -
-    number_of_systems`, roughly), and the availability is then below zero.
-    Without `number_of_systems` the column is left out. **Range and precision:** the recursion starts from
+    table's arithmetic). Each system has one unit of the LRU installed, so a
+    backorder is an empty slot on a system of its own, and under the
+    source's infinite-source assumption this is the expected fraction of
+    systems up. The pipeline is Poisson, with no limit on the units in it,
+    so the backorders B can exceed the N systems: the formula counts each
+    of them as a system down, and so is below the share of systems up
+    counting at most N, `1 - E[min(B, N)] / N`, wherever that can happen
+    (at `lambda * T = 3`, N = 2, s = 0: -0.50 against 0.124). It is below
+    zero where the expected backorders exceed `number_of_systems` (at `s`
+    below `lambda * T - number_of_systems`, roughly); `postcheck` warns
+    there and keeps the values. Without `number_of_systems` the column is
+    left out. **Range and precision:** the recursion starts from
     `exp(-arrival_rate * mean_repair_time)`.
     - Up to a product of `RAISED_PRECISION_ABOVE` (500) the recursion runs
       in doubles; its starting value stays a normal double up to about 708,
@@ -100,7 +104,11 @@ use the schemas and what each function computes.
     raised precision) that they are kept in decimal.
   - `default_max_stock_level(product)` — the horizon `resolve()` picks when
     none is given.
-  - `postcheck(params, table, *, raised_precision=False)` — one `warning`
+  - `postcheck(params, table, *, raised_precision=False)` — a `warning`
+    when `availability` is below zero (`logistics_optim.availability.below_zero_checks`:
+    more expected backorders than systems, kept as the model gives them,
+    the info check then saying every value but availability is in range),
+    and one `warning`
     per column with values outside its valid range (`p`, `shortage_prob`,
     `fill_rate` in [0, 1]; `expected_backorders`, `backorder_variance` at
     least 0), suggesting raised precision when the table was computed in
@@ -129,10 +137,12 @@ use the schemas and what each function computes.
   - `basket_for_availability_targets(table, availability_targets)` — the
     same idea in fleet-availability terms, for several targets at once (e.g.
     80/90/95%): for each, the first row whose `availability` is at least
-    the target, with that value as `achieved_availability`. It works on any
-    table with `availability` and `cumulative_cost` columns in order of
-    cost, which is how the other models reuse it; `ValueError` for a table
-    without `availability` or a target no row reaches.
+    the target, with that value as `achieved_availability`: here the
+    cheapest stock level that reaches it. It works on any table with an
+    `availability` column in order of cost, which is how the other models
+    reuse it; there it is the cheapest of the rows their algorithm
+    computed (Model 2: the first step of its allocation). `ValueError` for
+    a table without `availability` or a target no row reaches.
 - `plots.py` — `plot_efficient_curve` (cost vs. expected backorders, the
   classic METRIC tradeoff curve) and `plot_metrics_vs_stock` (`p`,
   `shortage_prob`, `expected_backorders`, `backorder_variance` vs. `s`,

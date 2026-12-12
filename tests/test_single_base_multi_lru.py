@@ -284,9 +284,32 @@ def test_availability_is_blank_where_an_item_has_more_expected_backorders_than_s
     assert blank.tolist() == engine_short.tolist()
     assert blank.iloc[0] and not blank.all()
     checks = postcheck(params, table)
-    assert [check.level for check in checks] == ["info", "info"]
+    assert [check.level for check in checks] == ["info", "warning"]
     assert f"blank in {int(blank.sum())} of {len(table)} steps" in checks[1].finding
     assert basket_for_availability_targets(table, [0.01]).iloc[0]["step"] > blank[blank].index[-1]
+
+
+def test_the_lookup_follows_the_allocation_not_the_cheapest_stock_reaching_the_target():
+    params = SingleBaseMultiLRUInput(
+        items=[
+            LRUItem(item_name="a", arrival_rate=1.0, mean_repair_time=3.0, unit_cost=1.0, max_stock_level=12),
+            LRUItem(item_name="b", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=5.0, max_stock_level=12),
+            LRUItem(item_name="c", arrival_rate=1.0, mean_repair_time=0.5, unit_cost=2.0, max_stock_level=12),
+        ],
+        cost_cap=200.0,
+        number_of_systems=4,
+    )
+    tables = item_tables(params)
+    stocks = list(itertools.product(range(13), repeat=3))
+    backorders = pd.DataFrame(
+        {name: tables[name]["expected_backorders"].loc[[s[i] for s in stocks]].to_numpy() for i, name in enumerate("abc")}
+    )
+    reaching = aircraft_availability(backorders, 4) >= 0.8
+    cheapest = min(s[0] * 1.0 + s[1] * 5.0 + s[2] * 2.0 for s, ok in zip(stocks, reaching, strict=True) if ok)
+
+    basket = basket_for_availability_targets(analytic_efficient_solutions(params), [0.8]).iloc[0]
+
+    assert (basket["cumulative_cost"], cheapest) == (12.0, 11.0)
 
 
 def test_aircraft_availability_takes_each_item_to_its_quantity_per_system():
@@ -298,6 +321,8 @@ def test_aircraft_availability_takes_each_item_to_its_quantity_per_system():
     assert availability.iloc[1] == 1.0
     assert math.isnan(availability.iloc[2])
     assert availability.name == "availability"
+    with pytest.raises(ValueError, match="no column for"):
+        aircraft_availability(backorders, 2, {"c": 2})
 
 
 def test_rejects_duplicate_item_names():
