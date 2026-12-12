@@ -17,6 +17,7 @@ from .compute import (
     optimal_solution,
     postcheck,
     precompute,
+    step_availability,
     table_rows,
     work,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "postcheck",
     "precompute",
     "resolve",
+    "step_availability",
     "table_rows",
     "work",
 ]

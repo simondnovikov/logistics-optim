@@ -95,25 +95,26 @@ The bounds and the table:
   `southwest_boundary`.
 - `analytic_lateral_curve(params, *, raised_precision=False)` —
   `lateral_curve` on Model 3's curve, `pooled_table` and
-  `interpolation_value`, plus `availability` when `number_of_systems` is
-  given; this is `SPEC.core_table`. The split of the stock at each row is
+  `interpolation_value`; this is `SPEC.core_table`. With
+  `number_of_systems` it also has `availability`, right after
+  `expected_backorders`: `logistics_optim.availability.single_lru_availability`
+  of the expected backorders under lateral supply, as in Model 3 (one LRU
+  per system). It counts every backorder as a system down, also those
+  beyond the systems there are, so wherever the backorders can exceed the
+  systems it understates the share of systems up, and it is below zero
+  where the expected backorders exceed `number_of_systems` (at no stock in
+  the example); `postcheck` warns about the latter. Model 3's curve is
+  computed without `number_of_systems`, so it adds no availability of its
+  own bound. The split of the stock at each row is
   Model 3's, chosen without lateral supply, as in the source's cases.
-- `availability(expected_backorders, number_of_systems)` —
-  `1 - expected_backorders / number_of_systems`, the expected fraction of
-  systems up with one LRU per system as long as the backorders cannot
-  exceed the systems. The model's pipeline has no limit on the units in
-  it, so they can: wherever they may, this understates the share of
-  systems up, and it is below zero where the expected backorders exceed
-  `number_of_systems` (at no stock in the example).
 - `split_expected_backorders(params, depot_stock, base_stocks)` — for one
   given split (`base_stocks` maps each base's name to its stock), a
   `Series` of the two bounds, F and the expected backorders under lateral
   supply: how the source evaluates each of its cases.
-- `basket_for_availability_targets(table, number_of_systems,
-  availability_targets)` — for each target, the cheapest row whose
-  `availability` meets it (computed from `number_of_systems` if the table
-  has no such column), with its `total_stock`. `basket_for_target` is
-  Model 1's, re-exported.
+- `basket_for_availability_targets(table, availability_targets)` — Model
+  3's, re-exported: for each target, the cheapest row whose `availability`
+  meets it, with its `total_stock`. `basket_for_target` is Model 1's,
+  re-exported.
 - `max_total_stock(params)` and `table_rows(params)` — Model 3's.
 - `work(params, *, raised_precision=False)` — Model 3's `work` for the
   upper bound, plus Model 1's `table_work` for the pooled table, plus
@@ -171,7 +172,8 @@ and with a short order and ship time it can come out below the pooled
 system. The interpolation is applied as given there, between the two
 values; the warning suggests reading `expected_backorders_without_laterals`
 (Model 3's result, with no fitted function) instead. With no finding it
-gives one `info` check.
+gives Model 3's `info` check (`in_range_check`); in every case it adds
+`below_zero_checks` of the availability.
 
 Time and memory are Model 3's, plus one Model 1 table.
 

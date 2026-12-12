@@ -37,8 +37,8 @@ arrival rates:
   its defects, `mean_repair_time` of one of its defect units (above 0) and
   `unit_cost` of one spare.
 - `cost_cap` — only solutions costing at most this are computed.
-- `number_of_systems` — optional fleet size across all bases, used only by
-  availability-target lookups.
+- `number_of_systems` — optional fleet size across all bases, used only for
+  the `availability` column and its target lookups.
 
 Base names and SRU names are each unique, no base shares a name with an
 SRU, and none is `depot`, since each names a stock column of the result.
@@ -268,13 +268,28 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
 - `analytic_efficient_curve(params, *, raised_precision=False)` —
   `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
   It has the columns of `base_curve` and `efficient`, and every solution
-  `restricted_curves` keeps, not only the efficient ones.
+  `restricted_curves` keeps, not only the efficient ones. With
+  `number_of_systems` it also has `availability`, right after
+  `expected_backorders`: `1 - expected_backorders / number_of_systems`
+  (`logistics_optim.availability.single_lru_availability`), the bases'
+  backorders (5.6) added up over the whole fleet. As in Model 3, a system
+  carries one LRU and waits only for a spare at its own base, so every
+  base backorder is an empty slot on a system of that base (depot and SRU
+  backorders delay resupply and hold down no system themselves), and the
+  formula counts every one as a system down. That is the share of systems
+  up only when no base's backorders exceed its own systems; the bases'
+  pipelines have no limit on the units in them, so they can at every
+  stock, and the column is below the share of systems up on every row, by
+  less as each base's fleet grows relative to its pipeline. The bases'
+  own fleet sizes are not kept after `resolve()`, so the table cannot
+  show by how much. It is below zero where the
+  expected backorders exceed the whole fleet; `postcheck` warns there and
+  keeps the values.
 - `basket_for_target` — re-exported unchanged from Model 1.
-- `basket_for_availability_targets(table, number_of_systems,
-  availability_targets)` — Model 4's function, re-exported: for each
-  target, the cheapest computed solution whose expected backorders at the
-  bases meet it, which need not be efficient, with its index as
-  `solution`.
+- `basket_for_availability_targets(table, availability_targets)` — Model
+  4's function, re-exported: for each target, the cheapest computed
+  solution whose `availability` meets it, which need not be efficient,
+  with its index as `solution`.
 
 The efficient curve is the source's heuristic, which the source says gives
 a very good approximation in most cases without proving it. Enumerating

@@ -79,6 +79,7 @@ def test_each_row_interpolates_between_model_3s_curve_and_the_pooled_system():
         table["cumulative_cost"].tolist(), table["expected_backorders"].tolist()
     )
     assert table["availability"].tolist() == pytest.approx((1 - table["expected_backorders"] / 10).tolist())
+    assert table.columns[table.columns.get_loc("expected_backorders") + 1] == "availability"
 
 
 def test_a_split_of_the_table_gives_its_row():
@@ -112,7 +113,7 @@ def test_the_example_needs_stock_everywhere_for_the_lowest_target_and_is_within_
     params = resolve(EXAMPLE)
     table = analytic_lateral_curve(params)
 
-    lowest = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.8]).iloc[0]
+    lowest = basket_for_availability_targets(table, [0.8]).iloc[0]
     checks = precompute(EXAMPLE, params)
 
     assert (lowest.filter(like="stock_level_") > 0).all()
@@ -123,14 +124,24 @@ def test_the_example_needs_stock_everywhere_for_the_lowest_target_and_is_within_
 def test_availability_baskets_are_the_cheapest_rows_meeting_each_target():
     table = analytic_lateral_curve(small())
 
-    baskets = basket_for_availability_targets(table, 10, [0.8, 0.95])
+    baskets = basket_for_availability_targets(table, [0.8, 0.95])
 
     for target, basket in baskets.iterrows():
         meeting = table.index[table["availability"] >= target]
         assert basket["total_stock"] == meeting[0]
         assert basket["achieved_availability"] >= target
-    without = table.drop(columns="availability")
-    assert basket_for_availability_targets(without, 10, [0.8, 0.95]).equals(baskets)
+
+
+def test_postcheck_warns_where_availability_is_below_zero():
+    # 4 units expected in the pipelines at no stock, against 2 systems
+    params = small().model_copy(update={"number_of_systems": 2})
+    table = analytic_lateral_curve(params)
+
+    checks = postcheck(params, table)
+
+    assert [check.level for check in checks] == ["info", "warning"]
+    assert checks[0].finding == "Every value but availability is within its valid range."
+    assert checks[1].finding.startswith("availability is below 0 in ")
 
 
 def test_without_a_fleet_size_there_is_no_availability_column():
@@ -383,7 +394,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     params = resolve(raw_input)
     table = analytic_lateral_curve(params)
     baskets = basket_for_availability_targets(
-        table, number_of_systems=raw_input.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+        table, availability_targets=[0.80, 0.90, 0.95]
     )
     checks = pd.DataFrame([vars(check) for check in [*precompute(raw_input, params), *postcheck(params, table)]])
 

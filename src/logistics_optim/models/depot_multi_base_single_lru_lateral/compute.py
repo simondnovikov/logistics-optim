@@ -15,9 +15,13 @@ from decimal import Decimal
 
 import pandas as pd
 
+from ...availability import insert_availability, single_lru_availability
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru import compute as model_3
-from ..depot_multi_base_single_lru.compute import southwest_boundary
+from ..depot_multi_base_single_lru.compute import (  # noqa: F401 - re-exported, generic over table shape
+    basket_for_availability_targets,
+    southwest_boundary,
+)
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
     RAISED_PRECISION_ABOVE,
@@ -220,27 +224,25 @@ def lateral_curve(curve: pd.DataFrame, pooled: pd.DataFrame, interpolation: floa
     return table
 
 
-def availability(expected_backorders: pd.Series, number_of_systems: int) -> pd.Series:
-    """The expected fraction of systems up: 1 - EBO / number_of_systems, one
-    LRU per system, each backorder grounding a system of its own."""
-    return 1 - expected_backorders / number_of_systems
-
-
 def analytic_lateral_curve(
     params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False
 ) -> pd.DataFrame:
     """`lateral_curve` of Model 3's `analytic_efficient_curve` (under
-    VARI-METRIC), `pooled_table` and `interpolation_value`, with an
-    `availability` column when `number_of_systems` is given; both bounds at
+    VARI-METRIC), `pooled_table` and `interpolation_value`, with
+    `availability` after `expected_backorders` when `number_of_systems` is
+    given (`single_lru_availability` of the expected backorders under
+    lateral supply: one LRU per system, as in Model 3); both bounds at
     raised precision if either needs it. `ValueError` before anything is
     computed if the input cannot be (`check_computable`)."""
     check_computable(params)
     raised = raised_precision_needed(params, raised_precision=raised_precision)
-    curve = model_3.analytic_efficient_curve(params.as_model_3(), raised_precision=raised)
+    # Model 3's availability would be of the bound without laterals
+    model = params.as_model_3().model_copy(update={"number_of_systems": None})
+    curve = model_3.analytic_efficient_curve(model, raised_precision=raised)
     table = lateral_curve(curve, pooled_table(params, raised_precision=raised), interpolation_value(params))
-    if params.number_of_systems is not None:
-        table["availability"] = availability(table["expected_backorders"], params.number_of_systems)
-    return table
+    if params.number_of_systems is None:
+        return table
+    return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
 
 
 def split_expected_backorders(
@@ -267,35 +269,6 @@ def split_expected_backorders(
             "expected_backorders": lower + interpolation * (upper - lower),
         }
     )
-
-
-def basket_for_availability_targets(
-    table: pd.DataFrame,
-    number_of_systems: int,
-    availability_targets: list[float],
-) -> pd.DataFrame:
-    """For each target, the cheapest row of the table whose `availability`
-    (computed from `number_of_systems` when the table has none) meets it,
-    one row per target, with its `total_stock`."""
-    if number_of_systems <= 0:
-        raise ValueError("number_of_systems must be positive")
-    if not availability_targets:
-        raise ValueError("provide at least one availability target")
-    if "availability" not in table:
-        table = table.assign(availability=availability(table["expected_backorders"], number_of_systems))
-    records = []
-    for target in availability_targets:
-        if not 0 < target < 1:
-            raise ValueError(f"availability target {target!r} must be in (0, 1)")
-        meeting = table[table["availability"] >= target]
-        if meeting.empty:
-            raise ValueError("no stock level in the tabulated range satisfies the target(s)")
-        row = meeting.iloc[0]
-        records.append(
-            row.to_dict()
-            | {"availability_target": target, "achieved_availability": row["availability"], "total_stock": int(row.name)}
-        )
-    return pd.DataFrame.from_records(records).set_index("availability_target")
 
 
 def precompute(
@@ -422,7 +395,8 @@ def postcheck(
     """What the computed table shows that its reader has to know: Model 3's
     findings on the bound without laterals, the two other columns of
     expected backorders below zero or going up, and rows where the lower
-    bound is above the upper one."""
+    bound is above the upper one; and an availability below zero
+    (`below_zero_checks`)."""
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     model = params.as_model_3()
     findings = model_3.postcheck_findings(model, table, backorders="expected_backorders_without_laterals")
@@ -434,7 +408,7 @@ def postcheck(
                 f"{column} goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
                 f"the first at {rises.idxmax()}."
             )
-    checks = model_3.decide_postcheck(findings, model, raised_precision=raised)
+    checks = model_3.decide_postcheck(findings, model, table, raised_precision=raised)
     upper = table["expected_backorders_without_laterals"].astype(float)
     lower = table["expected_backorders_pooled"].astype(float)
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)

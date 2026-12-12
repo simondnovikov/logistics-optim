@@ -10,7 +10,6 @@ from logistics_optim.tabular import TabularLayout
 
 from .compute import (
     analytic_lateral_curve,
-    availability,
     average_base_demand,
     basket_for_availability_targets,
     basket_for_target,
@@ -67,7 +66,6 @@ __all__ = [
     "DepotMultiBaseSingleLRULateralInput",
     "DepotMultiBaseSingleLRULateralRawInput",
     "analytic_lateral_curve",
-    "availability",
     "average_base_demand",
     "basket_for_availability_targets",
     "basket_for_target",
