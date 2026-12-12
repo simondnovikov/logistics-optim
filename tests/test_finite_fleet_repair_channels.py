@@ -418,6 +418,10 @@ def test_postcheck_warns_of_missing_values_and_of_all_operating_above_availabili
     assert "prob_all_operating is above availability" in checks[1].finding and checks[1].suggests_raised_precision
     table.loc[1, "prob_all_operating"] = table.loc[1, "availability"] + 1e-13
     assert len(postcheck(params, table)) == 1
+    table.loc[1, "prob_all_operating"] = table.loc[1, "availability"] + 1e-9
+    raised = postcheck(params, table, raised_precision=True)
+    assert "prob_all_operating is above availability" in raised[1].finding
+    assert "Report the input" in raised[1].decision and not raised[1].suggests_raised_precision
 
 
 def test_channel_bounds_above_every_lru_cost_no_work_and_are_recorded():
@@ -451,6 +455,26 @@ print((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) // 1024)
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
 
     assert int(result.stdout) < LARGE_RUN_GROWTH_MB
+
+
+# holding every base channel's 50-digit factors at once grew by 117 MB here
+RAISED_RUN_GROWTH_MB = 30
+
+
+def test_a_wide_raised_precision_run_stays_within_bounded_memory():
+    script = """
+import resource
+from logistics_optim.models.finite_fleet_repair_channels import EXAMPLE, analytic_efficient_designs, resolve
+update = {"number_of_systems": 1000, "max_stock_level": 0, "max_base_channels": 1000, "max_depot_channels": 1}
+params = resolve(EXAMPLE).model_copy(update=update)
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+analytic_efficient_designs(params, raised_precision=True)
+print((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) // 1024)
+"""
+
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+
+    assert int(result.stdout) < RAISED_RUN_GROWTH_MB
 
 
 def test_resolve_converts_every_time_to_days_and_derives_the_failure_rate():

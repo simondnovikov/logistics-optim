@@ -166,7 +166,6 @@ def _decimal_sums(
         else:
             x_up, x_base, x_depot = 1 / Decimal(params.failure_rate), Decimal(0), depot_time
         up = _decimal_factors(x_up, systems, n_max)
-        bases = [_decimal_factors(x_base, c, n_max) for c in range(1, base_channels + 1)]
         for depot_channel in range(1, depot_channels + 1):
             depot = _decimal_factors(x_depot, depot_channel, n_max)
             for name, weight in weights.items():
@@ -175,7 +174,9 @@ def _decimal_sums(
                     sum((weighted[n] * depot[t - n] for n in range(t + 1) if weighted[n] is not None), Decimal(0))
                     for t in range(n_max + 1)
                 ]
-                for c, base in enumerate(bases):
+                # one base channel's factors at a time: all of them at once are base_channels * (n_max + 1) Decimals
+                for c in range(base_channels):
+                    base = _decimal_factors(x_base, c + 1, n_max)
                     for y in range(stock + 1):
                         total = systems + y
                         sums[name][y, c, depot_channel - 1] = sum(
@@ -545,11 +546,13 @@ def postcheck(
     ]
     rounding = out_of_range(table, columns)
     above = table["prob_all_operating"] > table["availability"] + ROUNDING_TOLERANCE
+    exceeding = []
     if above.any():
-        rounding.append(
+        finding = (
             f"prob_all_operating is above availability by more than {ROUNDING_TOLERANCE:g} in {int(above.sum())} of "
             f"{len(table)} rows, the first at {table.index.name or 'row'} {above.idxmax()}."
         )
+        (exceeding if raised_precision else rounding).append(finding)
     checks = [
         Check(
             "postcheck",
@@ -559,6 +562,17 @@ def postcheck(
             "warning",
         )
         for finding in findings
+    ]
+    checks += [
+        Check(
+            "postcheck",
+            params.item_name,
+            finding,
+            f"The share of systems operating is at least this probability, and {DECIMAL_DIGITS}-digit arithmetic "
+            "resolves the difference; the computation failed for these rows. Report the input.",
+            "warning",
+        )
+        for finding in exceeding
     ]
     if raised_precision:
         decision = f"These lie below what {DECIMAL_DIGITS}-digit arithmetic resolves; read them as their bound."

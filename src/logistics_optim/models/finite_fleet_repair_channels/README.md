@@ -105,7 +105,10 @@ the code implements are the source's; this file only names them.
     - With `raised_precision=True` the same convolution runs in
       `DECIMAL_DIGITS` (50) decimal digits on the factors themselves
       (Python's `Decimal` holds their range), with the results rounded to
-      doubles; it is about 20 times slower.
+      doubles; it is about 20 times slower. It holds one base channel's
+      factors at a time, so its memory too grows with `M +
+      max_stock_level` and the size of the box: 1,000 systems with 1,000
+      base channels took about 2 MB above the interpreter.
   - `design_table(params, *, raised_precision=False)` — one row per
     design of the box (with at most `M + y` channels at each workshop):
     `item`, `stock_level` (`y`), `base_channels`, `depot_channels`,
