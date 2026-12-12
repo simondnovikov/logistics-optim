@@ -21,6 +21,7 @@ from logistics_optim.models.single_base_single_lru import (
     resolve,
     table_rows,
 )
+from logistics_optim.models.single_base_single_lru.compute import decimal_context
 from logistics_optim.models.single_base_single_lru.plots import (
     plot_efficient_curve,
     plot_metrics_vs_stock,
@@ -352,25 +353,76 @@ def test_basket_for_target_requires_a_target(params):
 def test_basket_for_availability_targets(params):
     table = backorder_table(params.model_copy(update={"number_of_systems": 40}))
     targets = [0.80, 0.90, 0.95]
-    baskets = basket_for_availability_targets(table, number_of_systems=40, availability_targets=targets)
+    baskets = basket_for_availability_targets(table, availability_targets=targets)
 
     assert list(baskets.index) == targets
     for availability in targets:
         row = baskets.loc[availability]
-        assert row["achieved_availability"] >= availability
+        assert row["achieved_availability"] == row["availability"] >= availability
         assert row["expected_backorders"] <= (1 - availability) * 40
+        cheaper = table[table["cumulative_cost"] < row["cumulative_cost"]]
+        assert (cheaper["availability"] < availability).all()
     # higher availability targets should never be cheaper
     assert baskets["cumulative_cost"].is_monotonic_increasing
 
 
 def test_basket_for_availability_targets_rejects_bad_input(params):
-    table = backorder_table(params)
+    with pytest.raises(ValueError, match="no availability column"):
+        basket_for_availability_targets(backorder_table(params), availability_targets=[0.9])
+    table = backorder_table(params.model_copy(update={"number_of_systems": 40}))
     with pytest.raises(ValueError):
-        basket_for_availability_targets(table, number_of_systems=0, availability_targets=[0.9])
+        basket_for_availability_targets(table, availability_targets=[])
     with pytest.raises(ValueError):
-        basket_for_availability_targets(table, number_of_systems=40, availability_targets=[])
-    with pytest.raises(ValueError):
-        basket_for_availability_targets(table, number_of_systems=40, availability_targets=[1.5])
+        basket_for_availability_targets(table, availability_targets=[1.5])
+    short = backorder_table(params.model_copy(update={"number_of_systems": 4, "max_stock_level": 1}))
+    with pytest.raises(ValueError, match="reaches an availability of 0.99"):
+        basket_for_availability_targets(short, availability_targets=[0.99])
+
+
+@pytest.mark.parametrize("number_of_systems", [2, 4, 40])
+def test_availability_is_the_fleet_less_its_expected_backorders(params, number_of_systems):
+    table = backorder_table(params.model_copy(update={"number_of_systems": number_of_systems}))
+    lam_t = params.arrival_rate * params.mean_repair_time
+
+    assert list(table.columns).index("availability") == list(table.columns).index("expected_backorders") + 1
+    for s in table.index:
+        assert table.loc[s, "availability"] == pytest.approx(1 - direct_tail(lam_t, s)[1] / number_of_systems, abs=1e-12)
+    # the infinite-source pipeline: with lambda*T = 3 above two systems, more expected backorders than systems
+    assert (table.loc[0, "availability"] < 0) == (number_of_systems == 2)
+
+
+def test_postcheck_warns_where_availability_is_below_zero_and_keeps_the_values(params):
+    fleet = params.model_copy(update={"number_of_systems": 2})
+    table = backorder_table(fleet)
+
+    checks = postcheck(fleet, table)
+
+    in_range, below = checks
+    assert in_range.level == "info" and in_range.finding == "Every value but availability is within its valid range."
+    assert below.level == "warning" and not below.suggests_raised_precision
+    assert below.finding.startswith("availability is below 0 in 2 of 21 rows, the first at stock_level 0, the lowest -0.5:")
+    assert "finite-fleet model" in below.decision
+    assert table.loc[0, "availability"] == pytest.approx(1 - 3 / 2)
+    roomy = params.model_copy(update={"number_of_systems": 4})
+    assert [check.finding for check in postcheck(roomy, backorder_table(roomy))] == [
+        "Every value is within its valid range."
+    ]
+
+
+def test_availability_is_left_out_without_a_fleet_size(params):
+    assert "availability" not in backorder_table(params).columns
+
+
+def test_availability_at_raised_precision_is_kept_in_decimal(params):
+    params = params.model_copy(update={"number_of_systems": 4})
+    doubles = backorder_table(params)
+
+    kept = backorder_table(params, raised_precision=True, decimal_values=True)
+
+    assert all(isinstance(value, Decimal) for value in kept["availability"])
+    with localcontext(decimal_context()):
+        assert (kept["availability"] == 1 - kept["expected_backorders"] / 4).all()
+    assert kept["availability"].astype(float).tolist() == pytest.approx(doubles["availability"].tolist(), abs=1e-14)
 
 
 def test_plots_return_figures(params):
@@ -562,7 +614,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     params = resolve(raw)
     table = backorder_table(params)
     baskets = basket_for_availability_targets(
-        table, number_of_systems=raw.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+        table, availability_targets=[0.80, 0.90, 0.95]
     )
 
     output_dir = write_end_to_end_outputs(
