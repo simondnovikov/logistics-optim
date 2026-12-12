@@ -1,0 +1,66 @@
+"""One filled-in input for Model 9: what
+`examples/depot_single_base_multi_lru_flying_program.xlsx` holds. A fleet
+of 24 flies 48 hours a day in peace, surges to 192 from day 1 and settles
+at 120 from day 8; the evaluation day is day 10. Four items, two of them
+installed twice on each system, give their failure rates in both ways and
+their times in days, hours and weeks; on day 10 every item's pipeline holds
+enough units that the lowest availability target (80%) needs spares of
+every item."""
+
+from .raw_schema import (
+    DepotSingleBaseMultiLRUFlyingProgramRawInput,
+    FlyingPeriodRawInput,
+    ItemRawInput,
+)
+
+EXAMPLE = DepotSingleBaseMultiLRUFlyingProgramRawInput(
+    items=[
+        ItemRawInput(
+            item_name="radar",
+            unit_cost=120_000.0,
+            mtbr_hours=150.0,
+            nrts_share=0.6,
+            base_repair_time=4.0,
+            order_and_ship_time=5.0,
+            depot_repair_time=30.0,
+        ),
+        ItemRawInput(
+            item_name="flight_control_computer",
+            unit_cost=45_000.0,
+            removals_per_1000_hours=4.0,
+            quantity_per_system=2,
+            nrts_share=0.3,
+            base_repair_time=3.0,
+            order_and_ship_time=4.0,
+            depot_repair_time=20.0,
+        ),
+        ItemRawInput(
+            item_name="hydraulic_pump",
+            unit_cost=8_000.0,
+            mtbr_hours=300.0,
+            quantity_per_system=2,
+            nrts_share=0.2,
+            base_repair_time=48.0,
+            base_repair_time_unit="hour",
+            order_and_ship_time=1.0,
+            order_and_ship_time_unit="week",
+            depot_repair_time=25.0,
+        ),
+        ItemRawInput(
+            item_name="navigation_unit",
+            unit_cost=20_000.0,
+            removals_per_1000_hours=5.0,
+            nrts_share=0.5,
+            base_repair_time=5.0,
+            order_and_ship_time=3.0,
+            depot_repair_time=15.0,
+        ),
+    ],
+    flying_program=[
+        FlyingPeriodRawInput(from_day=0, flying_hours_per_day=48.0),
+        FlyingPeriodRawInput(from_day=1, flying_hours_per_day=192.0),
+        FlyingPeriodRawInput(from_day=8, flying_hours_per_day=120.0),
+    ],
+    evaluation_day=10,
+    number_of_systems=24,
+)
