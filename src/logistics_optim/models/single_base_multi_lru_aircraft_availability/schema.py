@@ -13,10 +13,17 @@ class Item(BaseModel):
     item_name: str = Field(description="Label for this item, used in output tables and plots.")
     arrival_rate: float = Field(gt=0, description="Poisson intensity of defect arrivals over the fleet, per day.")
     mean_repair_time: float = Field(gt=0, description="Expected repair time per unit, in days.")
-    unit_cost: float = Field(gt=0, description="Cost per spare unit (C_i).")
+    unit_cost: float = Field(gt=0, description="Cost per spare unit.")
     max_stock_level: int = Field(ge=0, description="Highest stock level to tabulate this item up to.")
     stock_on_hand: int = Field(
-        default=0, ge=0, description="Spares already owned at the impact point (n(i)); the list starts there."
+        default=0, ge=0, description="Spares already owned; the list starts there."
+    )
+    demand_per_flying_hour: bool = Field(
+        default=False,
+        description=(
+            "Whether its defects come with flying hours: then its backorders fall on the subtypes by the hours "
+            "they fly (use factors), otherwise by their installed units alone."
+        ),
     )
 
     @model_validator(mode="after")
@@ -86,4 +93,6 @@ class AircraftAvailabilityInput(BaseModel):
             raise ValueError("every item must be applied to at least one subtype")
         if len({subtype.utilization_per_system is None for subtype in self.subtypes}) > 1:
             raise ValueError("utilization_per_system must be given for every subtype or for none")
+        if self.subtypes[0].utilization_per_system is None and any(i.demand_per_flying_hour for i in self.items):
+            raise ValueError("an item with demand_per_flying_hour needs utilization_per_system on every subtype")
         return self

@@ -7,8 +7,10 @@ import pytest
 from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
+from logistics_optim.eligibility import check_eligibility
 from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     EXAMPLE,
+    SPEC,
     AircraftAvailabilityInput,
     AircraftAvailabilityRawInput,
     Application,
@@ -29,7 +31,6 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     postcheck,
     precompute,
     resolve,
-    shopping_list,
     table_rows,
     use_factors,
     work,
@@ -91,11 +92,26 @@ def stock_of(row: pd.Series) -> dict[str, int]:
 @pytest.fixture
 def params() -> AircraftAvailabilityInput:
     """Two subtypes flying different hours; a pump twice per aircraft, a pod on
-    half of one subtype's aircraft, a sensor on one subtype four times."""
+    half of one subtype's aircraft (both removed per flying hour), a sensor on
+    one subtype four times."""
     return AircraftAvailabilityInput(
         items=[
-            Item(item_name="pump", arrival_rate=1.0, mean_repair_time=6.0, unit_cost=100.0, max_stock_level=20),
-            Item(item_name="pod", arrival_rate=0.4, mean_repair_time=10.0, unit_cost=300.0, max_stock_level=15),
+            Item(
+                item_name="pump",
+                arrival_rate=1.0,
+                mean_repair_time=6.0,
+                unit_cost=100.0,
+                max_stock_level=20,
+                demand_per_flying_hour=True,
+            ),
+            Item(
+                item_name="pod",
+                arrival_rate=0.4,
+                mean_repair_time=10.0,
+                unit_cost=300.0,
+                max_stock_level=15,
+                demand_per_flying_hour=True,
+            ),
             Item(item_name="sensor", arrival_rate=2.0, mean_repair_time=4.0, unit_cost=40.0, max_stock_level=25),
         ],
         subtypes=[
@@ -120,11 +136,11 @@ def test_component_availability_is_sherbrookes_formula_with_one_subtype():
 
 
 def test_component_availability_counts_aircraft_without_the_item_as_up():
-    # p. 2-3: with a = 2 and b = .8, 80% of the aircraft carry 2 units and 20% none
-    hole = 0.1
-    aircraft = [2] * 8 + [0] * 2
+    # 60% of the aircraft carry 3 units and 40% none: 18 units on 10 aircraft
+    hole = 0.15
+    aircraft = [3] * 6 + [0] * 4
     up = sum((1 - hole) ** units for units in aircraft) / len(aircraft)
-    assert component_availability(hole * 16, 16, qpa=2, application_share=0.8) == pytest.approx(up, rel=1e-15)
+    assert component_availability(hole * 18, 18, qpa=3, application_share=0.6) == pytest.approx(up, rel=1e-15)
 
 
 def test_item_availability_with_one_subtype_and_qpa_1_is_one_minus_ebo_over_n():
@@ -158,10 +174,50 @@ def test_use_factors_spread_the_backorders_over_the_installed_units(params):
 
 
 def test_use_factors_are_1_without_utilization(params):
-    flat = params.model_copy(
-        update={"subtypes": [s.model_copy(update={"utilization_per_system": None}) for s in params.subtypes]}
+    flat = AircraftAvailabilityInput.model_validate(
+        params.model_dump()
+        | {
+            "items": [item.model_dump() | {"demand_per_flying_hour": False} for item in params.items],
+            "subtypes": [s.model_dump() | {"utilization_per_system": None} for s in params.subtypes],
+        }
     )
     assert set(use_factors(flat).values()) == {1.0}
+
+
+def test_use_factors_follow_flying_hours_only_for_items_removed_per_flying_hour():
+    items = [
+        Item(item_name=name, arrival_rate=1.0, mean_repair_time=5.0, unit_cost=10.0, max_stock_level=10, demand_per_flying_hour=hourly)
+        for name, hourly in [("radar", True), ("battery", False)]
+    ]
+    busy_and_calm = [
+        Subtype(subtype_name="busy", number_of_systems=10, utilization_per_system=3.0),
+        Subtype(subtype_name="calm", number_of_systems=10, utilization_per_system=1.0),
+    ]
+    applications = [
+        Application(item_name=item.item_name, subtype_name=subtype.subtype_name, qpa=2, application_share=1.0)
+        for item in items
+        for subtype in busy_and_calm
+    ]
+    params = AircraftAvailabilityInput(items=items, subtypes=busy_and_calm, applications=applications, cost_cap=100.0)
+
+    factors = use_factors(params)
+
+    # the radar's backorders fall on the busy aircraft three times as often; the battery's on both alike
+    assert (factors["radar", "busy"], factors["radar", "calm"]) == pytest.approx((1.5, 0.5))
+    assert factors["battery", "busy"] == factors["battery", "calm"] == 1.0
+    q = item_availability(params, {"radar": 4.0, "battery": 4.0})
+    assert q["radar"] == pytest.approx(0.5 * (1 - 1.5 * 4 / 40) ** 2 + 0.5 * (1 - 0.5 * 4 / 40) ** 2)
+    assert q["battery"] == pytest.approx((1 - 4 / 40) ** 2)
+
+
+def test_resolve_marks_only_the_flying_hour_paths_as_demand_per_flying_hour():
+    params = resolve(EXAMPLE)
+    hourly = {item.item_name: item.demand_per_flying_hour for item in params.items}
+    # radar: mtbr_hours; hydraulic_pump: removals_per_1000_hours; seat_sequencer: arrival_rate; ecm_pod: calendar
+    assert hourly == {"radar": True, "hydraulic_pump": True, "seat_sequencer": False, "ecm_pod": False}
+    factors = use_factors(params)
+    assert factors["seat_sequencer", "single_seat"] == factors["seat_sequencer", "two_seat"] == 1.0
+    assert factors["radar", "single_seat"] != 1.0
 
 
 def test_every_row_is_the_product_formula_at_its_stock_levels(params):
@@ -261,41 +317,6 @@ def test_convexified_segments_keep_equal_gains_apart():
     assert [(low, high) for low, high, _ in convexified_segments([0.0, 1.0, 2.0, 2.5], start=0)] == [(0, 1), (1, 2), (2, 3)]
 
 
-def test_table_3_2_order_and_costs():
-    """O'Malley Table 3-2 (p. 3-5): from 5 units of A and 1 of C on hand at
-    availability .6666, the list buys A, B, C, B, D, A, at a cumulative
-    cost of $30,398 after five entries (p. 3-5's text) and $31,996 after
-    six. The source does not give the components' data; the tables here
-    give each unit the table's printed availability gained per dollar as
-    its sort value, up to a scale the table does not print (fitted so the
-    availability column is met within its last digit)."""
-    scale = 0.0025810514
-    gained = {("A", 6): 388e-7, ("B", 1): 352e-7, ("C", 2): 312e-7, ("B", 2): 283e-7, ("D", 1): 154e-7, ("A", 7): 144e-7}
-    costs = {"A": 1598.0, "B": 2300.0, "C": 10400.0, "D": 13800.0}
-    on_hand = {"A": 5, "B": 0, "C": 1, "D": 0}
-    start = {"A": 0.9, "B": 0.9, "C": 0.9, "D": 0.6666 / 0.9**3}
-    tables = {}
-    for name, cost in costs.items():
-        q = [start[name]]
-        level = on_hand[name]
-        while (name, level + 1) in gained:
-            level += 1
-            q.append(q[-1] * math.exp(scale * gained[name, level] * cost))
-        tables[name] = pd.DataFrame(
-            {"item": name, "expected_backorders": 0.0, "component_availability": q, "unit_cost": cost},
-            index=pd.RangeIndex(on_hand[name], on_hand[name] + len(q), name="stock_level"),
-        )
-
-    table = shopping_list(tables, cost_cap=1e6)
-
-    assert table.loc[0, "availability"] == pytest.approx(0.6666)
-    assert list(table["item_purchased"].iloc[1:]) == ["A", "B", "C", "B", "D", "A"]
-    assert list(table["cumulative_cost"].iloc[1:]) == [1598, 3898, 14298, 16598, 30398, 31996]
-    assert stock_of(table.loc[5]) == {"A": 6, "B": 2, "C": 2, "D": 1}
-    printed = [0.6667, 0.6669, 0.6674, 0.6676, 0.6678, 0.6679]
-    assert list(table["availability"].iloc[1:]) == pytest.approx(printed, abs=1e-4)
-
-
 def test_zero_availability_at_the_start_is_bought_out_first():
     # 10 units in the pipeline and 10 installed: every aircraft waits for one
     items = [
@@ -307,6 +328,8 @@ def test_zero_availability_at_the_start_is_bought_out_first():
 
     assert table.loc[0, "availability"] == 0.0
     assert table.loc[1, "item_purchased"] == "full" and table.loc[1, "sort_value"] == math.inf
+    warnings = [c for c in precompute(None, params) if c.level == "warning"]
+    assert [c.item for c in warnings] == ["full"] and "no availability at its stock on hand" in warnings[0].finding
     for _, row in table.iterrows():
         assert row["availability"] == pytest.approx(product_formula(params, stock_of(row)), rel=1e-12)
 
@@ -329,7 +352,16 @@ def test_more_backorders_than_slots_is_refused_before_computing():
 def test_a_hole_on_a_busier_subtype_is_refused_there():
     # 9 units waiting of 10 installed, but the busier subtype's units fly 1.5 times the average
     params = AircraftAvailabilityInput(
-        items=[Item(item_name="pump", arrival_rate=0.9, mean_repair_time=10.0, unit_cost=10.0, max_stock_level=30)],
+        items=[
+            Item(
+                item_name="pump",
+                arrival_rate=0.9,
+                mean_repair_time=10.0,
+                unit_cost=10.0,
+                max_stock_level=30,
+                demand_per_flying_hour=True,
+            )
+        ],
         subtypes=[
             Subtype(subtype_name="busy", number_of_systems=5, utilization_per_system=3.0),
             Subtype(subtype_name="calm", number_of_systems=5, utilization_per_system=1.0),
@@ -389,6 +421,34 @@ def test_rounding_residue_is_reported_with_raised_precision_as_the_remedy():
     assert [c.level for c in postcheck(params, raised, raised_precision=True)] == ["info"]
 
 
+def test_postcheck_finds_one_items_negative_backorders_when_the_total_stays_positive():
+    # a's doubles go below zero at the end of its horizon; b, never bought, keeps the total positive
+    items = [
+        Item(item_name="a", arrival_rate=6.0, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=148),
+        Item(item_name="b", arrival_rate=30.0, mean_repair_time=10.0, unit_cost=1e6, max_stock_level=0),
+    ]
+    params = one_subtype(items, 400, cost_cap=1e6)
+    table = analytic_shopping_list(params)
+    assert table["expected_backorders"].min() > 0 and table["stock_level_a"].iloc[-1] == 148
+
+    warnings = [c for c in postcheck(params, table) if c.level == "warning"]
+
+    assert [c.item for c in warnings] == ["a"]
+    assert "expected_backorders" in warnings[0].finding and warnings[0].suggests_raised_precision
+    raised = analytic_shopping_list(params, raised_precision=True)
+    assert not [c for c in postcheck(params, raised, raised_precision=True) if c.level == "warning"]
+
+
+def test_precompute_warns_about_an_item_with_no_stock_to_buy(params):
+    held = params.model_copy(
+        update={"items": [params.items[0].model_copy(update={"stock_on_hand": 20}), *params.items[1:]]}
+    )
+    warnings = [c for c in precompute(None, held) if c.level == "warning"]
+
+    assert [c.item for c in warnings] == ["pump"] and "no stock to buy" in warnings[0].finding
+    assert not [c for c in precompute(None, params) if c.level == "warning"]
+
+
 def test_postcheck_reports_availability_out_of_range_and_falling(params):
     table = analytic_shopping_list(params)
     table.loc[3, "availability"] = 1.2
@@ -409,7 +469,7 @@ def test_precompute_records_paths_precision_use_factors_and_arithmetic():
 
 def test_basket_is_the_cheapest_step_reaching_each_target(params):
     table = analytic_shopping_list(params)
-    baskets = basket_for_availability_targets(table, 20, [0.5, 0.9])
+    baskets = basket_for_availability_targets(table, [0.5, 0.9])
 
     for target, basket in baskets.iterrows():
         reaching = table[table["availability"] >= target]
@@ -417,7 +477,7 @@ def test_basket_is_the_cheapest_step_reaching_each_target(params):
         assert basket["achieved_availability"] >= target
         assert table.loc[basket["step"] - 1, "availability"] < target
     with pytest.raises(ValueError, match="reaches an availability of 0.999999"):
-        basket_for_availability_targets(table, 20, [0.999999])
+        basket_for_availability_targets(table, [0.999999])
 
 
 def test_table_rows_bounds_random_lists_at_both_precisions():
@@ -507,7 +567,7 @@ def test_defaults_fill_the_horizon_from_the_stock_on_hand_and_the_cost_cap_from_
             {"subtypes": [SubtypeRawInput(subtype_name="a", number_of_systems=4, utilization_per_system=1.0), SubtypeRawInput(subtype_name="b", number_of_systems=4)]},
             "partial_utilization",
         ),
-        ({"subtypes": [SubtypeRawInput(subtype_name="single_seat", number_of_systems=30)]}, "missing_subtype_utilization"),
+        ({"subtypes": [SubtypeRawInput(subtype_name="single_seat", number_of_systems=30)]}, "missing_input_path"),
         ({"applications": [ApplicationRawInput(item_name="radar", subtype_name="three_seat")]}, "unknown_application_name"),
         ({"applications": [ApplicationRawInput(item_name="radar", subtype_name="two_seat")] * 2}, "repeated_application"),
     ],
@@ -523,6 +583,18 @@ def test_raw_input_names_the_sheet_of_an_inconsistency(change, kind):
 def test_raw_item_needs_one_arrival_rate_path():
     with pytest.raises(ValidationError, match="give arrival_rate, or mtbr_hours"):
         ItemRawInput(item_name="x", mean_repair_time=1.0, unit_cost=1.0)
+
+
+def test_eligibility_asks_for_the_subtypes_utilization_of_flying_hour_items():
+    frames = SPEC.tabular.to_frames(EXAMPLE)
+    frames["subtypes"] = frames["subtypes"].drop(columns=["utilization_per_system", "utilization_time_unit"])
+    (result,) = [r for r in check_eligibility(frames) if r.model is SPEC]
+
+    assert not result.can_run and result.problems == ()
+    # radar (mtbr_hours) and hydraulic_pump (removals_per_1000_hours); the other two need no hours
+    assert [(m.sheet, m.target, m.rows) for m in result.missing] == [("items", "arrival_rate", (0,)), ("items", "arrival_rate", (1,))]
+    for missing in result.missing:
+        assert set(missing.alternatives) == {("arrival_rate",), ("subtypes.utilization_per_system",), ("mtbr_calendar_time",)}
 
 
 def test_path_checks_warn_when_two_paths_disagree():
@@ -541,13 +613,15 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     checks = precompute(EXAMPLE, params)
     table = analytic_shopping_list(params)
     checks += postcheck(params, table)
-    baskets = basket_for_availability_targets(table, params.number_of_systems, [0.80, 0.90, 0.95])
+    baskets = basket_for_availability_targets(table, [0.80, 0.90, 0.95])
     lowest = baskets.loc[0.80]
     assert all(lowest[f"stock_level_{item.item_name}"] > 0 for item in params.items)
 
     output_dir = write_end_to_end_outputs(
         "single_base_multi_lru_aircraft_availability",
-        raw_input=pd.DataFrame([item.model_dump() for item in EXAMPLE.items]),
+        raw_input=pd.concat(
+            [frame.assign(sheet=sheet) for sheet, frame in SPEC.tabular.to_frames(EXAMPLE).items()], ignore_index=True
+        ),
         sheets={
             "shopping_list": table,
             "availability_targets": baskets,

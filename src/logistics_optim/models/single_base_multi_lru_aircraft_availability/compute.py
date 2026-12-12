@@ -1,7 +1,6 @@
 """Model 8 per-item availability tables and the AAM shopping list.
 
-Reference: O'Malley, The Aircraft Availability Model (1983): Chapter 2,
-equations (2.1)-(2.5); Chapter 3, equations (3.1)-(3.3); Appendix C.
+Equation numbers are O'Malley's, The Aircraft Availability Model (1983).
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from typing import Any
 
 import pandas as pd
 
+from ...availability import component_availability
 from ...checks import Check, out_of_range
 from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_single_lru.compute import (
@@ -27,6 +27,10 @@ from ..single_base_single_lru.compute import (
     raised_precision_needed,
     table_work,
 )
+from ..single_base_single_lru.compute import (
+    basket_for_availability_targets as _basket_for_availability_targets,
+)
+from ..single_base_single_lru.compute import postcheck as _item_postcheck
 from ..single_base_single_lru.compute import precompute as _item_precompute
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
 from .schema import AircraftAvailabilityInput, Item
@@ -42,22 +46,9 @@ def _as_model_1(item: Item, max_stock_level: int | None = None) -> SingleBaseSin
     )
 
 
-def component_availability(
-    expected_backorders: Any, installed: Any, qpa: int = 1, application_share: Any = 1.0, use_factor: Any = 1.0
-) -> Any:
-    """Equation (2.4), and (2.1) with `use_factor` 1: the probability that
-    an aircraft of one subtype is not missing a unit of an item of which
-    `installed` units (T_i) are installed over the fleet and
-    `expected_backorders` are on backorder, the item being installed
-    `qpa` times on `application_share` of the subtype's aircraft. With
-    `qpa` Z, share 1 and use factor 1 it is Sherbrooke's (1 - EBO/(N Z))^Z.
-    Elementwise over arrays; in the arithmetic of its arguments."""
-    return (1 - application_share) + application_share * (1 - use_factor * expected_backorders / installed) ** qpa
-
-
 def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[str, Any]:
-    """T_i (p. 2-3): each item's units installed over the fleet, the sum of
-    qpa * application_share * number_of_systems over its subtypes."""
+    """Each item's units installed over the fleet: the sum of qpa *
+    application_share * number_of_systems over the subtypes it is on."""
     number = Decimal if in_decimal else float
     sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
     installed: dict[str, Any] = dict.fromkeys((item.item_name for item in params.items), number(0))
@@ -68,41 +59,42 @@ def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = Fal
 
 
 def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[tuple[str, str], Any]:
-    """U_{h(k),i}, equation (2.3), per (item, subtype) it is installed on:
-    the flying hours a unit installed on the subtype receives over the
-    average a unit of the item receives. A unit on subtype k receives
-    a * b * F_k hours over a * b * N_k units (p. 2-4), the subtype's
-    utilization_per_system; the average is IP_i / T_i, IP_i being the
-    hours all units of the item receive. 1 throughout when no subtype
-    gives a utilization (equation (2.1))."""
+    """The use factor of equation (2.3) per (item, subtype) the item is
+    installed on. For an item with `demand_per_flying_hour`: the subtype's
+    `utilization_per_system` over the average utilization of the item's
+    installed units (weighted by how many are installed on each subtype),
+    so that the installed units' factors average 1. For any other item, 1:
+    its removals do not follow flying hours (equation (2.1))."""
     number = Decimal if in_decimal else float
-    if params.subtypes[0].utilization_per_system is None:
-        return {(a.item_name, a.subtype_name): number(1) for a in params.applications}
+    flown = {item.item_name for item in params.items if item.demand_per_flying_hour}
+    factors = {(a.item_name, a.subtype_name): number(1) for a in params.applications}
+    if not flown:
+        return factors
     subtypes = {subtype.subtype_name: subtype for subtype in params.subtypes}
     installed = installed_units(params, in_decimal=in_decimal)
-    item_program: dict[str, Any] = defaultdict(lambda: number(0))
+    hours: dict[str, Any] = defaultdict(lambda: number(0))
     with localcontext(decimal_context()):
         for a in params.applications:
             subtype = subtypes[a.subtype_name]
-            item_program[a.item_name] += (
-                a.qpa * number(a.application_share) * subtype.number_of_systems * number(subtype.utilization_per_system)
-            )
-        return {
-            (a.item_name, a.subtype_name): number(subtypes[a.subtype_name].utilization_per_system)
-            * installed[a.item_name]
-            / item_program[a.item_name]
-            for a in params.applications
-        }
+            if a.item_name in flown:
+                hours[a.item_name] += (
+                    a.qpa * number(a.application_share) * subtype.number_of_systems * number(subtype.utilization_per_system)
+                )
+        for a in params.applications:
+            if a.item_name in flown:
+                factors[a.item_name, a.subtype_name] = (
+                    number(subtypes[a.subtype_name].utilization_per_system) * installed[a.item_name] / hours[a.item_name]
+                )
+    return factors
 
 
 def item_availability(
     params: AircraftAvailabilityInput, expected_backorders: dict[str, Any], *, in_decimal: bool = False
 ) -> dict[str, Any]:
     """Equation (2.2) for each item in `expected_backorders` (a value or an
-    array of values per item): the probability that a random aircraft of
-    the type is not missing a unit of it, the subtypes' equation (2.4)
-    weighted by their number of aircraft; 1 on a subtype the item is not
-    installed on."""
+    array of values per item): the subtypes' `component_availability`
+    (equation (2.4)) averaged with their number of aircraft as weights; 1
+    on a subtype the item is not installed on."""
     number = Decimal if in_decimal else float
     installed = installed_units(params, in_decimal=in_decimal)
     factors = use_factors(params, in_decimal=in_decimal)
@@ -141,10 +133,10 @@ def starting_backorders(params: AircraftAvailabilityInput, *, raised_precision: 
 
 
 def check_slots(params: AircraftAvailabilityInput, backorders: dict[str, Any]) -> None:
-    """`ValueError` where the product formula cannot be computed: an item
-    whose probability that a slot waits for a spare, U * EBO / T (p. 2-3),
-    is above 1 at its stock on hand (`backorders`), so that equation
-    (2.4) is not a probability there. It only falls as stock is bought."""
+    """`ValueError` where equation (2.4) is not a probability: an item
+    whose use factor times expected backorders over installed units is
+    above 1 on some subtype at its stock on hand (`backorders`). Buying
+    stock only lowers it."""
     in_decimal = isinstance(next(iter(backorders.values())), Decimal)
     installed = installed_units(params, in_decimal=in_decimal)
     factors = use_factors(params, in_decimal=in_decimal)
@@ -185,8 +177,8 @@ def item_tables(params: AircraftAvailabilityInput, *, raised_precision: bool = F
 
 
 def component_tables(params: AircraftAvailabilityInput, item_tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
-    """Table 3-1 per item, from its stock on hand up: `expected_backorders`
-    and `component_availability` (q_{h,i,n}, equation (2.2)) at each stock
+    """Per item, from its stock on hand up: `expected_backorders` and
+    `component_availability` (the item's availability, equation (2.2)) at each stock
     level, and `unit_cost`, in the arithmetic of `item_tables`' values.
     `ValueError` (`check_slots`) before any is computed if one is not a
     probability."""
@@ -222,12 +214,12 @@ def _ln(value: Any) -> Any:
 def convexified_segments(log_availability: list, start: int) -> list[tuple[int, int, Any]]:
     """The units of one item as the shopping list buys them, from stock
     level `start`, whose ln q is `log_availability[0]`: a group of units
-    (stock levels from, to) and its gain in ln q. Where ln q's improvement
-    is greater for a later unit than an earlier one, Appendix C (p. C-9)
-    groups them and gives each the group's geometric mean improvement
-    factor; a group is the units between two vertices of ln q's upper
-    concave hull. A run of zero availability from `start` (ln 0) is one
-    group whose gain is infinite."""
+    (stock levels from, to) and its gain in ln q. Units are grouped where
+    a later unit improves ln q more than an earlier one, as the source's
+    Appendix C does, each unit of a group getting the group's geometric
+    mean improvement factor: a group is the units between two vertices of
+    ln q's upper concave hull. A run of zero availability from `start`
+    (ln 0) is one group whose gain is infinite."""
     f = log_availability
     infinite = Decimal("Infinity") if isinstance(f[0], Decimal) else math.inf
     first = 0
@@ -253,8 +245,8 @@ def shopping_list(component_tables: dict[str, pd.DataFrame], cost_cap: float) ->
     ones).
 
     One row per purchase (index `step`), in decreasing sort value
-    S = ln(q_n / q_{n-1}) / C (equation (3.2)): `item_purchased`,
-    `units_purchased` (more than 1 for a group of Appendix C),
+    (equation (3.2)): `item_purchased`, `units_purchased` (more than 1 for
+    a group, see `convexified_segments`),
     `sort_value`, `cumulative_cost`, `expected_backorders` (all items'),
     `availability` (equation (3.3), kept as a running sum of ln q, so it
     is equation (2.5)'s product at the row's stock levels), and one
@@ -343,30 +335,13 @@ def analytic_shopping_list(params: AircraftAvailabilityInput, *, raised_precisio
     return shopping_list(component_tables(params, tables), params.cost_cap)
 
 
-def basket_for_availability_targets(
-    table: pd.DataFrame, number_of_systems: int, availability_targets: list[float]
-) -> pd.DataFrame:
-    """The cheapest step of the shopping list reaching each availability
-    target, one row per target. Reads the table's `availability` column,
-    the product formula, which already holds the fleet: `number_of_systems`
-    is not needed and only checked to be positive."""
-    if number_of_systems <= 0:
-        raise ValueError("number_of_systems must be positive")
-    if not availability_targets:
-        raise ValueError("provide at least one availability target")
-    records = []
-    for target in availability_targets:
-        if not 0 < target < 1:
-            raise ValueError(f"availability target {target!r} must be in (0, 1)")
-        reaching = table[table["availability"] >= target]
-        if reaching.empty:
-            raise ValueError(f"no step of the shopping list reaches an availability of {target!r}")
-        row = reaching.iloc[0]
-        records.append(
-            row.to_dict()
-            | {"availability_target": target, "achieved_availability": row["availability"], "step": int(row.name)}
-        )
-    return pd.DataFrame.from_records(records).set_index("availability_target")
+def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
+    """Model 1's function of the same name on the shopping list's
+    `availability` column, with the output's `stock_level` column renamed
+    to `step`. Since the list buys by availability per dollar, the step it
+    finds for a target is the cheapest of the list's steps reaching it."""
+    baskets = _basket_for_availability_targets(table, availability_targets)
+    return baskets.rename(columns={"stock_level": "step"})
 
 
 def table_rows(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> int:
@@ -420,9 +395,10 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
 def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's result will be computed, as a record: the items'
     input paths, every item's Model 1 decision, the use factors and the
-    arithmetic of the list. `ValueError` if an item cannot be tabulated
-    (Model 1's range) or the product formula is not a probability at its
-    stock on hand (`check_slots`)."""
+    arithmetic of the list; a warning for an item with no availability at
+    its stock on hand or no stock to buy. `ValueError` if an item cannot be
+    tabulated (Model 1's range) or equation (2.4) is not a probability at
+    its stock on hand (`check_slots`)."""
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
     items = [
@@ -432,24 +408,55 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             None, _as_model_1(item), raised_precision=raised_precision, decimal_values=raised_precision
         )
     ]
-    check_slots(params, starting_backorders(params, raised_precision=raised_precision))
+    backorders = starting_backorders(params, raised_precision=raised_precision)
+    check_slots(params, backorders)
+    starting = item_availability(params, backorders, in_decimal=raised_precision)
+    edges = [
+        Check(
+            "precompute",
+            name,
+            f"{name} has no availability at its stock on hand: every aircraft carrying it is expected to miss a "
+            "unit, so the aircraft availability is 0 until it is bought.",
+            "Its first units have an infinite sort value and are bought first, whatever they cost; the list "
+            "starts from an availability of 0.",
+            "warning",
+        )
+        for name, q in starting.items()
+        if q == 0
+    ]
+    edges += [
+        Check(
+            "precompute",
+            item.item_name,
+            f"{item.item_name} has no stock to buy: its max_stock_level is its stock_on_hand, "
+            f"{item.stock_on_hand}.",
+            "Its component availability stays at its stock on hand's in every step. Raise max_stock_level to let "
+            "the list buy it.",
+            "warning",
+        )
+        for item in params.items
+        if item.max_stock_level == item.stock_on_hand
+    ]
     factors = use_factors(params)
-    if params.subtypes[0].utilization_per_system is None:
+    flown = [item.item_name for item in params.items if item.demand_per_flying_hour]
+    if not flown:
         use = Check(
             "precompute",
             "all items",
-            "No subtype gives utilization_per_system.",
+            "No item's arrival rate was given per flying hour.",
             "Every use factor is 1: an item's backorders fall on its installed units in proportion to their number "
             "(equation 2.1).",
             "info",
         )
     else:
+        hourly = [value for (name, _), value in factors.items() if name in flown]
         use = Check(
             "precompute",
             "all items",
-            "Every subtype gives utilization_per_system.",
-            "An item's backorders fall on its installed units in proportion to the hours they fly (use factors, "
-            f"equations 2.3-2.4), from {min(factors.values()):.6g} to {max(factors.values()):.6g}.",
+            f"The arrival rates of {', '.join(flown)} were given per flying hour.",
+            "Their backorders fall on their installed units in proportion to the hours they fly (use factors, "
+            f"equation 2.3), from {min(hourly):.6g} to {max(hourly):.6g}; every other item's use factor is 1 "
+            "(equation 2.1).",
             "info",
         )
     if raised_precision:
@@ -469,14 +476,25 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "The component availabilities, sort values and running totals are computed in double precision.",
             "info",
         )
-    return [*paths, *items, use, arithmetic]
+    return [*paths, *items, *edges, use, arithmetic]
 
 
 def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed list shows that its reader has to know: an
     availability outside [0, 1] or falling, a negative sort value or
-    backorders, with what would remove them; and, as a record, the steps
-    that buy a group of units."""
+    backorders, with what would remove them, in the list and in each
+    item's Model 1 table up to the highest stock level the list reaches
+    (Model 1's `postcheck`, its warnings only; the table is computed
+    again); and, as a record, the steps that buy a group of units."""
+    reached = [_as_model_1(item, int(table[f"stock_level_{item.item_name}"].max())) for item in params.items]
+    items = [
+        check
+        for item in reached
+        for check in _item_postcheck(
+            item, backorder_table(item, raised_precision=raised_precision), raised_precision=raised_precision
+        )
+        if check.level != "info"
+    ]
     findings = out_of_range(
         table, {"availability": (0.0, 1.0), "expected_backorders": (0.0, None), "sort_value": (0.0, None)}
     )
@@ -487,7 +505,7 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
             "a step with a negative sort value was taken."
         )
     if not findings:
-        checks = [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
+        checks = [] if items else [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
     elif raised_precision:
         decision = (
             f"These steps lie below what the item tables resolve even in {DECIMAL_DIGITS}-digit arithmetic; read "
@@ -501,6 +519,7 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
             f"precision ({DECIMAL_DIGITS} digits) removes it up to the items' default max_stock_level."
         )
         checks = [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
+    checks = items + checks
     grouped = table[table["units_purchased"] > 1]
     if not grouped.empty:
         names = ", ".join(dict.fromkeys(grouped["item_purchased"]))

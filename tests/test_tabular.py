@@ -291,17 +291,14 @@ def test_column_docs_cover_every_template_column(spec):
     for sheet in docs.loc[docs["input_path"].notna(), "sheet"].unique():
         rows = docs[(docs["sheet"] == sheet) & docs["input_path"].notna()]
         path_of = dict(zip(rows["column"], rows["input_path"]))
-        if sheet == "srus":
-            assert path_of == {"arrival_rate": "arrival_rate: direct", "share_of_lru_failures": "arrival_rate: share"}
-            continue
-        if spec.name == "single_base_multi_lru_aircraft_availability":
-            # the flying hours and the fleet are the subtypes'
-            assert path_of == {
-                "arrival_rate": "arrival_rate: direct",
-                "mtbr_hours": "arrival_rate: derived",
-                "mtbr_calendar_time": "arrival_rate: calendar",
-                "removals_per_1000_hours": "arrival_rate: removal_rate",
-            }
+        model = spec.tabular.row_models.get(sheet, spec.raw_input)
+        expected: dict[str, str] = {}
+        for target, ways in model.INPUT_PATHS.items():
+            # a column of another sheet (`subtypes.utilization_per_system`) is not this sheet's
+            for column in {field for fields in ways.values() for field in fields if "." not in field}:
+                expected[column] = f"{target}: " + ", ".join(way for way, fields in ways.items() if column in fields)
+        assert path_of == expected
+        if model.INPUT_PATHS != SingleBaseSingleLRURawInput.INPUT_PATHS:
             continue
         assert set(path_of) == set(PATH_VALUES)
         assert path_of["number_of_systems"] == "arrival_rate: derived, calendar, removal_rate"

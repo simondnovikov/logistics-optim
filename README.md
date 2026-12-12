@@ -143,6 +143,15 @@ steps of an allocation by total expected backorders, not every stock.
     that item, would be negative, and a product of two negative factors
     positive. The availability is NaN there, and `postcheck` warns about
     those steps.
+- **Model 8** is the Aircraft Availability Model itself: its availability
+  is the same product (`logistics_optim.availability.component_availability`,
+  of which `aircraft_availability` is the case of every item on every
+  system), over subtypes, quantities per aircraft and application shares,
+  and its shopping list buys by that availability per dollar, so a
+  target's basket is the cheapest of the list's steps reaching it. Its
+  fleet is the subtypes' aircraft, always given, so its table always has
+  the column. Where an item's backorders at its stock on hand exceed its
+  installed units, the model is refused rather than given NaN.
 
 ## Filling in a workbook by hand
 

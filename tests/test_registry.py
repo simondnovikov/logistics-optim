@@ -48,7 +48,9 @@ def test_spec_pointers_run_the_model_end_to_end(name):
     precomputed = spec.precompute(raw, params)
     table = spec.core_table(params)
     assert {"cumulative_cost", "expected_backorders", "availability"} <= set(table.columns)
-    assert "availability" not in spec.core_table(params.model_copy(update={"number_of_systems": None})).columns
+    # Model 8's fleet is its subtypes' aircraft, a property that is always given
+    if "number_of_systems" in spec.final_input.model_fields:
+        assert "availability" not in spec.core_table(params.model_copy(update={"number_of_systems": None})).columns
     assert len(table) <= spec.table_rows(params)
     assert precomputed and all(check.stage == "precompute" for check in precomputed)
     postchecked = spec.postcheck(params, table)

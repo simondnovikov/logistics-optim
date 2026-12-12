@@ -10,6 +10,7 @@ availability-target lookups read that column.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -67,6 +68,19 @@ def below_zero_checks(table: pd.DataFrame, item: str) -> list[Check]:
     ]
 
 
+def component_availability(
+    expected_backorders: Any, installed: Any, qpa: int = 1, application_share: Any = 1.0, use_factor: Any = 1.0
+) -> Any:
+    """The Aircraft Availability Model's component availability (O'Malley
+    1983, equation (2.4); (2.1) with `use_factor` 1): the probability that
+    a system is not missing a unit of an item that has `installed` units
+    over the fleet, `expected_backorders` of them on backorder, when the
+    item is installed `qpa` times on `application_share` of the systems.
+    Elementwise over arrays, in the arithmetic of its arguments; no check
+    that the result is a probability."""
+    return (1 - application_share) + application_share * (1 - use_factor * expected_backorders / installed) ** qpa
+
+
 def aircraft_availability(
     item_backorders: pd.DataFrame,
     number_of_systems: int,
@@ -89,10 +103,10 @@ def aircraft_availability(
     if unknown:
         raise ValueError(f"quantity_per_system names items that item_backorders has no column for: {sorted(unknown)}")
     per_system = np.array([quantity.get(column, 1) for column in item_backorders.columns], dtype=float)
-    empty_share = item_backorders.astype(float).to_numpy() / (number_of_systems * per_system)
-    factors = 1 - empty_share
-    availability = np.prod(factors**per_system, axis=1)
-    availability[(factors < 0).any(axis=1)] = np.nan
+    backorders = item_backorders.astype(float).to_numpy()
+    installed = number_of_systems * per_system
+    availability = np.prod(component_availability(backorders, installed, per_system), axis=1)
+    availability[(backorders > installed).any(axis=1)] = np.nan
     return pd.Series(availability, index=item_backorders.index, name="availability")
 
 

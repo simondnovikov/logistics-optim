@@ -36,53 +36,65 @@ from .schema import AircraftAvailabilityInput
 
 _RESOLUTION_TIME_UNIT: TimeUnit = "day"
 
-# the paths that count an item's failures per flying hour, and so need the subtypes' utilization
-_PER_HOUR_PATHS = ("derived", "removal_rate")
+# the paths that count an item's failures per flying hour: its backorders fall on the
+# subtypes in proportion to the hours they fly (use factors)
+PER_HOUR_PATHS = ("derived", "removal_rate")
+_UTILIZATION = "subtypes.utilization_per_system"
 
 
 class ItemRawInput(BaseModel):
     """One item, as a row of the `items` sheet. Provide at least one of
-    (the first complete one is used): `arrival_rate`; `mtbr_hours`, whose
-    hours are those its installed units fly (the item program, IP_i, from
-    the subtypes' utilization_per_system); `mtbr_calendar_time` of one
-    installed unit; `removals_per_1000_hours` of flying by its units."""
+    (the first complete one is used): `arrival_rate`; `mtbr_hours` of one
+    installed unit, with `utilization_per_system` on every subtype (the
+    hours its installed units fly); `mtbr_calendar_time` of one installed
+    unit; `removals_per_1000_hours` of one installed unit, with the same
+    utilization. Per installed unit: with qpa 1, per system, as in Models
+    1-5."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
         "arrival_rate": {
             "direct": ("arrival_rate",),
-            "derived": ("mtbr_hours",),
+            "derived": ("mtbr_hours", _UTILIZATION),
             "calendar": ("mtbr_calendar_time",),
-            "removal_rate": ("removals_per_1000_hours",),
+            "removal_rate": ("removals_per_1000_hours", _UTILIZATION),
         }
     }
 
     item_name: str = Field(description="Label for this item, used in output tables and plots.")
     arrival_rate: float | None = Field(
-        default=None, gt=0, description="Defect arrivals over the fleet per arrival_rate_time_unit, if known."
+        default=None,
+        gt=0,
+        description=(
+            "Defect arrivals over the fleet per arrival_rate_time_unit, if known; taken as not driven by flying "
+            "hours (use factor 1)."
+        ),
     )
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
     mtbr_hours: float | None = Field(
         default=None,
         gt=0,
         description=(
-            "Mean time between removals of one installed unit, in flying hours; needs utilization_per_system "
-            "on every subtype."
+            "Mean time between removals of one installed unit (with qpa 1, of one system), in flying hours; "
+            "needs utilization_per_system on every subtype."
         ),
     )
     mtbr_calendar_time: float | None = Field(
         default=None,
         gt=0,
-        description="Mean calendar time between removals of one installed unit, in mtbr_calendar_time_unit.",
+        description=(
+            "Mean calendar time between removals of one installed unit (with qpa 1, of one system), in "
+            "mtbr_calendar_time_unit."
+        ),
     )
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
     removals_per_1000_hours: float | None = Field(
         default=None,
         gt=0,
         description=(
-            "Removals per 1,000 flying hours of one installed unit: 1000 / mtbr_hours; needs "
-            "utilization_per_system on every subtype."
+            "Removals per 1,000 flying hours of one installed unit (with qpa 1, of one system): "
+            "1000 / mtbr_hours; needs utilization_per_system on every subtype."
         ),
     )
     mean_repair_time: float = Field(gt=0, description="Expected repair time per unit, in mean_repair_time_unit.")
@@ -188,17 +200,16 @@ class AircraftAvailabilityRawInput(BaseModel):
             raise PydanticCustomError(
                 "partial_utilization", "give utilization_per_system for every subtype or for none"
             )
-        per_hour = [
+        # the items' paths again, now that the subtypes they may read are known
+        incomplete = [
             item.item_name
             for item in info.data.get("items", [])
-            if complete_path(item, "arrival_rate") in _PER_HOUR_PATHS
+            if not complete_paths(item, "arrival_rate", {"subtypes": subtypes})
         ]
-        if per_hour and subtypes[0].utilization_per_system is None:
+        if incomplete:
+            ways = ", or ".join(" + ".join(path) for path in ItemRawInput.INPUT_PATHS["arrival_rate"].values())
             raise PydanticCustomError(
-                "missing_subtype_utilization",
-                "{names} give failures per flying hour (mtbr_hours or removals_per_1000_hours), which needs "
-                "utilization_per_system on every subtype",
-                {"names": ", ".join(per_hour)},
+                "missing_input_path", "{names}: give {ways}", {"names": ", ".join(incomplete), "ways": ways}
             )
         return subtypes
 
@@ -229,6 +240,10 @@ class AircraftAvailabilityRawInput(BaseModel):
                 )
         return applications
 
+    def sheets(self) -> dict[str, list[SubtypeRawInput]]:
+        """The sheets an item's input path may read besides its own row."""
+        return {"subtypes": self.subtypes}
+
     def installations(self) -> dict[str, list[tuple[SubtypeRawInput, int, float]]]:
         """Per item, the subtypes it is installed on with its qpa and
         application_share; an item without an applications row is
@@ -255,9 +270,7 @@ class AircraftAvailabilityRawInput(BaseModel):
             if mtbr == 0:
                 raise ValueError(f"{item.item_name}: mtbr_calendar_time is zero once converted to {_RESOLUTION_TIME_UNIT}s")
             return installed / mtbr
-        if any(subtype.utilization_per_system is None for subtype, _, _ in installations):
-            raise ValueError("no subtype gives utilization_per_system")
-        # the item program: flying hours its installed units receive per day (p. 2-4)
+        # the flying hours its installed units receive per day
         item_program = math.fsum(
             qpa
             * share
@@ -276,7 +289,7 @@ class AircraftAvailabilityRawInput(BaseModel):
         each other complete path more than 1% away or not computable."""
         checks = []
         for item in self.items:
-            used, *others = complete_paths(item, "arrival_rate")
+            used, *others = complete_paths(item, "arrival_rate", self.sheets())
             rate = self.arrival_rate_from_path(item, used)
             checks.append(
                 Check(
@@ -324,7 +337,8 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
     the cost of buying every item up to it."""
     items = []
     for item in raw.items:
-        arrival_rate = raw.arrival_rate_from_path(item, complete_path(item, "arrival_rate"))
+        path = complete_path(item, "arrival_rate", raw.sheets())
+        arrival_rate = raw.arrival_rate_from_path(item, path)
         mean_repair_time = convert_duration(
             item.mean_repair_time, from_unit=item.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT
         )
@@ -345,6 +359,7 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
                 "unit_cost": item.unit_cost,
                 "max_stock_level": max_stock_level,
                 "stock_on_hand": item.stock_on_hand,
+                "demand_per_flying_hour": path in PER_HOUR_PATHS,
             }
         )
     cost_cap = raw.cost_cap
