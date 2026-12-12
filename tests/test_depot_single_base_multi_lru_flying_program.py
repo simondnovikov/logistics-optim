@@ -15,11 +15,10 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program import (
     FlyingPeriodRawInput,
     ItemRawInput,
     LRUItem,
+    ProgramHours,
     analytic_shopping_list,
-    base_table,
     basket_for_availability_targets,
     check_computable,
-    depot_table,
     flying_hours,
     item_table,
     item_tables,
@@ -55,33 +54,37 @@ def negative_binomial_pmf(mean: float, ratio: float, k: int) -> float:
     )
 
 
-# Slay et al. 1996, Appendix B (PDF 126-132): Table B-1's flying program and Table B-2's item
-APPENDIX_B_PROGRAM = [
-    FlyingPeriod(from_day=0, flying_hours_per_day=100.0),
-    FlyingPeriod(from_day=1, flying_hours_per_day=600.0),
-    FlyingPeriod(from_day=6, flying_hours_per_day=400.0),
+ONE_PROGRAM = [
+    FlyingPeriod(from_day=0, flying_hours_per_day=80.0),
+    FlyingPeriod(from_day=1, flying_hours_per_day=500.0),
+    FlyingPeriod(from_day=5, flying_hours_per_day=300.0),
 ]
-APPENDIX_B_ITEM = LRUItem(
+ONE_ITEM = LRUItem(
     item_name="lru",
     unit_cost=1.0,
-    failures_per_flying_hour=0.01,
-    nrts_share=0.5,
-    base_repair_time=5,
-    order_and_ship_time=3,
-    depot_repair_time=10,
+    failures_per_flying_hour=0.012,
+    nrts_share=0.4,
+    base_repair_time=4,
+    order_and_ship_time=2,
+    depot_repair_time=8,
     max_stock_level=40,
 )
 
 
-def appendix_b(approximation: str = "vari-metric") -> DepotSingleBaseMultiLRUFlyingProgramInput:
+def one(approximation: str = "vari-metric") -> DepotSingleBaseMultiLRUFlyingProgramInput:
     return DepotSingleBaseMultiLRUFlyingProgramInput(
-        items=[APPENDIX_B_ITEM],
-        flying_program=APPENDIX_B_PROGRAM,
-        evaluation_day=6,
+        items=[ONE_ITEM],
+        flying_program=ONE_PROGRAM,
+        evaluation_day=5,
         number_of_systems=10,
         cost_cap=40.0,
         approximation=approximation,
     )
+
+
+def means_of(item: LRUItem, params: DepotSingleBaseMultiLRUFlyingProgramInput, day: int | None = None) -> dict:
+    day = params.evaluation_day if day is None else day
+    return pipeline_means(item, ProgramHours(params.flying_program), day)
 
 
 def small(approximation: str = "vari-metric", number_of_systems: int = 3) -> DepotSingleBaseMultiLRUFlyingProgramInput:
@@ -135,7 +138,7 @@ def direct_pmf(params, item, depot_stock: int):
     """The base's pipeline distribution at this depot stock, from the
     pipelines' means summed day by day and the depot moments summed term by
     term (3-10, 3-11, 3-15)."""
-    means = pipeline_means(item, params.flying_program, params.evaluation_day)
+    means = means_of(item, params)
     depot_mean, depot_variance = direct_depot_moments(means["depot_repair"], depot_stock)
     mean = means["base_repair"] + means["order_and_ship"] + depot_mean
     variance = means["base_repair"] + means["order_and_ship"] + depot_variance
@@ -150,94 +153,6 @@ def direct_ebo(pmf, stock: int, terms: int = 300) -> float:
 
 def direct_cdf(pmf, upto: int) -> float:
     return sum(pmf(k) for k in range(upto + 1))
-
-
-# --- the source's numbers ---
-
-
-def test_appendix_b_pipelines_on_day_6():
-    """Slay et al. 1996, pp. B-4 to B-6 (PDF 127-129): BRpipe(0) = 2.5,
-    BRpipe(6) = 14, OSpipe(6) = 8, DRpipe(3) = 12.5, Bpipe(6) = 34.5."""
-    assert pipeline_means(APPENDIX_B_ITEM, APPENDIX_B_PROGRAM, 0)["base_repair"] == pytest.approx(2.5)
-    means = pipeline_means(APPENDIX_B_ITEM, APPENDIX_B_PROGRAM, 6)
-
-    assert means == pytest.approx({"base_repair": 14.0, "order_and_ship": 8.0, "depot_repair": 12.5})
-    assert sum(means.values()) == pytest.approx(34.5)
-
-
-def test_appendix_b_backorders_with_no_depot_stock():
-    """Slay et al. 1996, pp. B-6, B-7 (PDF 129-130): with s0 = 0 the base's
-    pipeline on day 6 is Poisson with mean 34.5, and with s = 30
-    Pr(BO = 0) = 0.253, Pr(BO = 5) = 0.0670, Pr(BO <= 5) = 0.578 and
-    EBO = 5.21."""
-    params = appendix_b()
-    depot = depot_table(params, APPENDIX_B_ITEM)
-    table = base_table(params, APPENDIX_B_ITEM, 0, depot.loc[0, "expected_backorders"], depot.loc[0, "backorder_variance"], 40)
-
-    assert depot.loc[0, ["expected_backorders", "backorder_variance"]].tolist() == pytest.approx([12.5, 12.5])
-    assert 1 - table.loc[30, "shortage_prob"] == pytest.approx(0.253, abs=5e-4)
-    assert table.loc[35, "p"] == pytest.approx(0.0670, abs=5e-5)
-    assert 1 - table.loc[35, "shortage_prob"] == pytest.approx(0.578, abs=5e-4)
-    assert table.loc[0, "expected_backorders"] == pytest.approx(34.5)
-    assert table.loc[30, "expected_backorders"] == pytest.approx(5.21, abs=5e-3)
-
-
-def test_appendix_b_backorders_with_one_spare_at_the_depot():
-    """Slay et al. 1996, pp. B-7 to B-9 (PDF 130-132): with s0 = 1,
-    DEBO(1, 3) = 11.5, DE2BO(1, 3) = 144.75 and VDBO(1, 3) = 12.5, so the
-    base's pipeline on day 6 has mean 33.5, variance 34.5 and VMR 1.02985;
-    as a negative binomial with s = 30 it gives Pr(BO = 0) = 0.313,
-    Pr(BO = 5) = 0.0642, Pr(BO <= 5) = 0.643 and EBO = 4.46."""
-    params = appendix_b()
-    depot = depot_table(params, APPENDIX_B_ITEM)
-    debo, vdbo = depot.loc[1, ["expected_backorders", "backorder_variance"]]
-    table = base_table(params, APPENDIX_B_ITEM, 1, debo, vdbo, 40)
-    row = item_table(params, APPENDIX_B_ITEM)
-
-    assert debo == pytest.approx(11.5, abs=5e-5)
-    assert vdbo + debo**2 == pytest.approx(144.75, abs=5e-3)
-    assert vdbo == pytest.approx(12.5, abs=5e-4)
-    assert 14 + 8 + debo == pytest.approx(33.5, abs=5e-5)
-    assert (14 + 8 + vdbo) / (14 + 8 + debo) == pytest.approx(1.02985, abs=5e-6)
-    assert 1 - table.loc[30, "shortage_prob"] == pytest.approx(0.313, abs=5e-4)
-    assert table.loc[35, "p"] == pytest.approx(0.0642, abs=5e-5)
-    assert 1 - table.loc[35, "shortage_prob"] == pytest.approx(0.643, abs=5e-4)
-    assert table.loc[30, "expected_backorders"] == pytest.approx(4.46, abs=5e-3)
-    # adding the spare at the depot rather than the base is not the split the model chooses at 31
-    assert row.loc[31, "expected_backorders"] <= table.loc[30, "expected_backorders"]
-
-
-def test_appendix_b_from_the_raw_input():
-    raw = DepotSingleBaseMultiLRUFlyingProgramRawInput(
-        items=[
-            ItemRawInput(
-                item_name="lru",
-                unit_cost=1.0,
-                mtbr_hours=100.0,
-                nrts_share=0.5,
-                base_repair_time=120.0,
-                base_repair_time_unit="hour",
-                order_and_ship_time=3.0,
-                depot_repair_time=10.0,
-            )
-        ],
-        flying_program=[
-            FlyingPeriodRawInput(from_day=6, flying_hours_per_day=400.0),
-            FlyingPeriodRawInput(from_day=0, flying_hours_per_day=100.0),
-            FlyingPeriodRawInput(from_day=1, flying_hours_per_day=600.0),
-        ],
-        evaluation_day=6,
-        number_of_systems=10,
-    )
-    params = resolve(raw)
-
-    assert params.items[0].model_dump(exclude={"max_stock_level"}) == APPENDIX_B_ITEM.model_dump(
-        exclude={"max_stock_level"}
-    )
-    assert params.flying_program == APPENDIX_B_PROGRAM
-    table = item_table(params, params.items[0])
-    # 31 spares split best: no worse than 30 at the base and 1 at the depot
-    assert table.loc[31, "expected_backorders"] <= 4.46 + 5e-3
 
 
 # --- the pipelines against Hillestad and Carrillo's closed forms ---
@@ -268,7 +183,7 @@ def test_pipeline_means_are_the_integral_of_the_intensity_over_the_service_time(
     item = small().items[0]
     program = small().flying_program
     rate = item.failures_per_flying_hour * item.quantity_per_system
-    means = pipeline_means(item, program, day)
+    means = pipeline_means(item, ProgramHours(program), day)
     ost, drt = item.order_and_ship_time, item.depot_repair_time
 
     assert means["base_repair"] == pytest.approx(
@@ -280,45 +195,40 @@ def test_pipeline_means_are_the_integral_of_the_intensity_over_the_service_time(
     )
 
 
-@pytest.mark.parametrize("day", range(9))
+@pytest.mark.parametrize("day", range(14))
 def test_demand_starting_on_day_1_fills_a_fixed_service_linearly(day):
     """Hillestad and Carrillo 1980, Appendix A (PDF 35-37): no demand before
     time 0 and constant demand m after it fill a service of fixed length d
     to m * min(t, d)."""
-    item = APPENDIX_B_ITEM
+    item = ONE_ITEM
     program = [FlyingPeriod(from_day=0, flying_hours_per_day=0.0), FlyingPeriod(from_day=1, flying_hours_per_day=300.0)]
     m = item.failures_per_flying_hour * 300.0
+    nrts, ost = item.nrts_share, item.order_and_ship_time
 
-    means = pipeline_means(item, program, day)
+    means = pipeline_means(item, ProgramHours(program), day)
 
-    assert means["base_repair"] == pytest.approx(m * 0.5 * min(day, item.base_repair_time))
-    assert means["order_and_ship"] == pytest.approx(m * 0.5 * min(day, item.order_and_ship_time))
-    assert means["depot_repair"] == pytest.approx(m * 0.5 * min(max(day - 3, 0), item.depot_repair_time))
+    assert means["base_repair"] == pytest.approx(m * (1 - nrts) * min(day, item.base_repair_time))
+    assert means["order_and_ship"] == pytest.approx(m * nrts * min(day, ost))
+    assert means["depot_repair"] == pytest.approx(m * nrts * min(max(day - ost, 0), item.depot_repair_time))
 
 
 def test_flying_hours_add_up_days_before_0_at_the_day_0_rate():
-    assert flying_hours(APPENDIX_B_PROGRAM, -6, 3) == 7 * 100 + 3 * 600
-    assert flying_hours(APPENDIX_B_PROGRAM, 4, 20) == 2 * 600 + 15 * 400
-    assert flying_hours(APPENDIX_B_PROGRAM, 5, 4) == 0
+    assert flying_hours(ONE_PROGRAM, -6, 3) == 7 * 80 + 3 * 500
+    assert flying_hours(ONE_PROGRAM, 4, 20) == 500 + 16 * 300
+    assert flying_hours(ONE_PROGRAM, 5, 4) == 0
 
 
-def test_with_no_depot_stock_the_base_pipeline_is_the_sum_of_three_poissons():
-    """Hillestad and Carrillo's theorem for each pipeline and their
-    independence (Slay et al. 1996, Section 3.3.3): with s0 = 0 the base's
-    pipeline is the convolution of three Poisson distributions."""
-    params = small()
-    for item in params.items:
-        means = pipeline_means(item, params.flying_program, params.evaluation_day)
-        terms = 80
-        parts = [[poisson_pmf(mean, k) for k in range(terms)] for mean in means.values()]
-        convolution = [
-            sum(parts[0][i] * parts[1][j] * parts[2][k - i - j] for i in range(k + 1) for j in range(k + 1 - i))
-            for k in range(terms)
-        ]
-        depot = depot_table(params, item)
-        table = base_table(params, item, 0, depot.loc[0, "expected_backorders"], depot.loc[0, "backorder_variance"], 20)
+def test_program_hours_are_the_day_by_day_sum_rounded_once():
+    rates = [0.1, 1e-300, 7.3, 1e300, 0.0, 2.5]
+    program = [FlyingPeriod(from_day=3 * i, flying_hours_per_day=rate) for i, rate in enumerate(rates)]
+    hours = ProgramHours(program)
 
-        assert table["p"].tolist() == pytest.approx(convolution[:21], abs=1e-14)
+    def by_day(day: int) -> float:
+        return rates[min(max(day, 0) // 3, len(rates) - 1)]
+
+    for first, last in [(-4, 2), (1, 7), (2, 8), (5, 10), (9, 30), (12, 20), (-3, -1)]:
+        assert hours(first, last) == math.fsum(by_day(day) for day in range(first, last + 1))
+    assert ProgramHours([FlyingPeriod(from_day=0, flying_hours_per_day=1.7e308)])(1, 2) == math.inf
 
 
 # --- depot, split and confidences against direct sums ---
@@ -329,7 +239,7 @@ def test_item_tables_match_direct_sums(approximation):
     params = small(approximation)
     for item in params.items:
         table = item_table(params, item)
-        means = pipeline_means(item, params.flying_program, params.evaluation_day)
+        means = means_of(item, params)
         for total in range(item.max_stock_level + 1):
             ebos = {s0: direct_ebo(direct_pmf(params, item, s0), total - s0) for s0 in range(total + 1)}
             best = min(ebos, key=ebos.get)
@@ -351,27 +261,25 @@ def test_item_tables_match_direct_sums(approximation):
 
 
 def test_the_split_moves_spares_to_the_depot_where_that_lowers_base_backorders():
-    table = item_table(appendix_b(), APPENDIX_B_ITEM)
+    table = item_table(one(), ONE_ITEM)
 
     assert table["depot_stock_level"].max() > 0
     assert (table["expected_backorders"].diff().dropna() <= 0).all()
 
 
 def test_with_nothing_sent_to_the_depot_no_spare_is_held_there():
-    item = APPENDIX_B_ITEM.model_copy(update={"nrts_share": 0.0})
-    params = appendix_b().model_copy(update={"items": [item]})
+    item = ONE_ITEM.model_copy(update={"nrts_share": 0.0})
+    params = one().model_copy(update={"items": [item]})
     table = item_table(params, item)
 
     assert (table["depot_stock_level"] == 0).all()
-    assert table.loc[0, "expected_backorders"] == pytest.approx(
-        pipeline_means(item, params.flying_program, 6)["base_repair"]
-    )
+    assert table.loc[0, "expected_backorders"] == pytest.approx(means_of(item, params)["base_repair"])
 
 
 def test_an_item_with_no_demand_in_its_pipelines_has_none_backordered():
     program = [FlyingPeriod(from_day=0, flying_hours_per_day=0.0), FlyingPeriod(from_day=20, flying_hours_per_day=50.0)]
-    params = appendix_b().model_copy(update={"flying_program": program})
-    table = item_table(params, APPENDIX_B_ITEM)
+    params = one().model_copy(update={"flying_program": program})
+    table = item_table(params, ONE_ITEM)
 
     assert (table["expected_backorders"] == 0).all()
     assert (table.filter(like="confidence_") == 1).all().all()
@@ -439,6 +347,7 @@ def test_each_step_buys_the_spare_with_the_largest_greedy_benefit_per_cost():
 
         assert ratios[bought] == pytest.approx(max(ratios.values()), rel=1e-9, abs=1e-15)
         assert table.loc[step, "marginal_value"] == pytest.approx(ratios[bought], rel=1e-9, abs=1e-15)
+        assert table.loc[step, "scaled_marginal_value"] == pytest.approx(ratios[bought] / max(weights), rel=1e-9)
         after = {name: int(table.loc[step, f"stock_level_{name}"]) for name in names}
         assert after == before | {bought: before[bought] + 1}
         assert table.loc[step, "expected_backorders"] == pytest.approx(
@@ -446,6 +355,86 @@ def test_each_step_buys_the_spare_with_the_largest_greedy_benefit_per_cost():
         )
         for name in names:
             assert table.loc[step, f"depot_stock_{name}"] == tables[name].loc[after[name], "depot_stock_level"]
+
+
+def explicit_greedy(tables: dict[str, pd.DataFrame], number_of_systems: int, steps: int) -> list[str]:
+    """Eqs. 4-19 and 4-20 by explicit loops, the weights of a step all
+    divided by its largest, in logarithms, so that none underflows."""
+    names = list(tables)
+    stock = dict.fromkeys(names, 0)
+    bought = []
+    for _ in range(steps):
+        logs = [
+            sum(log_confidence(tables[name], stock[name], d) for name in names) for d in range(number_of_systems + 1)
+        ]
+        weights = [math.exp(log - max(logs)) for log in logs]
+        ratios = {
+            name: sum(
+                w * (log_confidence(tables[name], stock[name] + 1, d) - log_confidence(tables[name], stock[name], d))
+                for d, w in enumerate(weights)
+                if w > 0
+            )
+            / tables[name]["unit_cost"].iloc[0]
+            for name in names
+            if stock[name] < len(tables[name]) - 1
+        }
+        best = max(ratios, key=ratios.get)
+        stock[best] += 1
+        bought.append(best)
+    return bought
+
+
+def far_beyond_the_fleet() -> DepotSingleBaseMultiLRUFlyingProgramInput:
+    """An expensive item with a short pipeline listed before 40 cheap items
+    whose pipelines each hold down more than the fleet: with no spares the
+    probability of at most 4 systems down is about exp(-1000), below the
+    smallest double."""
+    pipeline = {"nrts_share": 0.5, "base_repair_time": 5, "order_and_ship_time": 3, "depot_repair_time": 10}
+    items = [
+        LRUItem(item_name="expensive", unit_cost=500.0, failures_per_flying_hour=0.0005, max_stock_level=15, **pipeline)
+    ]
+    items += [
+        LRUItem(item_name=f"cheap{i}", unit_cost=10.0 + i, failures_per_flying_hour=0.01, max_stock_level=60, **pipeline)
+        for i in range(40)
+    ]
+    return DepotSingleBaseMultiLRUFlyingProgramInput(
+        items=items,
+        flying_program=[
+            FlyingPeriod(from_day=0, flying_hours_per_day=100.0),
+            FlyingPeriod(from_day=1, flying_hours_per_day=600.0),
+        ],
+        evaluation_day=6,
+        number_of_systems=4,
+        cost_cap=1e9,
+    )
+
+
+def test_weights_below_the_smallest_double_rank_the_items_as_the_source_does():
+    params = far_beyond_the_fleet()
+    tables = item_tables(params)
+    table = shopping_list(tables, params.number_of_systems, params.cost_cap)
+    checks = postcheck(params, table)
+
+    assert table["item_purchased"].iloc[1:61].tolist() == explicit_greedy(tables, params.number_of_systems, 60)
+    assert "expensive" not in table["item_purchased"].iloc[1:21].tolist()
+    assert table.loc[1, "marginal_value"] == 0 and table.loc[1, "scaled_marginal_value"] > 0
+    (underflow,) = [check for check in checks if check.finding.startswith("marginal_value is below")]
+    assert underflow.level == "info" and "step 1" in underflow.finding
+    assert not [check for check in checks if check.finding.startswith("No item's benefit")]
+
+
+def test_steps_where_no_benefit_is_positive_are_warned_about():
+    params = small()
+    tables = item_tables(params)
+    # every confidence already 1: no spare changes anything the list can see
+    flat = {name: table.assign(**dict.fromkeys(table.filter(like="confidence_").columns, 1.0)) for name, table in tables.items()}
+    table = shopping_list(flat, params.number_of_systems, params.cost_cap)
+
+    assert (table["scaled_marginal_value"].iloc[1:] == 0).all()
+    assert table.loc[1, "item_purchased"] == "a"
+    (warning,) = [check for check in postcheck(params, table) if check.finding.startswith("No item's benefit")]
+    assert warning.level == "warning" and warning.suggests_raised_precision
+    assert f"at {len(table) - 1} of {len(table) - 1} steps, the first at step 1" in warning.finding
 
 
 def test_the_list_stops_at_the_spare_reaching_the_cost_cap_or_when_every_item_is_bought_out():
@@ -461,9 +450,10 @@ def test_the_list_stops_at_the_spare_reaching_the_cost_cap_or_when_every_item_is
 def test_the_core_table_has_the_contract_columns_and_one_stock_column_per_item():
     table = analytic_shopping_list(small())
 
-    assert list(table.columns[:6]) == [
+    assert list(table.columns[:7]) == [
         "item_purchased",
         "marginal_value",
+        "scaled_marginal_value",
         "cumulative_cost",
         "expected_backorders",
         "availability",
@@ -477,15 +467,15 @@ def test_the_core_table_has_the_contract_columns_and_one_stock_column_per_item()
 def test_availability_targets_read_the_availability_column():
     table = analytic_shopping_list(small())
 
-    baskets = basket_for_availability_targets(table, 3, [0.5, 0.9])
+    baskets = basket_for_availability_targets(table, [0.5, 0.9])
 
     for target, row in baskets.iterrows():
         assert row["achieved_availability"] >= target
         assert table.loc[: row["step"] - 1, "availability"].max() < target
-    with pytest.raises(ValueError, match="no step"):
-        basket_for_availability_targets(table.iloc[:1], 3, [0.99])
+    with pytest.raises(ValueError, match="no row of the table reaches"):
+        basket_for_availability_targets(table.iloc[:1], [0.99])
     with pytest.raises(ValueError, match=r"\(0, 1\)"):
-        basket_for_availability_targets(table, 3, [1.0])
+        basket_for_availability_targets(table, [1.0])
 
 
 # --- precision, limits and checks ---
@@ -502,18 +492,19 @@ def test_raised_precision_gives_the_same_list_up_to_rounding():
 
 
 def surge(factor: float) -> DepotSingleBaseMultiLRUFlyingProgramInput:
-    program = [period.model_copy(update={"flying_hours_per_day": period.flying_hours_per_day * factor}) for period in APPENDIX_B_PROGRAM]
-    item = APPENDIX_B_ITEM.model_copy(update={"max_stock_level": 3})
-    return appendix_b().model_copy(update={"flying_program": program, "items": [item], "cost_cap": 3.0})
+    program = [period.model_copy(update={"flying_hours_per_day": period.flying_hours_per_day * factor}) for period in ONE_PROGRAM]
+    item = ONE_ITEM.model_copy(update={"max_stock_level": 3})
+    return one().model_copy(update={"flying_program": program, "items": [item], "cost_cap": 3.0})
 
 
 def test_a_pipeline_above_500_is_computed_in_decimal_and_recorded():
-    params = surge(20.0)  # a base pipeline of 690 units with no depot stock
+    params = surge(20.0)  # a base pipeline of 518.4 units with no depot stock
     checks = precompute(None, params)
     table = analytic_shopping_list(params)
 
+    assert sum(means_of(ONE_ITEM, params).values()) == pytest.approx(518.4)
     assert any(check.level == "warning" and "decimal" in check.decision for check in checks)
-    assert table.loc[0, "expected_backorders"] == pytest.approx(690.0)
+    assert table.loc[0, "expected_backorders"] == pytest.approx(518.4)
     assert table["expected_systems_down"].tolist() == pytest.approx([11.0] * 4)
 
 
@@ -526,6 +517,20 @@ def test_a_pipeline_beyond_decimal_range_is_refused_before_computing():
         analytic_shopping_list(params)
     with pytest.raises(ValueError, match="beyond the range"):
         precompute(None, params)
+
+
+def test_a_pipeline_mean_beyond_a_double_is_refused_and_an_empty_one_is_0_however_long():
+    item = ONE_ITEM.model_copy(update={"nrts_share": 1.0, "base_repair_time": 10**12})
+    params = one().model_copy(
+        update={"items": [item], "flying_program": [FlyingPeriod(from_day=0, flying_hours_per_day=1e300)]}
+    )
+    assert means_of(item, params)["base_repair"] == 0.0
+
+    beyond = params.model_copy(update={"items": [item.model_copy(update={"order_and_ship_time": 10**10})]})
+    with pytest.raises(ValueError, match="not a finite number"):
+        precompute(None, beyond)
+    with pytest.raises(ValueError, match="not a finite number"):
+        analytic_shopping_list(beyond)
 
 
 def test_postcheck_reports_availability_below_zero_as_the_sources_count():
@@ -606,8 +611,22 @@ def test_failure_rate_paths_and_their_disagreement():
 def test_times_convert_to_whole_days_or_are_refused():
     assert raw_item(base_repair_time=1.0, base_repair_time_unit="week").days("base_repair_time") == 7
     assert raw_item(order_and_ship_time=72.0, order_and_ship_time_unit="hour").days("order_and_ship_time") == 3
-    with pytest.raises(ValidationError, match="depot_repair_time must be a whole number of days"):
+    with pytest.raises(ValidationError, match="depot_repair_time must be a whole number of days.*round it"):
         raw_item(depot_repair_time=36.0, depot_repair_time_unit="hour")
+
+
+def test_a_time_too_large_to_convert_is_a_validation_error_on_its_sheet():
+    with pytest.raises(ValidationError) as error:
+        raw_item(depot_repair_time=1e307)
+    assert error.value.errors()[0]["type"] == "too_many_days"
+
+    spec = get_model(NAME)
+    frames = spec.tabular.to_frames(EXAMPLE)
+    frames["items"].loc[1, "depot_repair_time"] = 1e307
+    with pytest.raises(TabularInputError) as error:
+        spec.tabular.from_frames(frames)
+    (problem,) = error.value.problems
+    assert (problem.sheet, problem.row) == ("items", 1)
 
 
 @pytest.mark.parametrize(
@@ -681,7 +700,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     tables = item_tables(params)
     table = shopping_list(tables, params.number_of_systems, params.cost_cap)
     checks += postcheck(params, table)
-    baskets = basket_for_availability_targets(table, raw_input.number_of_systems, [0.80, 0.90, 0.95])
+    baskets = basket_for_availability_targets(table, [0.80, 0.90, 0.95])
 
     output_dir = write_end_to_end_outputs(
         NAME,

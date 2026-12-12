@@ -16,7 +16,9 @@ class LRUItem(BaseModel):
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
     unit_cost: float = Field(gt=0, description="Cost per spare unit, the same at the depot and the base.")
     failures_per_flying_hour: float = Field(
-        gt=0, description="Expected failures of one installed unit per flying hour (FF)."
+        gt=0,
+        description="Expected failures of one installed unit (not of one system) per flying hour (FF); a "
+        "system's are quantity_per_system times as many.",
     )
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
     nrts_share: float = Field(

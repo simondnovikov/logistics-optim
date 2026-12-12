@@ -181,6 +181,21 @@ def model_9(p: BaseModel) -> list[Variant]:
     # a surge forty times the example's, its radar's pipeline above 500 units, so in decimal
     surge = [period.model_copy(update={"flying_hours_per_day": period.flying_hours_per_day * 40}) for period in p.flying_program]
     cheap = [p.items[0].model_copy(update={"item_name": f"c{i}", "unit_cost": 1.0, "max_stock_level": 20}) for i in range(80)]
+
+    def daily(count: int) -> list[BaseModel]:
+        return [FlyingPeriod(from_day=d, flying_hours_per_day=48.0 + d % 7) for d in range(count)]
+
+    def long_program(item_count: int, days: int) -> BaseModel:
+        shallow = [item.model_copy(update={"max_stock_level": 2}) for item in items(item_count)]
+        return p.model_copy(
+            update={
+                "items": shallow,
+                "flying_program": daily(days),
+                "evaluation_day": days - 1,
+                "number_of_systems": 1,
+                "cost_cap": 1e12,
+            }
+        )
     return [
         ("example", p, False),
         ("raised precision", p, True),
@@ -206,6 +221,10 @@ def model_9(p: BaseModel) -> list[Variant]:
         ),
         ("80 cheap items, 1,600 steps", p.model_copy(update={"items": cheap, "number_of_systems": 50, "cost_cap": 1e9}), False),
         ("one item, one system", p.model_copy(update={"items": items(1), "number_of_systems": 1}), False),
+        ("100 items, 800 daily periods", long_program(100, 800), False),
+        ("300 items, 300 daily periods", long_program(300, 300), False),
+        ("one item, 10,000 daily periods", long_program(1, 10_000), False),
+        ("900 items, one period", long_program(900, 1), False),
     ]
 
 
@@ -407,6 +426,21 @@ def test_work_of_10000_rows_is_estimated_at_once(name, sheet):
     spec.work(params.model_copy(update={sheet: many}))
 
     assert time.perf_counter() - start < 0.5
+
+
+def test_model_9_with_10000_items_and_10000_periods_is_resolved_and_estimated_at_once():
+    spec = get_model("depot_single_base_multi_lru_flying_program")
+    raw = spec.example
+    items = [raw.items[i % 4].model_copy(update={"item_name": f"x{i}", "max_stock_level": None}) for i in range(10_000)]
+    program = [raw.flying_program[0].model_copy(update={"from_day": d}) for d in range(10_000)]
+    many = raw.model_copy(update={"items": items, "flying_program": program, "evaluation_day": 9_999})
+
+    start = time.perf_counter()
+    params = spec.resolve(many)
+    spec.precompute(many, params)
+    spec.work(params)
+
+    assert time.perf_counter() - start < 5
 
 
 MODEL_5 = "depot_multi_base_single_lru_multi_sru"

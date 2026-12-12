@@ -38,7 +38,7 @@ class SingleBaseMultiLRURawInput(BaseModel):
     number_of_systems: int | None = Field(
         default=None,
         gt=0,
-        description="Shared fleet size, used only by availability-target lookups.",
+        description="Shared fleet size, for the availability column and targets.",
     )
 
     @field_validator("items")

@@ -12,6 +12,7 @@ from logistics_optim.registry import ModelSpec
 from logistics_optim.tabular import TabularLayout
 
 from .compute import (
+    ProgramHours,
     analytic_shopping_list,
     base_table,
     basket_for_availability_targets,
@@ -20,6 +21,7 @@ from .compute import (
     depot_table,
     expected_systems_down,
     flying_hours,
+    item_pipeline_means,
     item_table,
     item_tables,
     largest_pipeline_mean,
@@ -74,6 +76,7 @@ __all__ = [
     "FlyingPeriodRawInput",
     "ItemRawInput",
     "LRUItem",
+    "ProgramHours",
     "analytic_shopping_list",
     "base_table",
     "basket_for_availability_targets",
@@ -82,6 +85,7 @@ __all__ = [
     "depot_table",
     "expected_systems_down",
     "flying_hours",
+    "item_pipeline_means",
     "item_table",
     "item_tables",
     "largest_pipeline_mean",

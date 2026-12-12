@@ -22,7 +22,7 @@ from logistics_optim.input_paths import check_input_paths, complete_path, comple
 from logistics_optim.units import TimeUnit, convert_duration
 
 from ..single_base_single_lru.compute import default_max_stock_level
-from .compute import largest_pipeline_mean
+from .compute import ProgramHours, largest_pipeline_mean
 from .schema import (
     Approximation,
     DepotSingleBaseMultiLRUFlyingProgramInput,
@@ -40,8 +40,11 @@ _TIMES = ("base_repair_time", "order_and_ship_time", "depot_repair_time")
 
 
 def whole_days(value: float, unit: TimeUnit) -> int | None:
-    """`value` in `unit` as a whole number of days, or None if it is not one."""
+    """`value` in `unit` as a whole number of days, or None if it is not one
+    (or too many days for a double)."""
     days = convert_duration(value, from_unit=unit, to_unit="day")
+    if not math.isfinite(days):
+        return None
     nearest = round(days)
     return int(nearest) if abs(days - nearest) <= WHOLE_DAY_TOLERANCE * max(1.0, days) else None
 
@@ -63,10 +66,16 @@ class ItemRawInput(BaseModel):
     item_name: str = Field(description="Label used in output tables and plots.")
     unit_cost: float = Field(gt=0, description="Cost per spare unit, the same at the depot and the base.")
     mtbr_hours: float | None = Field(
-        default=None, gt=0, description="Mean flying hours between removals of one installed unit."
+        default=None,
+        gt=0,
+        description="Mean flying hours between removals of one installed unit (not of one system): a system's "
+        "removals of the item are quantity_per_system times as many.",
     )
     removals_per_1000_hours: float | None = Field(
-        default=None, gt=0, description="Removals of one installed unit per 1,000 flying hours: 1000 / mtbr_hours."
+        default=None,
+        gt=0,
+        description="Removals of one installed unit (not of one system) per 1,000 flying hours: 1000 / mtbr_hours; "
+        "a system's are quantity_per_system times as many.",
     )
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
     nrts_share: float = Field(
@@ -97,9 +106,18 @@ class ItemRawInput(BaseModel):
     @model_validator(mode="after")
     def _times_in_whole_days(self) -> ItemRawInput:
         for name in _TIMES:
-            if whole_days(getattr(self, name), getattr(self, f"{name}_unit")) is None:
+            value, unit = getattr(self, name), getattr(self, f"{name}_unit")
+            if not math.isfinite(convert_duration(value, from_unit=unit, to_unit="day")):
                 raise PydanticCustomError(
-                    "not_whole_days", "{name} must be a whole number of days, as the model counts days", {"name": name}
+                    "too_many_days",
+                    "{name} is too large to convert to days: {value} {unit}",
+                    {"name": name, "value": value, "unit": unit},
+                )
+            if whole_days(value, unit) is None:
+                raise PydanticCustomError(
+                    "not_whole_days",
+                    "{name} must be a whole number of days, as the model counts in days: round it to whole days",
+                    {"name": name},
                 )
         return self
 
@@ -223,6 +241,7 @@ def resolve(raw: DepotSingleBaseMultiLRUFlyingProgramRawInput) -> DepotSingleBas
     runs until every item reaches its `max_stock_level`."""
     program = sorted(raw.flying_program, key=lambda period: period.from_day)
     periods = [FlyingPeriod(**period.model_dump()) for period in program]
+    hours = ProgramHours(periods)
     items = []
     for raw_item in raw.items:
         item = LRUItem(
@@ -238,7 +257,7 @@ def resolve(raw: DepotSingleBaseMultiLRUFlyingProgramRawInput) -> DepotSingleBas
         )
         max_stock_level = raw_item.max_stock_level
         if max_stock_level is None:
-            mean = largest_pipeline_mean(item, periods, raw.evaluation_day)
+            mean = largest_pipeline_mean(item, hours, raw.evaluation_day)
             if not math.isfinite(mean):
                 raise ValueError(f"{item.item_name}: the mean number of units in its pipeline is not a finite number")
             max_stock_level = default_max_stock_level(mean)
