@@ -73,15 +73,23 @@ class ProgramHours:
         index = max(bisect_right(self.starts, day) - 1, 0)
         return self.totals[index] + (day - self.starts[index]) * self.rates[index]
 
+    def units(self, first: int, last: int) -> int:
+        """The hours of days `first` to `last`, both included, exactly, in
+        units of 2**-1074 hours; 0 when `last` is before `first`."""
+        return self._before(last + 1) - self._before(first) if last >= first else 0
+
     def __call__(self, first: int, last: int) -> float:
         """The hours of days `first` to `last`, both included, rounded once
         to a double (inf beyond its range); 0 when `last` is before `first`."""
-        if last < first:
-            return 0.0
-        try:
-            return (self._before(last + 1) - self._before(first)) / (1 << _UNIT_BITS)
-        except OverflowError:
-            return math.inf
+        return _rounded(self.units(first, last), 1 << _UNIT_BITS)
+
+
+def _rounded(numerator: int, denominator: int) -> float:
+    """numerator / denominator rounded once to a double, inf beyond its range."""
+    try:
+        return numerator / denominator
+    except OverflowError:
+        return math.inf
 
 
 def flying_hours(program: list[FlyingPeriod], first: int, last: int) -> float:
@@ -97,18 +105,23 @@ def pipeline_means(item: LRUItem, hours: ProgramHours, day: int) -> dict[str, fl
     repair, the base repair inductions of days T-BRT+1..T (3-27); in order
     and ship, the depot inductions of days T-OST+1..T (3-28); and in depot
     repair at T-OST, the depot inductions of days T-OST-DRT+1..T-OST (3-29).
-    A pipeline no failure goes into (an NRTS share of 0 or 1) is 0 however
-    many hours its days fly. `hours` is the program's `ProgramHours`."""
-    per_hour = item.failures_per_flying_hour * item.quantity_per_system
+    `hours` is the program's `ProgramHours`. Each mean is formed exactly
+    from the inputs and rounded once, so it is a double wherever its value
+    is, however many hours its days fly; a pipeline no failure goes into
+    (an NRTS share of 0 or 1) is 0."""
+    rate, rate_denominator = item.failures_per_flying_hour.as_integer_ratio()
+    nrts, nrts_denominator = item.nrts_share.as_integer_ratio()
+    rate *= item.quantity_per_system
+    denominator = rate_denominator * nrts_denominator << _UNIT_BITS
     ost = item.order_and_ship_time
 
-    def demand(share: float, first: int, last: int) -> float:
-        return per_hour * share * hours(first, last) if share else 0.0
+    def demand(share: int, first: int, last: int) -> float:
+        return _rounded(rate * share * hours.units(first, last), denominator)
 
     return {
-        "base_repair": demand(1 - item.nrts_share, day - item.base_repair_time + 1, day),
-        "order_and_ship": demand(item.nrts_share, day - ost + 1, day),
-        "depot_repair": demand(item.nrts_share, day - ost - item.depot_repair_time + 1, day - ost),
+        "base_repair": demand(nrts_denominator - nrts, day - item.base_repair_time + 1, day),
+        "order_and_ship": demand(nrts, day - ost + 1, day),
+        "depot_repair": demand(nrts, day - ost - item.depot_repair_time + 1, day - ost),
     }
 
 
@@ -122,9 +135,8 @@ def _check_mean(item: LRUItem, mean: float, day: int) -> None:
     context = decimal_context()
     if not math.isfinite(mean):
         raise ValueError(
-            f"{item.item_name}: the mean number of units in its pipeline on day {day} is not a finite number: "
-            "the flying hours of the days its pipelines reach back to, times its failures per flying hour, are "
-            "beyond the range of a double"
+            f"{item.item_name}: the mean number of units in its pipeline on day {day} is beyond the range of a "
+            "double: its failures per flying hour times the flying hours of the days its pipelines reach back to"
         )
     if mean > 0 and not Decimal(-mean).exp(context).is_normal(context):
         raise ValueError(
@@ -376,8 +388,8 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
     `confidence_<number_of_systems>`, index the item's total stock), not
     the schema, so it runs on tables computed any other way. One row per
     step (index `step`, step 0 buying nothing): `item_purchased`,
-    `marginal_value` (its B_j / c_j, in doubles: 0 where it is below the
-    smallest one), `scaled_marginal_value` (its B_j / c_j with the scaled
+    `marginal_value` (its B_j / c_j, in doubles: 0 where it is smaller in
+    magnitude than the smallest positive one), `scaled_marginal_value` (its B_j / c_j with the scaled
     weights, what the items are ranked by; 0 or below where no item's B_j
     is positive), `cumulative_cost`,
     `expected_backorders` (the items' sum at their splits),
@@ -434,7 +446,8 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
 
         bought.append(choice)
         scaled_values.append(scaled)
-        values.append(scaled * math.exp(largest))
+        # in logarithms: the factor exp(largest) alone can be below the smallest double where the product is not
+        values.append(math.copysign(math.exp(math.log(abs(scaled)) + largest), scaled) if scaled else 0.0)
         total_costs.append(total_cost)
         totals.append(float(np.sum(current)))
         downs.append(expected_systems_down(summed))
@@ -621,8 +634,9 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
     falling by at most `ROUNDING_FALL` at a step (rounding residue),
     availability below 0 (the source's count of more than NAC systems
     down), availability falling by more at a step (the shopping list's
-    choice), steps where no item's benefit is positive, and steps whose
-    `marginal_value` is below the smallest double."""
+    choice), steps where no item's benefit is positive (a warning, or an
+    info check where availability is already within `ROUNDING_FALL` of
+    1), and steps whose `marginal_value` is too small for a double."""
     findings = out_of_range(table, {"expected_backorders": (0.0, None), "availability": (None, 1.0)})
     rises = table["expected_backorders"].astype(float).diff() > 0
     if rises.any():
@@ -672,37 +686,57 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
         )
     scaled = table["scaled_marginal_value"].iloc[1:]
     flat = scaled <= 0
-    if flat.any():
+    full = 1 - table["availability"].shift(1).iloc[1:] <= ROUNDING_FALL
+    if (flat & ~full).any():
         decision = (
-            "There the source's benefit (4-19) tells no spare from another: every item's confidences are "
-            "already 1 where the weights are positive, or the probability of at most number_of_systems systems "
-            "down is 0 in this arithmetic. The list buys the first item listed of those ranked highest, so the "
-            "rows after such a step can reach a target for more than a list that could tell them apart."
+            "The source's benefit (4-19) finds no spare there that raises availability: the items left change no "
+            "confidence that counts (theirs are already 1 in this arithmetic while items at their "
+            "max_stock_level hold the systems down), the split of their next spare lowers one of their "
+            "confidences, or the probability of at most number_of_systems systems down is 0 in this arithmetic. "
+            "The list still buys a spare, of the first item listed among those ranked highest, so the rows "
+            "after such a step can reach a target for more than it needs; a higher max_stock_level for the "
+            "items holding availability down lets the list buy them."
         )
         if not all_in_decimal:
-            decision += f" Raised precision ({DECIMAL_DIGITS} digits) resolves confidences closer to 1 and to 0."
+            decision += (
+                f" Raised precision ({DECIMAL_DIGITS} digits) resolves confidences closer to 1 and to 0, which "
+                "can tell the spares apart."
+            )
         checks.append(
             Check(
                 "postcheck",
                 "all items",
-                f"No item's benefit per unit cost is positive at {int(flat.sum())} of {len(table) - 1} steps, the "
-                f"first at step {flat.idxmax()}.",
+                f"No item's benefit per unit cost is positive at {int((flat & ~full).sum())} of {len(table) - 1} "
+                f"steps where availability is below 1, the first at step {(flat & ~full).idxmax()}.",
                 decision,
                 "warning",
                 not all_in_decimal,
             )
         )
+    if (flat & full).any():
+        checks.append(
+            Check(
+                "postcheck",
+                "all items",
+                f"No item's benefit per unit cost is positive at {int((flat & full).sum())} of {len(table) - 1} "
+                f"steps where availability is already within {ROUNDING_FALL:g} of 1, the first at step "
+                f"{(flat & full).idxmax()}.",
+                "No spare raises availability there by what this arithmetic resolves; which item the list buys "
+                "at those steps is arbitrary.",
+                "info",
+            )
+        )
     checks += _below_zero_checks(params, table)
     if not [check for check in checks if check.level == "warning" and not _is_below_zero(check)]:
         checks.insert(0, in_range_check(table, "all items"))
-    underflow = (table["marginal_value"].iloc[1:] == 0) & (scaled > 0)
+    underflow = (table["marginal_value"].iloc[1:] == 0) & (scaled != 0)
     if underflow.any():
         checks.append(
             Check(
                 "postcheck",
                 "all items",
-                f"marginal_value is below the smallest double at {int(underflow.sum())} of {len(table) - 1} steps, "
-                f"the first at step {underflow.idxmax()}, and is stored as 0 there.",
+                f"marginal_value is smaller in magnitude than the smallest positive double at {int(underflow.sum())} "
+                f"of {len(table) - 1} steps, the first at step {underflow.idxmax()}, and is stored as 0 there.",
                 "The list ranks the items by scaled_marginal_value, the same benefit with every weight divided by "
                 "the step's probability of at most number_of_systems systems down: the order is the same, and "
                 "it stays representable.",

@@ -176,10 +176,10 @@ def integrated_demand(program: list[FlyingPeriod], rate_per_hour: float, start: 
 
 @pytest.mark.parametrize("day", [0, 1, 3, 6, 9, 30])
 def test_pipeline_means_are_the_integral_of_the_intensity_over_the_service_time(day):
-    """Hillestad and Carrillo 1980 (pp. 7-8, PDF 16-17): with ample repair
+    """Hillestad and Carrillo 1980 (pp. 7-8): with ample repair
     capacity the number in a service of fixed length d started by a
     nonhomogeneous Poisson process is Poisson with mean the integral of the
-    intensity over the last d (Appendix A, cases B and E, PDF 36-37)."""
+    intensity over the last d (Appendix A, cases B and E)."""
     item = small().items[0]
     program = small().flying_program
     rate = item.failures_per_flying_hour * item.quantity_per_system
@@ -197,7 +197,7 @@ def test_pipeline_means_are_the_integral_of_the_intensity_over_the_service_time(
 
 @pytest.mark.parametrize("day", range(14))
 def test_demand_starting_on_day_1_fills_a_fixed_service_linearly(day):
-    """Hillestad and Carrillo 1980, Appendix A (PDF 35-37): no demand before
+    """Hillestad and Carrillo 1980, Appendix A: no demand before
     time 0 and constant demand m after it fill a service of fixed length d
     to m * min(t, d)."""
     item = ONE_ITEM
@@ -289,7 +289,7 @@ def test_an_item_with_no_demand_in_its_pipelines_has_none_backordered():
 
 
 def test_expected_systems_down_is_the_expected_most_systems_down_for_any_item():
-    """Slay et al. 1996, eqs. 4-1 to 4-8 and 4-13 (PDF 72-73, 76): with
+    """Slay et al. 1996, Section 4.2, eqs. 4-1 to 4-8 and 4-13: with
     cannibalization the systems down are the most any item holds down,
     ceil(BO_l / QPA_l), and the expected number counts up to NAC + 1. Here
     by enumerating both items' backorders."""
@@ -321,7 +321,7 @@ def log_confidence(table: pd.DataFrame, stock: int, d: int) -> float:
 
 
 def test_each_step_buys_the_spare_with_the_largest_greedy_benefit_per_cost():
-    """Slay et al. 1996, eqs. 4-19 and 4-20 (PDF 77): B_j = sum over D of
+    """Slay et al. 1996, Section 4.2.2, eqs. 4-19 and 4-20: B_j = sum over D of
     Pr(NMCS <= D) x the change in ln Pr(NMCS_j <= D), divided by the unit
     cost, here with explicit loops over the item tables."""
     params = small()
@@ -387,26 +387,30 @@ def explicit_greedy(tables: dict[str, pd.DataFrame], number_of_systems: int, ste
 def far_beyond_the_fleet() -> DepotSingleBaseMultiLRUFlyingProgramInput:
     """An expensive item with a short pipeline listed before 40 cheap items
     whose pipelines each hold down more than the fleet: with no spares the
-    probability of at most 4 systems down is about exp(-1000), below the
-    smallest double."""
-    pipeline = {"nrts_share": 0.5, "base_repair_time": 5, "order_and_ship_time": 3, "depot_repair_time": 10}
+    probability of at most 4 systems down is below the smallest double."""
+    pipeline = {"nrts_share": 0.3, "base_repair_time": 4, "order_and_ship_time": 2, "depot_repair_time": 9}
     items = [
-        LRUItem(item_name="expensive", unit_cost=500.0, failures_per_flying_hour=0.0005, max_stock_level=15, **pipeline)
+        LRUItem(item_name="expensive", unit_cost=500.0, failures_per_flying_hour=0.0004, max_stock_level=15, **pipeline)
     ]
     items += [
-        LRUItem(item_name=f"cheap{i}", unit_cost=10.0 + i, failures_per_flying_hour=0.01, max_stock_level=60, **pipeline)
+        LRUItem(item_name=f"cheap{i}", unit_cost=10.0 + i, failures_per_flying_hour=0.012, max_stock_level=60, **pipeline)
         for i in range(40)
     ]
     return DepotSingleBaseMultiLRUFlyingProgramInput(
         items=items,
         flying_program=[
-            FlyingPeriod(from_day=0, flying_hours_per_day=100.0),
-            FlyingPeriod(from_day=1, flying_hours_per_day=600.0),
+            FlyingPeriod(from_day=0, flying_hours_per_day=90.0),
+            FlyingPeriod(from_day=1, flying_hours_per_day=550.0),
         ],
-        evaluation_day=6,
+        evaluation_day=7,
         number_of_systems=4,
         cost_cap=1e9,
     )
+
+
+def largest_log_weight(tables: dict[str, pd.DataFrame], number_of_systems: int) -> float:
+    """ln Pr(NMCS <= NAC) with no spares, summed in logarithms."""
+    return sum(log_confidence(table, 0, number_of_systems) for table in tables.values())
 
 
 def test_weights_below_the_smallest_double_rank_the_items_as_the_source_does():
@@ -415,26 +419,54 @@ def test_weights_below_the_smallest_double_rank_the_items_as_the_source_does():
     table = shopping_list(tables, params.number_of_systems, params.cost_cap)
     checks = postcheck(params, table)
 
+    assert largest_log_weight(tables, params.number_of_systems) < math.log(5e-324)
+
     assert table["item_purchased"].iloc[1:61].tolist() == explicit_greedy(tables, params.number_of_systems, 60)
     assert "expensive" not in table["item_purchased"].iloc[1:21].tolist()
     assert table.loc[1, "marginal_value"] == 0 and table.loc[1, "scaled_marginal_value"] > 0
-    (underflow,) = [check for check in checks if check.finding.startswith("marginal_value is below")]
+    (underflow,) = [check for check in checks if check.finding.startswith("marginal_value is smaller")]
     assert underflow.level == "info" and "step 1" in underflow.finding
     assert not [check for check in checks if check.finding.startswith("No item's benefit")]
 
 
-def test_steps_where_no_benefit_is_positive_are_warned_about():
+def test_marginal_value_is_unscaled_wherever_a_double_holds_it():
+    """A tiny unit cost makes B_j / c_j representable although the weights'
+    common factor exp(ln Pr(NMCS <= NAC)) alone is not."""
+    params = far_beyond_the_fleet()
+    cheap = [item.model_copy(update={"unit_cost": item.unit_cost * 1e-300}) for item in params.items]
+    tables = item_tables(params.model_copy(update={"items": cheap}))
+    table = shopping_list(tables, params.number_of_systems, params.cost_cap)
+    largest = largest_log_weight(tables, params.number_of_systems)
+
+    assert math.exp(largest) == 0
+    assert table.loc[1, "marginal_value"] > 0
+    assert math.log(table.loc[1, "marginal_value"]) == pytest.approx(
+        math.log(table.loc[1, "scaled_marginal_value"]) + largest, rel=1e-12
+    )
+    assert not [check for check in postcheck(params, table) if check.finding.startswith("marginal_value is smaller")]
+
+
+def with_confidences(table: pd.DataFrame, value: float) -> pd.DataFrame:
+    return table.assign(**dict.fromkeys(table.filter(like="confidence_").columns, value))
+
+
+def test_steps_where_no_benefit_is_positive_are_recorded():
     params = small()
     tables = item_tables(params)
-    # every confidence already 1: no spare changes anything the list can see
-    flat = {name: table.assign(**dict.fromkeys(table.filter(like="confidence_").columns, 1.0)) for name, table in tables.items()}
-    table = shopping_list(flat, params.number_of_systems, params.cost_cap)
+    # every confidence already 1: availability is 1 and no spare changes anything
+    full = shopping_list({name: with_confidences(table, 1.0) for name, table in tables.items()}, 3, params.cost_cap)
+    # item a, bought out at no stock, holds systems down that b's spares cannot raise
+    held = {"a": with_confidences(tables["a"].iloc[:1], 0.5), "b": with_confidences(tables["b"], 1.0)}
+    stuck = shopping_list(held, 3, params.cost_cap)
 
-    assert (table["scaled_marginal_value"].iloc[1:] == 0).all()
-    assert table.loc[1, "item_purchased"] == "a"
-    (warning,) = [check for check in postcheck(params, table) if check.finding.startswith("No item's benefit")]
+    assert (full["scaled_marginal_value"].iloc[1:] == 0).all()
+    assert full.loc[1, "item_purchased"] == "a"
+    (record,) = [check for check in postcheck(params, full) if check.finding.startswith("No item's benefit")]
+    assert record.level == "info" and "within 1e-12 of 1" in record.finding
+    assert (stuck["availability"] < 1).all() and (stuck["item_purchased"].iloc[1:] == "b").all()
+    (warning,) = [check for check in postcheck(params, stuck) if check.finding.startswith("No item's benefit")]
     assert warning.level == "warning" and warning.suggests_raised_precision
-    assert f"at {len(table) - 1} of {len(table) - 1} steps, the first at step 1" in warning.finding
+    assert f"at {len(stuck) - 1} of {len(stuck) - 1} steps where availability is below 1" in warning.finding
 
 
 def test_the_list_stops_at_the_spare_reaching_the_cost_cap_or_when_every_item_is_bought_out():
@@ -526,11 +558,25 @@ def test_a_pipeline_mean_beyond_a_double_is_refused_and_an_empty_one_is_0_howeve
     )
     assert means_of(item, params)["base_repair"] == 0.0
 
-    beyond = params.model_copy(update={"items": [item.model_copy(update={"order_and_ship_time": 10**10})]})
-    with pytest.raises(ValueError, match="not a finite number"):
+    beyond = params.model_copy(update={"items": [item.model_copy(update={"order_and_ship_time": 10**11})]})
+    with pytest.raises(ValueError, match="beyond the range of a double"):
         precompute(None, beyond)
-    with pytest.raises(ValueError, match="not a finite number"):
+    with pytest.raises(ValueError, match="beyond the range of a double"):
         analytic_shopping_list(beyond)
+
+
+@pytest.mark.parametrize(("nrts_share", "pipeline", "mean"), [(0.0, "base_repair", 3e8), (1e-310, "order_and_ship", 2e-302)])
+def test_a_finite_mean_is_not_refused_where_its_hours_are_beyond_a_double(nrts_share, pipeline, mean):
+    item = ONE_ITEM.model_copy(
+        update={"failures_per_flying_hour": 1e-300, "nrts_share": nrts_share, "base_repair_time": 3, "max_stock_level": 0}
+    )
+    params = one().model_copy(
+        update={"items": [item], "flying_program": [FlyingPeriod(from_day=0, flying_hours_per_day=1e308)]}
+    )
+
+    assert ProgramHours(params.flying_program)(1, 3) == math.inf
+    assert means_of(item, params)[pipeline] == pytest.approx(mean, rel=1e-15)
+    check_computable(params)
 
 
 def test_postcheck_reports_availability_below_zero_as_the_sources_count():

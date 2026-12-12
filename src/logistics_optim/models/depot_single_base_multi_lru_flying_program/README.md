@@ -89,14 +89,17 @@ failures per flying hour x flying hours of day k x quantity per system:
   running totals (integers in units of 2^-1074, of which every double is
   a whole multiple), built once over the periods, so each call is a
   binary search and the result is the exact sum rounded once to a double
-  (inf beyond its range). `flying_hours(program, first, last)` builds one
-  for a single call.
+  (inf beyond its range); `units(first, last)` is the exact integer.
+  `flying_hours(program, first, last)` builds one for a single call.
 - `pipeline_means(item, hours, day)` — the mean (equal to the variance)
   number of units in base repair (the base's repairs of the last BRT
   days), in order and ship (the depot's demands of the last OST days),
   and in depot repair on day T - OST (the depot's demands of the DRT days
-  ending there), from the program's `ProgramHours`. A pipeline no failure
-  goes into (an `nrts_share` of 0 or 1) is 0 whatever its days fly.
+  ending there), from the program's `ProgramHours`. Each mean is formed
+  exactly, from the exact hours and the inputs' exact values, and rounded
+  once, so it is a double wherever its value is one, even where the
+  hours alone are not (a tiny failure rate over a huge program); a
+  pipeline no failure goes into (an `nrts_share` of 0 or 1) is 0.
   `largest_pipeline_mean(item, hours, day)` adds them up: the base's
   pipeline with no stock at the depot. `item_pipeline_means(params)` is
   every item's on the evaluation day, by name, from one `ProgramHours`;
@@ -152,8 +155,11 @@ failures per flying hour x flying hours of day k x quantity per system:
   where the probabilities themselves are below the smallest double (a
   fleet whose items' pipelines each hold down more than all of it). One
   row per step (index `step`; step 0 buys nothing):
-    - `item_purchased` and `marginal_value` (its benefit per unit cost, in
-      doubles: 0 where it is below the smallest one);
+    - `item_purchased` and `marginal_value` (its benefit per unit cost:
+      `scaled_marginal_value` times the common factor, multiplied in
+      logarithms, so it is a double wherever its value is one; 0 only
+      where it is smaller in magnitude than the smallest positive
+      double);
     - `scaled_marginal_value` — the same with the divided weights, which
       the items are ranked by; 0 or below where no item's benefit is
       positive, and the first item listed is bought;
@@ -194,7 +200,7 @@ failures per flying hour x flying hours of day k x quantity per system:
   `BENEFIT_WORK` (0.02) per item and value of D, for at most Model 2's
   `allocation_steps` steps; the flying program's running totals cost
   `PERIOD_WORK` (2) per period, once. At `tests/test_work.py`'s 2.5
-  microseconds a unit, the bound came to 2.3 to 4.5 times the
+  microseconds a unit, the bound came to 2.3 to 5 times the
   measured runs, long programs and many items included. The work grows
   with the square of the items' `max_stock_level`, with their number
   times the fleet size, and with the number of periods.
@@ -245,15 +251,22 @@ for each of:
   item's spares are split to minimize its expected backorders rather than
   its systems down, so a spare can lower availability. A row before such a
   step reaches its availability for less;
-- steps where `scaled_marginal_value` is not positive: no item's benefit
-  is, so the item bought is the first listed. In doubles this happens
-  where every confidence has rounded to 1 (the last rows at the default
-  `cost_cap`), and raised precision is suggested.
+- steps where `scaled_marginal_value` is not positive while availability
+  is below 1: no spare raises availability by the source's estimate, and
+  the item bought is the first listed. The items left change no
+  confidence that counts (theirs are already 1 while items at their
+  `max_stock_level` hold the systems down), their next spare's split
+  lowers a confidence, or the probability of at most N systems down is 0
+  in the arithmetic. In doubles it suggests raised precision.
 
 When it finds none of these, availability below 0 aside, it starts with
 `logistics_optim.availability.in_range_check`'s `info` check. It adds an
-`info` check where `marginal_value` is below the smallest double and
-stored as 0 although `scaled_marginal_value` is positive.
+`info` check for steps where no item's benefit is positive but
+availability is already within `ROUNDING_FALL` of 1 (in doubles, the last
+rows at the default `cost_cap`, where every confidence has rounded to 1;
+the residue warnings above cover those rows), and one where
+`marginal_value` is smaller in magnitude than the smallest positive
+double and stored as 0 although `scaled_marginal_value` is not 0.
 
 ## Plots, example, registry
 
