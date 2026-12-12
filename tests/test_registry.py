@@ -31,6 +31,9 @@ def test_title_is_the_readme_heading():
     assert SPECS["depot_multi_base_single_lru_multi_sru"].title == (
         "Model 5: a central depot and several bases, one LRU, several SRU"
     )
+    assert SPECS["single_base_multi_lru_aircraft_availability"].title == (
+        "Model 8: aircraft availability over several LRU (the Aircraft Availability Model)"
+    )
 
 
 @pytest.mark.parametrize("name", sorted(SPECS))
