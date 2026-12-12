@@ -26,8 +26,8 @@ rates:
   largest one costing at most this.
 - `approximation` — `vari-metric` (default) or `metric`: the distribution
   taken for the number of units in a base's pipeline (see `base_tables`).
-- `number_of_systems` — optional fleet size across all bases, used only by
-  availability-target lookups.
+- `number_of_systems` — optional fleet size across all bases, used only for
+  the `availability` column and its target lookups.
 
 ## Raw input (`raw_schema.py`)
 
@@ -131,11 +131,25 @@ sum.
   `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
   It has a row for every total stock, not only the efficient ones: a row
   that is not efficient is still the cheapest split found for its expected
-  backorders.
+  backorders. With `number_of_systems` it also has `availability`, right
+  after `expected_backorders`: `1 - expected_backorders /
+  number_of_systems`, the bases' backorders added up over the whole fleet
+  (`logistics_optim.availability.single_lru_availability`). A system
+  carries one LRU and waits only for a spare at its own base, so every
+  base backorder is an empty slot on a system of that base, and the
+  formula counts every one as a system down. That is the share of systems
+  up only when no base's backorders exceed its own systems. The bases'
+  pipelines have no limit on the units in them, so they can at every
+  stock, and the column is below the share of systems up on every row, by
+  less as each base's fleet grows relative to its pipeline (a base of 2
+  systems with a pipeline of mean 3 and no stock, in a fleet of 100 whose
+  other bases have no backorders: 0.970 against 0.982). The bases' own fleet sizes are not kept after
+  `resolve()`, so the table cannot show where this happens. It is below
+  zero where the expected backorders exceed the whole fleet; `postcheck`
+  warns there and keeps the values.
 - `basket_for_target` — re-exported unchanged from Model 1.
-- `basket_for_availability_targets(table, number_of_systems,
-  availability_targets)` — Model 1's function of the same name on the full
-  table, with availability counted from the bases' expected backorders and
+- `basket_for_availability_targets(table, availability_targets)` — Model
+  1's function of the same name on the full table's `availability`, with
   its `stock_level` column renamed to `total_stock`: for each target, the
   cheapest total stock whose best split meets it, which need not be an
   efficient row.
