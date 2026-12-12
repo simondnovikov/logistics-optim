@@ -13,6 +13,12 @@ from typing import Any
 
 import pandas as pd
 
+from ...availability import (
+    below_zero_checks,
+    in_range_check,
+    insert_availability,
+    single_lru_availability,
+)
 from ...checks import Check, out_of_range
 from .schema import SingleBaseSingleLRUInput
 
@@ -143,10 +149,11 @@ def postcheck(
     params: SingleBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
-    outside their valid range, with what would remove them."""
+    outside their valid range, with what would remove them, and an
+    availability below zero, which is the model's own (`below_zero_checks`)."""
     findings = out_of_range(table, _BOUNDS)
     if not findings:
-        return [Check("postcheck", params.item_name, "Every value is within its valid range.", "", "info")]
+        return [in_range_check(table, params.item_name), *below_zero_checks(table, params.item_name)]
     lam_t = params.arrival_rate * params.mean_repair_time
     beyond = f"read entries beyond stock level {default_max_stock_level(lam_t)} as zero, or lower max_stock_level"
     if raised_precision_needed(params, raised_precision=raised_precision):
@@ -154,7 +161,8 @@ def postcheck(
             "These entries lie below what the recursion resolves even in "
             f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean; {beyond}."
         )
-        return [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
+        checks = [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
+        return checks + below_zero_checks(table, params.item_name)
     if params.max_stock_level > default_max_stock_level(lam_t):
         decision = (
             "This is rounding residue of the recursion. Computing this model at raised precision "
@@ -165,7 +173,8 @@ def postcheck(
             "This is rounding residue of double-precision arithmetic at stock levels where the true value is "
             f"close to its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
         )
-    return [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
+    checks = [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
+    return checks + below_zero_checks(table, params.item_name)
 
 
 def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> int:
@@ -243,7 +252,7 @@ def backorder_table(
 def _table(params: SingleBaseSingleLRUInput, p: list, r: list, fill: list, ebo: list, vbo: list) -> pd.DataFrame:
     s_max = params.max_stock_level
     stock_level = pd.RangeIndex(s_max + 1, name="stock_level")
-    return pd.DataFrame(
+    table = pd.DataFrame(
         {
             "item": params.item_name,
             "p": p,
@@ -256,6 +265,10 @@ def _table(params: SingleBaseSingleLRUInput, p: list, r: list, fill: list, ebo: 
         },
         index=stock_level,
     )
+    if params.number_of_systems is None:
+        return table
+    with localcontext(decimal_context()):
+        return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
 
 
 def optimal_stock_level(table: pd.DataFrame, backorder_cost: float) -> int:
@@ -303,21 +316,24 @@ def basket_for_target(
     return candidates.iloc[0] if target_ebo is not None else candidates.iloc[-1]
 
 
-def basket_for_availability_targets(
-    table: pd.DataFrame,
-    number_of_systems: int,
-    availability_targets: list[float],
-) -> pd.DataFrame:
-    """Cheapest basket for each of several availability targets (e.g. [0.8,
-    0.9, 0.95]), one row per target.
+def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
+    """A basket for each of several availability targets (e.g. [0.8, 0.9,
+    0.95]), one row per target: the first row of `table` whose
+    `availability` column is at least the target, and that column's value
+    as `achieved_availability`. Organizations typically think in these
+    terms rather than in absolute EBO, so this is the usual entry point for
+    target-driven basket selection.
 
-    availability = 1 - EBO(s) / number_of_systems, i.e. the expected fraction
-    of the fleet that is mission-capable at a random time. Organizations
-    typically think in these terms rather than in absolute EBO, so this is
-    the usual entry point for target-driven basket selection.
+    The column is each model's own (`number_of_systems` has to be given for
+    the table to have one); this function works on any table with an
+    `availability` column whose rows are in order of cost. The first row
+    reaching a target is the cheapest basket only among the table's rows:
+    here every stock level, but in Model 2 the steps of an allocation made
+    by another measure (total expected backorders), where a stock off that
+    path can reach the target for less.
     """
-    if number_of_systems <= 0:
-        raise ValueError("number_of_systems must be positive")
+    if "availability" not in table.columns:
+        raise ValueError("the table has no availability column: its input gave no number_of_systems")
     if not availability_targets:
         raise ValueError("provide at least one availability target")
 
@@ -325,11 +341,13 @@ def basket_for_availability_targets(
     for availability in availability_targets:
         if not 0 < availability < 1:
             raise ValueError(f"availability target {availability!r} must be in (0, 1)")
-        target_ebo = (1 - availability) * number_of_systems
-        row = basket_for_target(table, target_ebo=target_ebo)
+        candidates = table[table["availability"] >= availability]
+        if candidates.empty:
+            raise ValueError(f"no row of the table reaches an availability of {availability!r}")
+        row = candidates.iloc[0]
         record = row.to_dict()
         record["availability_target"] = availability
-        record["achieved_availability"] = 1 - row["expected_backorders"] / number_of_systems
+        record["achieved_availability"] = row["availability"]
         record["stock_level"] = int(row.name)
         records.append(record)
 

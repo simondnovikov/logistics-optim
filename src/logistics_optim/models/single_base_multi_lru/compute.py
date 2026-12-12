@@ -11,6 +11,7 @@ from decimal import Decimal, localcontext
 
 import pandas as pd
 
+from ...availability import aircraft_availability, insert_availability
 from ...checks import Check, out_of_range
 from ..single_base_single_lru.compute import (
     DECIMAL_DIGITS,
@@ -167,15 +168,23 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
 
 def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed table shows that its reader has to know: a running
-    total or a quotient below zero, or a total that goes up, with what would
-    remove it."""
-    findings = out_of_range(table, {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)})
+    total or a quotient below zero, a total that goes up, or an
+    availability outside [0, 1], with what would remove it; and the steps
+    without an availability (`aircraft_availability`'s NaN)."""
+    bounds = {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)}
+    if "availability" in table.columns:
+        bounds["availability"] = (0.0, 1.0)
+    findings = out_of_range(table, bounds)
     rises = table["expected_backorders"].astype(float).diff() > 0
     if rises.any():
         findings.append(
             f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} steps, the first at step "
             f"{rises.idxmax()}: a step with a negative quotient was taken."
         )
+    return _range_checks(findings, raised_precision=raised_precision) + _undefined_availability(table)
+
+
+def _range_checks(findings: list[str], *, raised_precision: bool) -> list[Check]:
     if not findings:
         return [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
     if raised_precision:
@@ -193,6 +202,25 @@ def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_pr
     return [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
 
 
+def _undefined_availability(table: pd.DataFrame) -> list[Check]:
+    if "availability" not in table.columns or not table["availability"].isna().any():
+        return []
+    undefined = table["availability"].isna()
+    return [
+        Check(
+            "postcheck",
+            "all items",
+            f"availability is blank in {int(undefined.sum())} of {len(table)} steps, the first at step "
+            f"{undefined.idxmax()}: there some item's expected backorders exceed number_of_systems. The "
+            "availability formula takes an item's expected backorders over number_of_systems as the "
+            "probability that a system is missing it, which cannot exceed 1.",
+            "These steps are given no availability, and no availability target is met at them. Buying "
+            "stock of the items short there moves past them.",
+            "warning",
+        )
+    ]
+
+
 def item_tables(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
     """Each item's own Model 1-shaped backorder table (items are
     independent, so each is just Model 1 applied per item). `ValueError`,
@@ -208,7 +236,9 @@ def item_tables(params: SingleBaseMultiLRUInput, *, raised_precision: bool = Fal
     }
 
 
-def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
+def efficient_solutions(
+    item_tables: dict[str, pd.DataFrame], cost_cap: float, number_of_systems: int | None = None
+) -> pd.DataFrame:
     """The Marginal Allocation Algorithm (Section 2.2, Steps 0-2).
 
     Takes per-item tables directly (not the schema) so the same algorithm
@@ -216,7 +246,8 @@ def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -
     `step`): `item_purchased`, `marginal_value` (the canceled R_j(s_j)/c_j
     quotient), `cumulative_cost`, `expected_backorders`, and one
     `stock_level_<item_name>` column per item. Step 0 is the all-zero
-    starting point.
+    starting point. With `number_of_systems`, also `availability`
+    (`step_availability`), which the allocation does not use.
 
     Matches the paper's termination rule exactly: a step that pushes
     cumulative cost to/past `cost_cap` is still generated and included, then
@@ -236,7 +267,25 @@ def efficient_solutions(item_tables: dict[str, pd.DataFrame], cost_cap: float) -
         table = _marginal_allocation(item_tables, cost_cap)
     for column in ("marginal_value", "expected_backorders"):
         table[column] = table[column].astype(float)
-    return table
+    if number_of_systems is None:
+        return table
+    return insert_availability(table, step_availability(item_tables, table, number_of_systems))
+
+
+def step_availability(item_tables: dict[str, pd.DataFrame], table: pd.DataFrame, number_of_systems: int) -> pd.Series:
+    """The availability at each step of `table` (`efficient_solutions`'s):
+    the Aircraft Availability Model's product over the items
+    (`logistics_optim.availability.aircraft_availability`, one unit of each
+    item per system) of the items' expected backorders at their stock
+    levels in that step, read from `item_tables`."""
+    backorders = pd.DataFrame(
+        {
+            name: item["expected_backorders"].loc[table[f"stock_level_{name}"]].to_numpy()
+            for name, item in item_tables.items()
+        },
+        index=table.index,
+    )
+    return aircraft_availability(backorders, number_of_systems)
 
 
 def _marginal_allocation(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
@@ -301,9 +350,11 @@ def _marginal_allocation(item_tables: dict[str, pd.DataFrame], cost_cap: float) 
 
 
 def analytic_efficient_solutions(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
-    """`efficient_solutions(item_tables(params), params.cost_cap)`, at
-    raised precision if asked."""
-    return efficient_solutions(item_tables(params, raised_precision=raised_precision), params.cost_cap)
+    """`efficient_solutions(item_tables(params), params.cost_cap,
+    params.number_of_systems)`, at raised precision if asked."""
+    return efficient_solutions(
+        item_tables(params, raised_precision=raised_precision), params.cost_cap, params.number_of_systems
+    )
 
 
 def optimal_solution(table: pd.DataFrame, backorder_cost: float) -> pd.Series:
@@ -322,14 +373,16 @@ def optimal_solution(table: pd.DataFrame, backorder_cost: float) -> pd.Series:
     return eligible.iloc[-1]
 
 
-def basket_for_availability_targets(
-    table: pd.DataFrame,
-    number_of_systems: int,
-    availability_targets: list[float],
-) -> pd.DataFrame:
-    """Same as Model 1's function of the same name, with the output's
-    `stock_level` column renamed to `step` — Model 2 doesn't have a single
-    scalar stock level (see the per-item `stock_level_<item_name>` columns
-    on `table` instead)."""
-    baskets = _basket_for_availability_targets(table, number_of_systems, availability_targets)
+def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
+    """Model 1's function of the same name on the `availability` column of
+    `efficient_solutions`, with the output's `stock_level` column renamed to
+    `step` — Model 2 doesn't have a single scalar stock level (see the
+    per-item `stock_level_<item_name>` columns on `table` instead).
+
+    For each target this is the first step of the source's allocation, which
+    minimizes total expected backorders, that reaches it, not the cheapest
+    stock that does: the availability is the Aircraft Availability Model's
+    (O'Malley 1983), not the source's measure, and a model that allocates
+    by that availability itself can reach the same target for less."""
+    baskets = _basket_for_availability_targets(table, availability_targets)
     return baskets.rename(columns={"stock_level": "step"})

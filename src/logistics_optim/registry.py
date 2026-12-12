@@ -4,7 +4,8 @@ Each model subpackage defines a module-level `SPEC`; `list_models()` finds
 them by walking `logistics_optim.models`. A `ModelSpec` only points at the
 model's own classes and functions — the models do not share a compute
 protocol beyond the core table's `cumulative_cost` and
-`expected_backorders` columns.
+`expected_backorders` columns, and `availability` when the input gives
+`number_of_systems`.
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ class ModelSpec:
     work: Callable[..., float]
     precompute: Callable[..., list[Check]]
     postcheck: Callable[..., list[Check]]
-    availability_baskets: Callable[[pd.DataFrame, int, list[float]], pd.DataFrame]
+    availability_baskets: Callable[[pd.DataFrame, list[float]], pd.DataFrame]
     plots: Mapping[str, Callable[[pd.DataFrame], Figure]]
     example: BaseModel
     tabular: TabularLayout

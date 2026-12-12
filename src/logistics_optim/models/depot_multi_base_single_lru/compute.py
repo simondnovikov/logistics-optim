@@ -14,6 +14,12 @@ from decimal import Decimal, localcontext
 
 import pandas as pd
 
+from ...availability import (
+    below_zero_checks,
+    in_range_check,
+    insert_availability,
+    single_lru_availability,
+)
 from ...checks import Check, out_of_range
 from ..single_base_multi_lru.compute import allocation_work, efficient_solutions
 from ..single_base_single_lru.compute import (
@@ -186,7 +192,9 @@ def postcheck(
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
     below zero, a total that goes up, or a depot backorder variance not
-    above its mean where the depot holds stock, with what would remove it."""
+    above its mean where the depot holds stock, with what would remove it;
+    and an availability below zero, which is the model's own
+    (`below_zero_checks`)."""
     findings = out_of_range(
         table,
         {
@@ -219,18 +227,20 @@ def postcheck(
                 "pipelines were taken as empty there, although they hold a small positive number of units."
             )
     if not findings:
-        return [Check("postcheck", "all", "Every value is within its valid range.", "", "info")]
+        return [in_range_check(table, "all"), *below_zero_checks(table, "all")]
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
             "read their values as zero, or lower cost_cap."
         )
-        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
+        checks = [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
+        return checks + below_zero_checks(table, "all")
     decision = (
         "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
         f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
     )
-    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
+    checks = [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
+    return checks + below_zero_checks(table, "all")
 
 
 def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -481,20 +491,21 @@ def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
 
 def analytic_efficient_curve(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`efficient_curve(restricted_curves(params))`, at raised precision if
-    asked; `ValueError` before anything is computed if the input cannot be
-    (`check_computable`)."""
+    asked, with `availability` when `number_of_systems` is given
+    (`single_lru_availability` of the bases' expected backorders over the
+    whole fleet); `ValueError` before anything is computed if the input
+    cannot be (`check_computable`)."""
     check_computable(params)
-    return efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+    table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+    if params.number_of_systems is None:
+        return table
+    return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
 
 
-def basket_for_availability_targets(
-    table: pd.DataFrame,
-    number_of_systems: int,
-    availability_targets: list[float],
-) -> pd.DataFrame:
+def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
     """Model 1's function of the same name on the efficient-curve table,
     with its `stock_level` column renamed to `total_stock`: the cheapest
     total stock whose best split meets each target. Model 3 has a stock
     level per location instead (`stock_level_depot`, `stock_level_<base>`)."""
-    baskets = _basket_for_availability_targets(table, number_of_systems, availability_targets)
+    baskets = _basket_for_availability_targets(table, availability_targets)
     return baskets.rename(columns={"stock_level": "total_stock"})

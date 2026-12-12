@@ -62,7 +62,7 @@ def test_lowest_target_of_the_example_needs_stock_of_every_item(name):
     params = spec.resolve(spec.example)
     table = spec.core_table(params)
 
-    lowest = spec.availability_baskets(table, spec.example.number_of_systems, [0.8]).iloc[0]
+    lowest = spec.availability_baskets(table, [0.8]).iloc[0]
 
     stock = lowest.filter(like="stock_level")
     assert len(stock) > 0 and (stock > 0).all()

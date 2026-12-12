@@ -46,8 +46,8 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
         default=None,
         gt=0,
         description=(
-            "Fleet size across all bases. Not used by the computation itself, only by availability-target "
-            "lookups, where availability = 1 - expected backorders / number_of_systems."
+            "Fleet size across all bases. Not used by the computation itself; with it, the table's "
+            "availability column, 1 - expected backorders / number_of_systems, read by availability-target lookups."
         ),
     )
 
