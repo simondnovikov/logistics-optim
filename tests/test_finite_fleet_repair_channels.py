@@ -1,0 +1,555 @@
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+from e2e_helpers import write_end_to_end_outputs
+from pydantic import ValidationError
+
+from logistics_optim.models.finite_fleet_repair_channels import (
+    EXAMPLE,
+    FiniteFleetRepairChannelsInput,
+    FiniteFleetRepairChannelsRawInput,
+    analytic_efficient_designs,
+    basket_for_availability_targets,
+    cheapest_designs,
+    design_table,
+    efficient_designs,
+    log_relative_utilizations,
+    postcheck,
+    precompute,
+    resolve,
+    table_rows,
+)
+from logistics_optim.models.finite_fleet_repair_channels.plots import (
+    plot_availability,
+    plot_designs,
+    plot_efficient_curve,
+)
+from logistics_optim.registry import get_model
+
+
+def source_sample(systems: int, **update) -> FiniteFleetRepairChannelsInput:
+    """Section 7's sample problem (p. 16, PDF page 22): alpha = beta = 0.5,
+    mu_U = 1, mu_B = mu_D = 5, costs 20y + 8c_B + 10c_D, every variable
+    bounded by 2M."""
+    values = {
+        "number_of_systems": systems,
+        "failure_rate": 1.0,
+        "share_to_base_repair": 0.5,
+        "share_base_repair_to_depot": 0.5,
+        "base_mean_repair_time": 0.2,
+        "depot_mean_repair_time": 0.2,
+        "unit_cost": 20.0,
+        "base_channel_cost": 8.0,
+        "depot_channel_cost": 10.0,
+        "max_stock_level": 2 * systems,
+        "max_base_channels": 2 * systems,
+        "max_depot_channels": 2 * systems,
+    }
+    return FiniteFleetRepairChannelsInput(**(values | update))
+
+
+def small(**update) -> FiniteFleetRepairChannelsInput:
+    values = {
+        "number_of_systems": 3,
+        "failure_rate": 0.7,
+        "share_to_base_repair": 0.6,
+        "share_base_repair_to_depot": 0.25,
+        "base_mean_repair_time": 0.8,
+        "depot_mean_repair_time": 1.9,
+        "unit_cost": 5.0,
+        "base_channel_cost": 2.0,
+        "depot_channel_cost": 3.0,
+        "max_stock_level": 3,
+        "max_base_channels": 4,
+        "max_depot_channels": 5,
+    }
+    return FiniteFleetRepairChannelsInput(**(values | update))
+
+
+def balance_equations(params: FiniteFleetRepairChannelsInput, stock: int, base: int, depot: int) -> dict:
+    """The network's continuous-time Markov chain solved directly, without
+    the product form: states (n_U, n_B, n_D) summing to M + y, failures at
+    mu_U min(n_U, M) routed alpha to B and 1 - alpha to D, base repairs at
+    mu_B min(n_B, c_B) routed 1 - beta to U and beta to D, depot repairs at
+    mu_D min(n_D, c_D) back to U. Returns n_U's distribution."""
+    systems = params.number_of_systems
+    total = systems + stock
+    states = [(u, b, total - u - b) for u in range(total + 1) for b in range(total + 1 - u)]
+    index = {state: i for i, state in enumerate(states)}
+    alpha, beta = params.share_to_base_repair, params.share_base_repair_to_depot
+    mu_b, mu_d = 1 / params.base_mean_repair_time, 1 / params.depot_mean_repair_time
+    generator = np.zeros((len(states), len(states)))
+
+    def move(state, to, rate):
+        if rate > 0:
+            generator[index[state], index[to]] += rate
+            generator[index[state], index[state]] -= rate
+
+    for u, b, d in states:
+        failures = params.failure_rate * min(u, systems)
+        if u:
+            move((u, b, d), (u - 1, b + 1, d), failures * alpha)
+            move((u, b, d), (u - 1, b, d + 1), failures * (1 - alpha))
+        if b:
+            move((u, b, d), (u + 1, b - 1, d), mu_b * min(b, base) * (1 - beta))
+            move((u, b, d), (u, b - 1, d + 1), mu_b * min(b, base) * beta)
+        if d:
+            move((u, b, d), (u + 1, b, d - 1), mu_d * min(d, depot))
+    # pi Q = 0 with the probabilities summing to 1
+    system = np.vstack([generator.T, np.ones(len(states))])
+    rhs = np.zeros(len(states) + 1)
+    rhs[-1] = 1
+    pi = np.linalg.lstsq(system, rhs, rcond=None)[0]
+    up = np.zeros(total + 1)
+    for (u, _, _), p in zip(states, pi, strict=True):
+        up[u] += p
+    return {
+        "expected_backorders": sum((systems - u) * up[u] for u in range(systems)),
+        "prob_all_operating": up[systems:].sum(),
+        "up": up,
+    }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        small(),
+        small(share_to_base_repair=1.0, share_base_repair_to_depot=0.0),
+        small(share_to_base_repair=0.15, share_base_repair_to_depot=1.0, failure_rate=3.0),
+        small(number_of_systems=1, max_stock_level=2),
+    ],
+)
+def test_every_design_matches_the_balance_equations_of_the_network(params):
+    table = design_table(params)
+
+    for row in table.itertuples():
+        direct = balance_equations(params, row.stock_level, row.base_channels, row.depot_channels)
+        assert row.expected_backorders == pytest.approx(direct["expected_backorders"], rel=1e-9, abs=1e-12)
+        assert row.prob_all_operating == pytest.approx(direct["prob_all_operating"], rel=1e-9, abs=1e-12)
+        assert row.availability == pytest.approx(1 - direct["expected_backorders"] / params.number_of_systems)
+
+
+def test_relative_utilizations_solve_the_traffic_equations():
+    params = small()
+    x = {node: math.exp(value) for node, value in log_relative_utilizations(params).items()}
+    alpha, beta = params.share_to_base_repair, params.share_base_repair_to_depot
+    mu = {"U": params.failure_rate, "B": 1 / params.base_mean_repair_time, "D": 1 / params.depot_mean_repair_time}
+
+    # equations (6), p. 9 (PDF page 15)
+    assert mu["U"] * x["U"] == pytest.approx(mu["B"] * x["B"] * (1 - beta) + mu["D"] * x["D"])
+    assert mu["B"] * x["B"] == pytest.approx(mu["U"] * x["U"] * alpha)
+    assert mu["D"] * x["D"] == pytest.approx(mu["U"] * x["U"] * (1 - alpha) + mu["B"] * x["B"] * beta)
+    assert x["B"] == 1
+
+
+# Table 1, p. 17 (PDF page 23): M, c_B*, c_D*, y*, Z*, A1, A2. The M = 20 row's
+# c_D* and y* are faint in the scan; 6 and 8 are what Z* = 252 and the
+# computation agree on
+TABLE_1 = [
+    (5, 2, 2, 3, 96, 0.938, 0.982),
+    (10, 3, 3, 5, 154, 0.926, 0.988),
+    (20, 4, 6, 8, 252, 0.907, 0.989),
+    (30, 6, 8, 11, 348, 0.904, None),
+]
+
+
+def printed_a2_level(systems: int) -> int:
+    """The number of systems operating whose probability Table 1 prints as
+    A2: ceil(0.9 M) - 1, one fewer than the 0.9 M of the constraint as
+    stated on p. 16."""
+    return math.ceil(0.9 * systems) - 1
+
+
+@pytest.mark.parametrize(("systems", "base", "depot", "stock", "cost", "a1", "a2"), TABLE_1)
+def test_cheapest_designs_reproduce_table_1(systems, base, depot, stock, cost, a1, a2):
+    also = {} if a2 is None else {printed_a2_level(systems): 0.98}
+
+    result = cheapest_designs(source_sample(systems), [0.9], also_required=also).loc[0.9]
+
+    assert (result["stock_level"], result["base_channels"], result["depot_channels"]) == (stock, base, depot)
+    assert result["cumulative_cost"] == cost
+    assert round(result[f"prob_at_least_{systems}_operating"], 3) == a1
+    if a2 is not None:
+        assert round(result[f"prob_at_least_{printed_a2_level(systems)}_operating"], 3) == a2
+
+
+@pytest.mark.parametrize(("systems", "stock", "base", "depot", "cost"), [(5, 4, 2, 3, 126), (10, 5, 3, 4, 164), (20, 8, 5, 6, 260)])
+def test_a2_as_stated_is_not_met_by_table_1s_designs_and_costs_more(systems, stock, base, depot, cost):
+    """The constraint P(n_U >= 0.9 M) >= .98 of p. 16 taken as written: the
+    designs of Table 1 miss it, and its optimum is another design."""
+    stated = math.ceil(0.9 * systems)
+    params = source_sample(systems)
+    (row,) = [r for r in TABLE_1 if r[0] == systems]
+    table = design_table(params).set_index(["stock_level", "base_channels", "depot_channels"])
+    designs_a2 = cheapest_designs(params, [0.9], also_required={stated: 0.98}).loc[0.9]
+
+    published = table.loc[(row[3], row[1], row[2])]
+    assert published["cumulative_cost"] == row[4]
+    probability = cheapest_designs(
+        params.model_copy(update={"max_stock_level": row[3], "max_base_channels": row[1], "max_depot_channels": row[2]}),
+        [0.01],
+        systems_operating=stated,
+    ).loc[0.01, f"prob_at_least_{stated}_operating"]
+    assert probability < 0.98
+    assert (designs_a2["stock_level"], designs_a2["base_channels"], designs_a2["depot_channels"]) == (stock, base, depot)
+    assert designs_a2["cumulative_cost"] == cost
+
+
+def test_raised_precision_agrees_with_doubles():
+    params = source_sample(5)
+
+    doubles = design_table(params)
+    decimals = design_table(params, raised_precision=True)
+
+    for column in ("expected_backorders", "availability", "prob_all_operating"):
+        np.testing.assert_allclose(decimals[column], doubles[column], rtol=1e-12, atol=1e-15)
+
+
+def test_a_large_fleet_is_computed_without_overflow_and_agrees_with_decimals():
+    params = small(
+        number_of_systems=400,
+        failure_rate=0.2,
+        base_mean_repair_time=1.0,
+        max_stock_level=2,
+        max_base_channels=3,
+        max_depot_channels=2,
+    )
+    # the state with every system operating weighs x_U^M / M!, far below the smallest double
+    assert 400 * log_relative_utilizations(params)["U"] - math.lgamma(401) < -1000
+
+    doubles = design_table(params)
+    decimals = design_table(params, raised_precision=True)
+
+    assert doubles[["expected_backorders", "prob_all_operating"]].notna().all().all()
+    np.testing.assert_allclose(decimals["expected_backorders"], doubles["expected_backorders"], rtol=1e-9)
+    np.testing.assert_allclose(decimals["prob_all_operating"], doubles["prob_all_operating"], rtol=1e-9, atol=1e-300)
+
+
+def test_more_spares_or_channels_never_leave_fewer_systems_operating():
+    """The monotonicity theorem of Section 5 (p. 11, PDF page 17): expected
+    backorders fall and P(n_U >= M) rises with y, c_B and c_D."""
+    table = design_table(source_sample(5)).set_index(["stock_level", "base_channels", "depot_channels"])
+
+    for (stock, base, depot), row in table.iterrows():
+        for step in [(1, 0, 0), (0, 1, 0), (0, 0, 1)]:
+            more = (stock + step[0], base + step[1], depot + step[2])
+            if more in table.index:
+                assert table.loc[more, "expected_backorders"] <= row["expected_backorders"] * (1 + 1e-12)
+                assert table.loc[more, "prob_all_operating"] >= row["prob_all_operating"] * (1 - 1e-12)
+
+
+def test_design_table_holds_the_box_without_more_channels_than_lrus():
+    params = small(number_of_systems=2, max_stock_level=2, max_base_channels=5, max_depot_channels=3)
+
+    table = design_table(params)
+
+    expected = [
+        (y, b, d)
+        for y in range(3)
+        for b in range(1, 6)
+        for d in range(1, 4)
+        if b <= 2 + y and d <= 2 + y
+    ]
+    assert list(zip(table.stock_level, table.base_channels, table.depot_channels)) == expected
+    assert len(table) == table_rows(params)
+    np.testing.assert_allclose(
+        table.cumulative_cost, 5.0 * table.stock_level + 2.0 * table.base_channels + 3.0 * table.depot_channels
+    )
+
+
+@pytest.mark.parametrize(
+    ("systems", "stock", "base", "depot"),
+    [(1, 0, 1, 1), (3, 4, 2, 9), (3, 4, 9, 2), (5, 0, 7, 7), (2, 10, 1, 30), (40, 3, 50, 41), (4, 6, 5, 5)],
+)
+def test_table_rows_counts_the_designs_in_closed_form(systems, stock, base, depot):
+    params = small(number_of_systems=systems, max_stock_level=stock, max_base_channels=base, max_depot_channels=depot)
+
+    counted = sum(min(base, systems + y) * min(depot, systems + y) for y in range(stock + 1))
+
+    assert table_rows(params) == counted
+
+
+def test_table_rows_of_huge_bounds_is_exact_at_once():
+    params = small(max_stock_level=10**200, max_base_channels=10**100, max_depot_channels=10**150)
+
+    rows = table_rows(params)
+
+    assert rows > 10**449 and isinstance(rows, int)
+
+
+def test_efficient_designs_are_those_no_cheaper_design_beats():
+    designs = design_table(source_sample(5))
+
+    efficient = efficient_designs(designs)
+
+    kept = set(zip(efficient.stock_level, efficient.base_channels, efficient.depot_channels))
+    keys = list(zip(designs.cumulative_cost, designs.expected_backorders, designs.stock_level, designs.base_channels))
+    for row, key in zip(designs.itertuples(), keys, strict=True):
+        # another design costing no more, with no more backorders, and first in that order
+        beaten = any(
+            other[0] <= key[0] and other[1] <= key[1] and other < key for other in keys
+        )
+        assert ((row.stock_level, row.base_channels, row.depot_channels) in kept) == (not beaten)
+    assert efficient["cumulative_cost"].is_monotonic_increasing
+    assert (efficient["expected_backorders"].diff().iloc[1:] < 0).all()
+    assert list(efficient.index) == list(range(len(efficient))) and efficient.index.name == "design"
+
+
+def test_efficient_designs_keep_the_fewest_spares_among_equal_designs():
+    designs = pd.DataFrame(
+        {
+            "item": "x",
+            "stock_level": [1, 0, 0],
+            "base_channels": [1, 2, 1],
+            "depot_channels": [1, 1, 2],
+            "cumulative_cost": [10.0, 10.0, 10.0],
+            "expected_backorders": [0.5, 0.5, 0.5],
+            "availability": [0.9, 0.9, 0.9],
+            "prob_all_operating": [0.6, 0.6, 0.6],
+        }
+    )
+
+    efficient = efficient_designs(designs)
+
+    assert efficient[["stock_level", "base_channels", "depot_channels"]].values.tolist() == [[0, 1, 2]]
+
+
+def test_cheapest_designs_are_the_cheapest_feasible_by_brute_force():
+    params = small(max_stock_level=4)
+    table = design_table(params)
+    targets = [0.3, 0.6, 0.8]
+
+    result = cheapest_designs(params, targets)
+
+    for target in targets:
+        feasible = table[table.prob_all_operating >= target]
+        assert result.loc[target, "cumulative_cost"] == feasible.cumulative_cost.min()
+        best = feasible[feasible.cumulative_cost == feasible.cumulative_cost.min()].prob_all_operating.max()
+        assert result.loc[target, "prob_at_least_3_operating"] == pytest.approx(best)
+
+
+def test_cheapest_designs_take_other_numbers_of_systems_operating():
+    params = small(max_stock_level=4)
+    table = design_table(params)
+    up = {
+        row.Index: balance_equations(params, row.stock_level, row.base_channels, row.depot_channels)["up"]
+        for row in table.itertuples()
+    }
+    at_least_two = np.array([up[i][2:].sum() for i in table.index])
+    at_least_one = np.array([up[i][1:].sum() for i in table.index])
+
+    result = cheapest_designs(params, [0.7, 0.9], systems_operating=2, also_required={1: 0.97})
+
+    for target in (0.7, 0.9):
+        feasible = table[(at_least_two >= target) & (at_least_one >= 0.97)]
+        assert result.loc[target, "cumulative_cost"] == feasible.cumulative_cost.min()
+        assert result.loc[target, "prob_at_least_2_operating"] >= target
+        assert result.loc[target, "prob_at_least_1_operating"] >= 0.97
+    with pytest.raises(ValueError, match="between 1 and number_of_systems"):
+        cheapest_designs(params, [0.7], systems_operating=4)
+
+
+def test_cheapest_designs_refuse_a_target_no_design_in_the_box_meets():
+    with pytest.raises(ValueError, match="raise the bounds"):
+        cheapest_designs(small(max_stock_level=0, max_base_channels=1, max_depot_channels=1), [0.99])
+
+
+def test_availability_baskets_are_the_cheapest_efficient_designs_reaching_each_target():
+    table = analytic_efficient_designs(resolve(EXAMPLE))
+
+    baskets = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.8, 0.9, 0.95])
+
+    for target, basket in baskets.iterrows():
+        reaching = table[table.availability >= target]
+        assert basket["design"] == reaching.index[0]
+        assert basket["cumulative_cost"] == reaching.cumulative_cost.min()
+        assert basket["achieved_availability"] >= target
+    with pytest.raises(ValueError, match="raise the bounds"):
+        basket_for_availability_targets(table.iloc[:3], EXAMPLE.number_of_systems, [0.95])
+
+
+def test_example_needs_spares_and_channels_for_the_lowest_target():
+    table = analytic_efficient_designs(resolve(EXAMPLE))
+
+    lowest = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.8]).iloc[0]
+
+    assert lowest["stock_level"] > 0
+    assert table.loc[0, "availability"] < 0.8
+
+
+@pytest.mark.parametrize("function", [design_table, analytic_efficient_designs])
+def test_no_failures_sent_to_base_repair_is_refused_before_anything_is_computed(function):
+    params = small(share_to_base_repair=0.0)
+
+    with pytest.raises(ValueError, match="share_to_base_repair is 0"):
+        function(params)
+    with pytest.raises(ValueError, match="share_to_base_repair is 0"):
+        precompute(None, params)
+    with pytest.raises(ValueError, match="share_to_base_repair is 0"):
+        cheapest_designs(params, [0.5])
+
+
+def test_with_no_lru_reaching_the_depot_every_efficient_design_has_one_depot_channel():
+    params = small(share_to_base_repair=1.0, share_base_repair_to_depot=0.0)
+
+    efficient = analytic_efficient_designs(params)
+
+    assert (efficient["depot_channels"] == 1).all()
+    assert any("none reaches the depot" in check.finding for check in precompute(None, params))
+
+
+def test_precompute_records_the_paths_defaults_utilizations_and_arithmetic():
+    params = resolve(EXAMPLE)
+
+    checks = precompute(EXAMPLE, params)
+
+    assert [check.level for check in checks] == ["info"] * len(checks)
+    findings = " ".join(check.finding for check in checks)
+    assert "derived path" in " ".join(check.decision for check in checks)
+    for bound in ("max_stock_level", "max_base_channels", "max_depot_channels"):
+        assert f"{bound} was not given." in findings
+    assert "x_U = 20.8333, x_B = 1, x_D = 4.83333" in findings
+    assert "carried as its logarithm" in checks[-1].decision
+    assert "decimal arithmetic" in precompute(EXAMPLE, params, raised_precision=True)[-1].decision
+
+
+def test_precompute_records_no_default_for_a_bound_given():
+    raw = EXAMPLE.model_copy(update={"max_stock_level": 5, "max_base_channels": 3, "max_depot_channels": 4})
+
+    checks = precompute(raw, resolve(raw))
+
+    assert not any("was not given" in check.finding for check in checks)
+    assert not any("exceed number_of_systems" in check.finding for check in checks)
+
+
+def test_postcheck_flags_values_outside_their_range_and_suggests_raised_precision():
+    params = small()
+    table = analytic_efficient_designs(params)
+    table.loc[0, "availability"] = -2e-16
+    table.loc[1, "prob_all_operating"] = 1 + 2e-16
+
+    checks = postcheck(params, table)
+    raised = postcheck(params, table, raised_precision=True)
+
+    assert [check.level for check in checks] == ["warning", "warning"]
+    assert all(check.suggests_raised_precision for check in checks)
+    assert not any(check.suggests_raised_precision for check in raised)
+    assert [check.level for check in postcheck(params, analytic_efficient_designs(params))] == ["info"]
+
+
+def test_resolve_converts_every_time_to_days_and_derives_the_failure_rate():
+    raw = FiniteFleetRepairChannelsRawInput(
+        number_of_systems=10,
+        arrival_rate=3.0,
+        arrival_rate_time_unit="week",
+        share_to_base_repair=0.4,
+        share_base_repair_to_depot=0.1,
+        base_mean_repair_time=36.0,
+        base_mean_repair_time_unit="hour",
+        depot_mean_repair_time=2.0,
+        depot_mean_repair_time_unit="week",
+        unit_cost=1.0,
+        base_channel_cost=2.0,
+        depot_channel_cost=3.0,
+        max_stock_level=7,
+        max_base_channels=4,
+        max_depot_channels=6,
+    )
+
+    params = resolve(raw)
+
+    assert params.failure_rate == pytest.approx(3.0 / 7 / 10)
+    assert params.base_mean_repair_time == pytest.approx(1.5)
+    assert params.depot_mean_repair_time == pytest.approx(14.0)
+    assert (params.max_stock_level, params.max_base_channels, params.max_depot_channels) == (7, 4, 6)
+
+
+def test_default_bounds_are_model_1s_horizon_on_the_pipeline_and_loads():
+    params = resolve(EXAMPLE)
+    rate = 24 * 3.0 / 150.0
+    base_load, depot_load = rate * 0.6 * 4.0, rate * (0.4 + 0.6 * 0.3) * 20.0
+
+    def horizon(load: float) -> int:
+        return math.ceil(load + 10 * math.sqrt(load) + 10)
+
+    assert params.max_stock_level == horizon(base_load + depot_load)
+    assert params.max_base_channels == horizon(base_load)
+    assert params.max_depot_channels == min(horizon(depot_load), 24 + params.max_stock_level)
+
+
+def test_a_channel_default_is_capped_at_the_most_lrus_in_repair():
+    raw = EXAMPLE.model_copy(update={"max_stock_level": 0, "number_of_systems": 2, "utilization_per_system": 36.0})
+
+    params = resolve(raw)
+
+    assert params.max_base_channels == params.max_depot_channels == 2
+
+
+@pytest.mark.parametrize("dropped", ["share_to_base_repair", "base_mean_repair_time", "base_channel_cost"])
+def test_required_columns_are_required(dropped):
+    values = EXAMPLE.model_dump(exclude={dropped})
+
+    with pytest.raises(ValidationError):
+        FiniteFleetRepairChannelsRawInput(**values)
+
+
+def test_a_failure_rate_needs_one_complete_path():
+    values = EXAMPLE.model_dump(exclude={"mtbr_hours"})
+
+    with pytest.raises(ValidationError, match="give arrival_rate"):
+        FiniteFleetRepairChannelsRawInput(**values)
+
+
+def test_the_example_reads_back_from_its_sheet():
+    layout = get_model("finite_fleet_repair_channels").tabular
+
+    frames = layout.to_frames(EXAMPLE)
+
+    assert list(frames) == ["items"] and len(frames["items"]) == 1
+    assert layout.from_frames(frames) == EXAMPLE
+
+
+def test_plots_return_figures():
+    table = analytic_efficient_designs(small())
+
+    assert plot_efficient_curve(table).axes
+    assert [line.get_label() for line in plot_designs(table).axes[0].get_lines()] == [
+        "Spares, y",
+        "Base repair channels, c_B",
+        "Depot repair channels, c_D",
+    ]
+    assert len(plot_availability(table).axes[0].get_lines()) == 2
+
+
+def test_end_to_end_pipeline_generates_inspectable_outputs():
+    """Mandatory final test: raw -> resolve -> every design of the box, the
+    efficient ones, the availability baskets and the source's cheapest
+    designs for P(every system operating) -> outputs, written to real files
+    for hand inspection."""
+    raw_input = EXAMPLE
+    params = resolve(raw_input)
+    designs = design_table(params)
+    table = efficient_designs(designs)
+    baskets = basket_for_availability_targets(table, raw_input.number_of_systems, [0.80, 0.90, 0.95])
+    cheapest = cheapest_designs(params, [0.5, 0.8, 0.9], also_required={math.ceil(0.9 * params.number_of_systems): 0.98})
+
+    output_dir = write_end_to_end_outputs(
+        "finite_fleet_repair_channels",
+        raw_input=pd.DataFrame([raw_input.model_dump()]),
+        sheets={
+            "efficient_designs": table,
+            "availability_targets": baskets,
+            "cheapest_designs": cheapest,
+            "checks": pd.DataFrame([vars(check) for check in [*precompute(raw_input, params), *postcheck(params, table)]]),
+        },
+        figures={
+            "efficient_curve": plot_efficient_curve(table),
+            "designs": plot_designs(table),
+            "availability": plot_availability(table),
+        },
+    )
+
+    for name in ("input.csv", "outputs.xlsx", "efficient_curve.png", "designs.png", "availability.png"):
+        assert (output_dir / name).exists()
