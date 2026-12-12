@@ -41,7 +41,7 @@ model's README documents them.
 elementary steps computing the core table takes, in one unit for every
 model: a row of Model 1's recursion in double precision. Each model counts
 what its computation can at most do and weighs each count by a constant
-measured on one machine. Models 1 to 4 count from the input alone, in
+measured on one machine. Models 1 to 4 and 6 count from the input alone, in
 closed form. Model 5 may compute the first two of its three steps, as its
 `table_rows` does, and only where a bound on them is at most 2,000,000
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
@@ -51,7 +51,7 @@ inputs built to be slow) runs took up to about 4 microseconds per unit,
 and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model: about 1 to 2 times for Models 1 and 3, up
+bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6, up
 to about 6 times for Model 2, up to about 15 times for Model 4, and for
 Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
@@ -96,9 +96,9 @@ one per sheet (no file I/O — read and write the frames however you like):
 - `to_frames(raw)` / `from_frames(frames)` — the conversion itself.
 
 A `list` field of the raw input becomes a sheet with one row per element
-(Model 2: `items`; Model 3: `items`, `bases`; Model 4: `items`, `srus`;
+(Model 2: `items`; Models 3 and 6: `items`, `bases`; Model 4: `items`, `srus`;
 Model 5: `items`, `bases`, `srus`); the remaining fields are the columns of
-a single-row sheet (Model 1: `items`, Models 2 to 5: `settings`). A sheet that lists the same
+a single-row sheet (Model 1: `items`, Models 2 to 6: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
 schema defaults; sheet and column names are matched ignoring case and

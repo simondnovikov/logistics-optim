@@ -1,0 +1,178 @@
+# Model 6: a central depot and several bases, one LRU, lateral supply between bases
+
+Model 3's system — one type of repairable item ("LRU") held at a central
+depot, which has the only workshop, and at several bases — where a base
+with a backorder can be supplied by another base that has a spare. The
+expected backorders under lateral supply are interpolated between two
+bounds by the empirical function of Sherbrooke, *Multi-Echelon Inventory
+Systems with Lateral Supply: A Technical Note* (LMI, 1988), Chapter 3.
+The result is Model 3's efficient curve with those expected backorders.
+This file documents the code in this directory — how to use the schemas
+and what each function computes.
+
+## Final input (`schema.py`)
+
+`DepotMultiBaseSingleLRULateralInput`, every time in days and every rate
+per day (the source's interpolation is a regression fitted in those units):
+
+- `item_name`, `unit_cost`, `mean_repair_time`,
+  `transport_time_base_to_depot`, `transport_time_depot_to_base`,
+  `cost_cap`, `number_of_systems` — as in Model 3.
+  `transport_time_depot_to_base` is also the source's order and ship
+  time S.
+- `lateral_supply_time` — days to send a spare from one base to another,
+  the same between any two bases; may be 0.
+- `bases` — at least two Model 3 `Base`s (`base_name`, `arrival_rate`),
+  names unique and none `depot`.
+
+There is no `approximation`: the source's bounds are VARI-METRIC's.
+`as_model_3()` gives Model 3's input for the same depot and bases, under
+`vari-metric`.
+
+## Raw input (`raw_schema.py`)
+
+`DepotMultiBaseSingleLRULateralRawInput` and `resolve()`. As tables it is
+Model 3's three sheets, with the same row classes (`ItemRawInput`,
+`BaseRawInput`) and column names:
+
+- `items` — exactly one row: `item_name`, `unit_cost`, `mean_repair_time`,
+  `mean_repair_time_unit`.
+- `bases` — at least two rows: `base_name` and the arrival rate in any of
+  Model 1's four ways (`INPUT_PATHS` is Model 1's).
+- `settings` — one row: both of Model 3's transport times and
+  `lateral_supply_time`, each with its own `_unit` column; `cost_cap`;
+  `number_of_systems`. Model 3's `approximation` column is not read.
+
+`as_model_3()` gives Model 3's raw input for the same data. `resolve()` is
+Model 3's `resolve()` of it (every time in days, every rate per day, Model
+3's defaults for `cost_cap` and `number_of_systems`), with the lateral
+supply time converted to days.
+
+## Computation (`compute.py`)
+
+The source's three quantities, from the final input:
+
+- `order_and_ship_time(params)` — S: `transport_time_depot_to_base`.
+- `depot_repair_time(params)` — R: Model 3's depot time,
+  `transport_time_base_to_depot + mean_repair_time`, the time from a
+  removal at a base to the end of its repair at the depot.
+- `average_base_demand(params)` — D: the bases' arrival rates added up,
+  over the number of bases.
+
+The interpolation:
+
+- `interpolation_parameter(params)` — A, the source's regression (eq. 3-2)
+  on S, R and D. Computed in logarithms; `inf` where it is beyond a double.
+  `check_interpolation_defined(params)` raises `ValueError` at S = 0, where
+  the regression divides by zero.
+- `interpolation_value(params)` — F = 1 - exp(-A T) (eq. 3-1), with T the
+  lateral supply time: the share of the gap between the bounds that lateral
+  supply leaves. 0 at T = 0; it approaches 1 as T grows.
+
+The bounds and the table:
+
+- `pooled_table(params, *, raised_precision=False)` — the lower bound:
+  Model 1's `backorder_table` for the whole system as one site, holding
+  all the stock, with arrival rate lambda_0 (the bases' added up) and
+  pipeline time R + S, for every total stock up to `max_total_stock`.
+- The upper bound is Model 3's `analytic_efficient_curve` of
+  `as_model_3()`: at each total stock, Model 3's best split between the
+  depot and the bases, and its expected backorders with no lateral supply.
+- `lateral_curve(curve, pooled, interpolation)` — the core algorithm. It
+  takes the tables, not the schema: Model 3's efficient curve (index
+  `total_stock`), a table of the lower bound by `stock_level`, and F. At
+  each total stock the expected backorders under lateral supply are the
+  lower bound plus F times the gap to the upper one. Columns: Model 3's
+  (`stock_level_depot`, one `stock_level_<base_name>` per base,
+  `cumulative_cost`, `depot_expected_backorders`,
+  `depot_backorder_variance`), `expected_backorders` (under lateral
+  supply), `expected_backorders_without_laterals` (the upper bound),
+  `expected_backorders_pooled` (the lower bound), and `efficient`
+  recomputed for the new expected backorders with Model 3's
+  `southwest_boundary`.
+- `analytic_lateral_curve(params, *, raised_precision=False)` —
+  `lateral_curve` on Model 3's curve, `pooled_table` and
+  `interpolation_value`, plus `availability` when `number_of_systems` is
+  given; this is `SPEC.core_table`. The split of the stock at each row is
+  Model 3's, chosen without lateral supply, as in the source's cases.
+- `availability(expected_backorders, number_of_systems)` — the expected
+  fraction of systems up, 1 - EBO / number_of_systems: one LRU per system,
+  so each backorder grounds a system of its own, with or without lateral
+  supply.
+- `split_expected_backorders(params, depot_stock, base_stocks)` — for one
+  given split (`base_stocks` maps each base's name to its stock), a
+  `Series` of the two bounds, F and the expected backorders under lateral
+  supply: how the source evaluates each of its cases.
+- `basket_for_availability_targets(table, number_of_systems,
+  availability_targets)` — for each target, the cheapest row whose
+  `availability` meets it (computed from `number_of_systems` if the table
+  has no such column), with its `total_stock`. `basket_for_target` is
+  Model 1's, re-exported.
+- `max_total_stock(params)` and `table_rows(params)` — Model 3's.
+- `work(params, *, raised_precision=False)` — Model 3's `work` for the
+  upper bound, plus Model 1's `table_work` for the pooled table, plus
+  `ROW_WORK` (3) per row for the interpolation and the boundary.
+
+## Range, precision and checks
+
+The interpolation is an empirical fit to the source's simulations: 40
+depot-reparable cases, with a mean absolute error of 2.6% against
+simulation. Outside the cases it was fitted on its accuracy is unknown, so
+an input outside their range is a mild limitation: it is computed, and
+`precompute` warns. The ranges are `FITTED_RANGES`:
+
+- number of bases, 2 to 20;
+- S, 8 to 30 days;
+- R, 30 to 120 days;
+- D, 0.055 to 0.88 a day;
+- T, 1 to 8 days (T = 0 is not warned about: there F is 0 by the
+  function's form, not by the fit);
+- the largest base arrival rate over the smallest, at most 4.
+
+T longer than S is warned about separately: the source restricts its
+function to T at most S. Items with repair at the bases, which the source
+treats with a separate, less accurate function, are not covered.
+
+`pipeline_means(params)` is Model 3's, plus the pooled system's
+(`pooled_pipeline_mean`, lambda_0 (R + S)), the largest of them. Both
+bounds are computed in doubles up to a largest mean of 500 and in 50-digit
+decimal arithmetic above it or with `raised_precision=True`
+(`raised_precision_needed`), as in Model 3. `check_computable(params)`
+raises `ValueError` before anything is computed where a pipeline is beyond
+that arithmetic too (a mean of about `2.3e18`), and at S = 0.
+
+`precompute(raw, params, *, raised_precision=False)` records the bases'
+input paths; the arithmetic (Model 3's `precision_checks`, with the pooled
+system); an `info` check on the bounds; an `info` check with S, R, D, A, T
+and F; an `info` check on the range of total stock the source's cases
+covered (`FITTED_STOCK_OVER_PIPELINE`, 0.72 to 1.44 times the pooled
+pipeline: every total stock is computed, and outside that range the two
+bounds approach each other); and a `warning` for each input outside the
+fitted range, or one `info` check saying every input is within it.
+
+`postcheck(params, table, *, raised_precision=False)` gives Model 3's
+findings on the upper bound (`postcheck_findings`, read from
+`expected_backorders_without_laterals`), `expected_backorders` and
+`expected_backorders_pooled` below zero or going up with total stock,
+suggesting raised precision when the table was computed in doubles. It
+also warns where `expected_backorders_pooled` is above
+`expected_backorders_without_laterals` by more than rounding
+(`BOUND_TOLERANCE` and `ROUNDING_ULPS`): VARI-METRIC is an approximation,
+and with a short order and ship time it can come out below the pooled
+system. The interpolation is applied as given there, between the two
+values. With no finding it gives one `info` check.
+
+Time and memory are Model 3's, plus one Model 1 table.
+
+## Plots, example, registry
+
+- `plots.py` — `plot_lateral_bounds` (expected backorders under lateral
+  supply and both bounds against cost), and Model 3's
+  `plot_efficient_curve` and `plot_stock_levels_by_location`, re-exported.
+- `example.py` — `EXAMPLE`, one filled-in raw input (three bases, 24
+  systems, every input inside the fitted range, the 80% target needing
+  stock at the depot and at every base), the one in
+  `examples/depot_multi_base_single_lru_lateral.xlsx`; it is `SPEC.example`.
+- `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
+  (`core_table` is `analytic_lateral_curve`), with the `items`, `bases`
+  and `settings` sheets above.

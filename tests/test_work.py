@@ -166,12 +166,27 @@ def model_5(p: BaseModel) -> list[Variant]:
     ]
 
 
+def model_6(p: BaseModel) -> list[Variant]:
+    def bases(count: int) -> list[Base]:
+        return [Base(base_name=f"b{i}", arrival_rate=p.bases[i % 3].arrival_rate) for i in range(count)]
+
+    return [
+        ("example", p, False),
+        ("12 bases", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap * 1.5}), False),
+        ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap * 2}), False),
+        ("raised precision", p, True),
+        # the pooled system's pipeline above 500 where Model 3's are not: both bounds in decimals
+        ("pooled above 500", p.model_copy(update={"transport_time_depot_to_base": 800.0}), False),
+    ]
+
+
 VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "single_base_single_lru": model_1,
     "single_base_multi_lru": model_2,
     "depot_multi_base_single_lru": model_3,
     "single_base_single_lru_multi_sru": model_4,
     "depot_multi_base_single_lru_multi_sru": model_5,
+    "depot_multi_base_single_lru_lateral": model_6,
 }
 
 
@@ -208,6 +223,19 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
                 "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
                 "approximation": rng.choice(["metric", "vari-metric"]),
+            }
+        )
+    if name == "depot_multi_base_single_lru_lateral":
+        bases = [Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7)) for j in range(rng.randint(2, 12))]
+        return p.model_copy(
+            update={
+                "bases": bases,
+                "unit_cost": spread(0, 3),
+                "cost_cap": spread(1, 4),
+                "mean_repair_time": spread(-1, 1.5),
+                "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+                "transport_time_depot_to_base": spread(-1, 1.5),
+                "lateral_supply_time": rng.choice([0.0, spread(-1, 1)]),
             }
         )
     srus = [
@@ -313,6 +341,7 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
 SHEETS = {
     "single_base_multi_lru": ("items", "item_name"),
     "depot_multi_base_single_lru": ("bases", "base_name"),
+    "depot_multi_base_single_lru_lateral": ("bases", "base_name"),
     "single_base_single_lru_multi_sru": ("srus", "sru_name"),
     "depot_multi_base_single_lru_multi_sru": ("srus", "sru_name"),
 }
@@ -422,6 +451,7 @@ ABSURD = {
     "single_base_single_lru": [{"arrival_rate": 1e200, "mean_repair_time": 1e200}, {"max_stock_level": 10**400}],
     "single_base_multi_lru": [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
     "depot_multi_base_single_lru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
+    "depot_multi_base_single_lru_lateral": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
     "single_base_single_lru_multi_sru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}, {"srus": TINY}],
     "depot_multi_base_single_lru_multi_sru": [
         {"cost_cap": 1.7e308},

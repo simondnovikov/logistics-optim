@@ -130,20 +130,24 @@ def precompute(raw: object, params: DepotMultiBaseSingleLRUInput, *, raised_prec
     `ValueError` if it cannot be computed at all (`check_computable`)."""
     check_computable(params)
     paths = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
-    return [*paths, *_precision_checks(params, raised_precision=raised_precision), _approximation_check(params)]
-
-
-def _precision_checks(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool) -> list[Check]:
     means = pipeline_means(params)
+    bases = {base.base_name for base in params.bases}
+    return [*paths, *precision_checks(means, bases, raised_precision=raised_precision), _approximation_check(params)]
+
+
+def precision_checks(means: dict[str, float], bases: set[str], *, raised_precision: bool) -> list[Check]:
+    """The record of the arithmetic, from the largest mean of each pipeline
+    (`pipeline_means`; a base's is the one with no stock at the depot): a
+    `warning` for each above `RAISED_PRECISION_ABOVE`, or one `info` check."""
     in_decimal = (
-        f"The depot's and the bases' recursions and the running totals of expected backorders are computed in "
+        f"Every pipeline's recursion and the running totals of expected backorders are computed in "
         f"{DECIMAL_DIGITS}-digit decimal arithmetic, and the results rounded to doubles."
     )
     checks = [
         Check(
             "precompute",
             name,
-            f"The mean number of units in its pipeline{'' if name == DEPOT else ' with no stock at the depot'} is "
+            f"The mean number of units in its pipeline{' with no stock at the depot' if name in bases else ''} is "
             f"{mean:g}, above {RAISED_PRECISION_ABOVE:g}. The recursion starts from exp(-{mean:g}) or a larger "
             "value: double precision cannot represent that beyond about 708, and below that its rounding residue "
             "grows with the mean.",
@@ -187,18 +191,26 @@ def postcheck(
     """What the computed table shows that its reader has to know: values
     below zero, a total that goes up, or a depot backorder variance not
     above its mean where the depot holds stock, with what would remove it."""
+    return decide_postcheck(postcheck_findings(params, table), params, raised_precision=raised_precision)
+
+
+def postcheck_findings(
+    params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, backorders: str = "expected_backorders"
+) -> list[str]:
+    """`postcheck`'s findings, one sentence each, with the bases' expected
+    backorders read from the column `backorders`."""
     findings = out_of_range(
         table,
         {
-            "expected_backorders": (0.0, None),
+            backorders: (0.0, None),
             "depot_expected_backorders": (0.0, None),
             "depot_backorder_variance": (0.0, None),
         },
     )
-    rises = table["expected_backorders"].astype(float).diff() > 0
+    rises = table[backorders].astype(float).diff() > 0
     if rises.any():
         findings.append(
-            f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
+            f"{backorders} goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
             f"the first at {rises.idxmax()}."
         )
     if params.approximation == "vari-metric":
@@ -218,6 +230,14 @@ def postcheck(
                 f"first at total stock {empty.idxmax()}; with no transport time from the depot the bases' "
                 "pipelines were taken as empty there, although they hold a small positive number of units."
             )
+    return findings
+
+
+def decide_postcheck(
+    findings: list[str], params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False
+) -> list[Check]:
+    """The findings as `warning` checks, suggesting raised precision when the
+    table was computed in doubles; one `info` check when there are none."""
     if not findings:
         return [Check("postcheck", "all", "Every value is within its valid range.", "", "info")]
     if raised_precision_needed(params, raised_precision=raised_precision):
