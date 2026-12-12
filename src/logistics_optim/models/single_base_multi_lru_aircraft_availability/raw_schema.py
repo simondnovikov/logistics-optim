@@ -68,7 +68,8 @@ class ItemRawInput(BaseModel):
         gt=0,
         description=(
             "Defect arrivals over the fleet per arrival_rate_time_unit, if known; taken as not driven by flying "
-            "hours (use factor 1) unless mtbr_hours or removals_per_1000_hours is also given."
+            "hours (use factor 1) unless the mtbr_hours or removals_per_1000_hours path is also complete (with "
+            "utilization_per_system on every subtype)."
         ),
     )
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")

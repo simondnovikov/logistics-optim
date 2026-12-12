@@ -64,27 +64,40 @@ def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) 
     `utilization_per_system` over the average utilization of the item's
     installed units (weighted by how many are installed on each subtype),
     so that the installed units' factors average 1. For any other item, 1:
-    its removals do not follow flying hours (equation (2.1))."""
-    number = Decimal if in_decimal else float
+    its removals do not follow flying hours (equation (2.1)).
+
+    Computed in `Decimal`, where the sums of hours cannot overflow, and
+    rounded to doubles unless `in_decimal`. `ValueError` for a factor that
+    is not a finite positive double."""
     flown = {item.item_name for item in params.items if item.demand_per_flying_hour}
-    factors = {(a.item_name, a.subtype_name): number(1) for a in params.applications}
+    factors: dict[tuple[str, str], Any] = {
+        (a.item_name, a.subtype_name): Decimal(1) if in_decimal else 1.0 for a in params.applications
+    }
     if not flown:
         return factors
     subtypes = {subtype.subtype_name: subtype for subtype in params.subtypes}
-    installed = installed_units(params, in_decimal=in_decimal)
-    hours: dict[str, Any] = defaultdict(lambda: number(0))
+    installed: dict[str, Decimal] = defaultdict(Decimal)
+    hours: dict[str, Decimal] = defaultdict(Decimal)
     with localcontext(decimal_context()):
         for a in params.applications:
-            subtype = subtypes[a.subtype_name]
             if a.item_name in flown:
-                hours[a.item_name] += (
-                    a.qpa * number(a.application_share) * subtype.number_of_systems * number(subtype.utilization_per_system)
-                )
+                subtype = subtypes[a.subtype_name]
+                units = a.qpa * Decimal(a.application_share) * subtype.number_of_systems
+                installed[a.item_name] += units
+                hours[a.item_name] += units * Decimal(subtype.utilization_per_system)
         for a in params.applications:
             if a.item_name in flown:
-                factors[a.item_name, a.subtype_name] = (
-                    number(subtypes[a.subtype_name].utilization_per_system) * installed[a.item_name] / hours[a.item_name]
-                )
+                exact = Decimal(subtypes[a.subtype_name].utilization_per_system) * installed[a.item_name] / hours[a.item_name]
+                factors[a.item_name, a.subtype_name] = exact if in_decimal else float(exact)
+    # in Decimal a ratio of positive hours is always finite and positive
+    unusable = [] if in_decimal else [(k, v) for k, v in factors.items() if not (math.isfinite(v) and v > 0)]
+    if unusable:
+        raise ValueError(
+            "The use factors (equation 2.3) must be finite and positive, and in double precision they are not for: "
+            + "; ".join(f"{name} on {subtype}: {value:g}" for (name, subtype), value in unusable)
+            + ". The subtypes' utilization_per_system differ too much to be represented as doubles; computing at "
+            "raised precision keeps them, or check utilization_per_system."
+        )
     return factors
 
 
@@ -363,8 +376,10 @@ APPLICATION_WORK = 0.5
 DECIMAL_TIMES = 30.0
 STEP_WORK = 15.0
 STOCK_WORK = 1.0
-# and of a run however small
+# and of a run however small, and of each item's Model 1 postcheck (pandas'
+# fixed cost, about 1.7 ms measured, whatever the table's size)
 RUN_WORK = 1000.0
+ITEM_CHECK_WORK = 1000.0
 
 
 def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> float:
@@ -374,8 +389,8 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     Model 1's `table_work` for each item's table, its levels from the stock
     on hand with their applications, and the steps of the list. It also
     counts the item tables `precompute` (up to the stock on hand) and
-    `postcheck` (up to `max_stock_level` at most) compute again, so that
-    it bounds the three together."""
+    `postcheck` (up to `max_stock_level` at most) compute again, and each
+    item's Model 1 postcheck, so that it bounds the three together."""
     applications: dict[str, int] = defaultdict(int)
     for a in params.applications:
         applications[a.item_name] += 1
@@ -394,7 +409,10 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
         [as_work(item.max_stock_level - item.stock_on_hand) for item in params.items],
         params.cost_cap,
     )
-    return finite_or_inf(RUN_WORK + tables + times * levels + steps * (STEP_WORK + STOCK_WORK * len(params.items)))
+    checks = ITEM_CHECK_WORK * len(params.items)
+    return finite_or_inf(
+        RUN_WORK + checks + tables + times * levels + steps * (STEP_WORK + STOCK_WORK * len(params.items))
+    )
 
 
 def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> list[Check]:
@@ -402,8 +420,9 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     input paths, every item's Model 1 decision, the use factors and the
     arithmetic of the list; a warning for an item with no availability at
     its stock on hand or no stock to buy. `ValueError` if an item cannot be
-    tabulated (Model 1's range) or equation (2.4) is not a probability at
-    its stock on hand (`check_slots`)."""
+    tabulated (Model 1's range), a use factor is not a finite positive
+    double (`use_factors`), or equation (2.4) is not a probability at its
+    stock on hand (`check_slots`)."""
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
     items = [
@@ -442,7 +461,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         for item in params.items
         if item.max_stock_level == item.stock_on_hand
     ]
-    factors = use_factors(params)
+    factors = use_factors(params, in_decimal=raised_precision)
     flown = [item.item_name for item in params.items if item.demand_per_flying_hour]
     if not flown:
         use = Check(
@@ -454,11 +473,12 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "info",
         )
     else:
-        hourly = [value for (name, _), value in factors.items() if name in flown]
+        hourly = [float(value) for (name, _), value in factors.items() if name in flown]
         use = Check(
             "precompute",
             "all items",
-            f"The arrival rates of {', '.join(flown)} were given per flying hour.",
+            f"The arrival rates of {', '.join(flown)} are treated as per flying hour: a complete input path gives "
+            "them so.",
             "Their backorders fall on their installed units in proportion to the hours they fly (use factors, "
             f"equation 2.3), from {min(hourly):.6g} to {max(hourly):.6g}; every other item's use factor is 1 "
             "(equation 2.1).",

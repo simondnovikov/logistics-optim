@@ -1,6 +1,7 @@
 import itertools
 import math
 import random
+from fractions import Fraction
 
 import pandas as pd
 import pytest
@@ -219,6 +220,62 @@ def test_resolve_marks_only_the_flying_hour_paths_as_demand_per_flying_hour():
     assert factors["seat_sequencer", "single_seat"] == factors["seat_sequencer", "two_seat"] == 1.0
     assert factors["radar", "single_seat"] != 1.0
 
+
+
+def two_subtypes(*sizes_and_hours: tuple[int, float], arrival_rate: float = 1.0) -> AircraftAvailabilityInput:
+    items = [
+        Item(item_name="a", arrival_rate=arrival_rate, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=20, demand_per_flying_hour=True),
+        Item(item_name="b", arrival_rate=arrival_rate, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=20),
+    ]
+    subtypes = [
+        Subtype(subtype_name=name, number_of_systems=size, utilization_per_system=hours)
+        for name, (size, hours) in zip("st", sizes_and_hours, strict=True)
+    ]
+    applications = [
+        Application(item_name=item.item_name, subtype_name=subtype.subtype_name, qpa=1, application_share=1.0)
+        for item in items
+        for subtype in subtypes
+    ]
+    return AircraftAvailabilityInput(items=items, subtypes=subtypes, applications=applications, cost_cap=10.0)
+
+
+@pytest.mark.parametrize(
+    ("sizes_and_hours", "arrival_rate"),
+    [
+        # the hours flown add up past the largest double
+        (((1000, 1e306), (10, 1.0)), 1.0),
+        # the hours stay finite, but a utilization times the installed units does not
+        (((1, 1e306), (1000, 1.0)), 0.01),
+    ],
+)
+def test_use_factors_of_hours_beyond_the_range_of_doubles_are_computed(sizes_and_hours, arrival_rate):
+    params = two_subtypes(*sizes_and_hours, arrival_rate=arrival_rate)
+    weights = [Fraction(size) for size, _ in sizes_and_hours]
+    hours = [Fraction(h) for _, h in sizes_and_hours]
+    flown = sum(w * h for w, h in zip(weights, hours))
+
+    factors = use_factors(params)
+
+    for name, h in zip("st", hours):
+        assert factors["a", name] == pytest.approx(float(h * sum(weights) / flown), rel=1e-15)
+        assert factors["b", name] == 1.0
+    table = analytic_shopping_list(params)
+    assert table["availability"].iloc[0] > 0
+    for _, row in table.iterrows():
+        assert row["availability"] == pytest.approx(product_formula(params, stock_of(row)), rel=1e-12)
+
+
+def test_a_use_factor_below_the_range_of_doubles_is_refused_in_doubles_only():
+    # 2e-400 on the subtype that barely flies
+    params = two_subtypes((1, 1e-200), (1, 1e200), arrival_rate=0.01)
+
+    with pytest.raises(ValueError, match="a on s: 0"):
+        precompute(None, params)
+    with pytest.raises(ValueError, match="use factors"):
+        analytic_shopping_list(params)
+    assert use_factors(params, in_decimal=True)["a", "s"] > 0
+    table = analytic_shopping_list(params, raised_precision=True)
+    assert table["availability"].iloc[-1] > table["availability"].iloc[0] > 0
 
 
 def test_an_item_with_any_flying_hour_path_has_use_factors_whichever_path_gives_its_rate():

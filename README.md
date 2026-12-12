@@ -53,14 +53,17 @@ and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6, up
-to about 6 times for Model 2, up to about 15 times for Model 4, about 2 to
-20 times for Model 8 (the most at raised precision; its `work` also counts
-the item tables its `precompute` and `postcheck` compute again, and the
-three together took up to about 3.2 microseconds a unit), and for
+to about 6 times for Model 2, up to about 15 times for Model 4, about 1 to
+14 times for Model 8 (the most at raised precision), and for
 Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
 and up to about 140 times where it does not. It is `inf` for an input too
 large to count in a float, never NaN.
+
+Model 8's `work` bounds its `precompute` and `postcheck` as well as its
+core table: they compute the items' tables again and run Model 1's
+`postcheck` on each, and the three together took up to about 2.5
+microseconds a unit. The other models' checks are not counted.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
 (stage, item, finding, decision, level):

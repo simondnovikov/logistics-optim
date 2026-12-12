@@ -206,6 +206,17 @@ def model_8(p: BaseModel) -> list[Variant]:
             "cost_cap": 1e4 + 30 * 60 * 0.001,
         }
     )
+    stocked = [
+        Item(item_name=f"h{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=5, stock_on_hand=5)
+        for i in range(200)
+    ]
+    held = p.model_copy(
+        update={
+            "items": stocked,
+            "subtypes": [residue_subtype],
+            "applications": [Application(item_name=i.item_name, subtype_name="s", qpa=1, application_share=1.0) for i in stocked],
+        }
+    )
     return [
         ("example", p, False),
         ("4 items", scaled(4, 50).model_copy(update={"cost_cap": 3e8}), False),
@@ -216,6 +227,8 @@ def model_8(p: BaseModel) -> list[Variant]:
         ("groups", scaled(8, 5, subtypes=1, qpa=4, share=0.5, rate=7.0).model_copy(update={"cost_cap": 1e8}), False),
         ("30 subtypes", scaled(8, 5, subtypes=30).model_copy(update={"cost_cap": 1e8}), False),
         ("example's items x 150", scaled(150, 1).model_copy(update={"cost_cap": 3e6}), False),
+        # the checks' fixed cost per item, with nothing to buy
+        ("200 items held", held, True),
     ]
 
 
@@ -367,12 +380,20 @@ def random_variants(name: str, p: BaseModel) -> list[Variant]:
     return variants
 
 
+# models whose `work` bounds their precompute and postcheck too, not only the core table
+CHECKS_IN_WORK = {MODEL_8}
+
+
 def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
     spec = get_model(name)
     timings = []
     for _ in range(3):
         start = time.perf_counter()
-        spec.core_table(params, raised_precision=raised)
+        if name in CHECKS_IN_WORK:
+            spec.precompute(None, params, raised_precision=raised)
+        table = spec.core_table(params, raised_precision=raised)
+        if name in CHECKS_IN_WORK:
+            spec.postcheck(params, table, raised_precision=raised)
         timings.append(time.perf_counter() - start)
     return min(timings)
 
