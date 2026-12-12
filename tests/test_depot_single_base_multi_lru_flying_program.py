@@ -25,6 +25,7 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program import (
     pipeline_means,
     postcheck,
     precompute,
+    raised_precision_needed,
     resolve,
     shopping_list,
     table_rows,
@@ -289,7 +290,7 @@ def test_an_item_with_no_demand_in_its_pipelines_has_none_backordered():
 
 
 def test_expected_systems_down_is_the_expected_most_systems_down_for_any_item():
-    """Slay et al. 1996, Section 4.2, eqs. 4-1 to 4-8 and 4-13: with
+    """Slay et al. 1996, Section 4.1, eqs. 4-1 to 4-8, and Section 4.2.2, eq. 4-13: with
     cannibalization the systems down are the most any item holds down,
     ceil(BO_l / QPA_l), and the expected number counts up to NAC + 1. Here
     by enumerating both items' backorders."""
@@ -563,6 +564,29 @@ def test_a_pipeline_mean_beyond_a_double_is_refused_and_an_empty_one_is_0_howeve
         precompute(None, beyond)
     with pytest.raises(ValueError, match="beyond the range of a double"):
         analytic_shopping_list(beyond)
+
+
+def test_finite_means_whose_sum_is_beyond_a_double_are_refused_naming_the_item():
+    item = ONE_ITEM.model_copy(
+        update={
+            "failures_per_flying_hour": 1.0,
+            "nrts_share": 0.5,
+            "base_repair_time": 2,
+            "order_and_ship_time": 2,
+            "depot_repair_time": 2,
+            "max_stock_level": 0,
+        }
+    )
+    params = one().model_copy(
+        update={"items": [item], "flying_program": [FlyingPeriod(from_day=0, flying_hours_per_day=1e308)]}
+    )
+
+    assert all(math.isfinite(mean) for mean in means_of(item, params).values())
+    for refused in (precompute, lambda _, p: analytic_shopping_list(p)):
+        with pytest.raises(ValueError, match="lru: .* beyond the range of a double"):
+            refused(None, params)
+    assert math.isfinite(work(params))
+    assert raised_precision_needed(params, item)
 
 
 @pytest.mark.parametrize(("nrts_share", "pipeline", "mean"), [(0.0, "base_repair", 3e8), (1e-310, "order_and_ship", 2e-302)])

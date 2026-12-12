@@ -12,6 +12,7 @@ cannibalization, (4-19)-(4-20) for the greedy shopping list, and Section
 from __future__ import annotations
 
 import math
+import sys
 from bisect import bisect_right
 from decimal import Decimal, localcontext
 from itertools import accumulate
@@ -125,10 +126,19 @@ def pipeline_means(item: LRUItem, hours: ProgramHours, day: int) -> dict[str, fl
     }
 
 
+def _total(means: dict[str, float]) -> float:
+    """The means' sum, rounded once; inf where it is beyond a double."""
+    try:
+        return math.fsum(means.values())
+    except OverflowError:
+        return math.inf
+
+
 def largest_pipeline_mean(item: LRUItem, hours: ProgramHours, day: int) -> float:
     """The base's pipeline mean with no stock at the depot (3-30), the
-    largest mean of any distribution the item's tables start from."""
-    return math.fsum(pipeline_means(item, hours, day).values())
+    largest mean of any distribution the item's tables start from; inf
+    where it is beyond a double."""
+    return _total(pipeline_means(item, hours, day))
 
 
 def _check_mean(item: LRUItem, mean: float, day: int) -> None:
@@ -152,7 +162,7 @@ def item_pipeline_means(params: Params) -> dict[str, dict[str, float]]:
     hours = ProgramHours(params.flying_program)
     means = {item.item_name: pipeline_means(item, hours, params.evaluation_day) for item in params.items}
     for item in params.items:
-        _check_mean(item, math.fsum(means[item.item_name].values()), params.evaluation_day)
+        _check_mean(item, _total(means[item.item_name]), params.evaluation_day)
     return means
 
 
@@ -165,7 +175,7 @@ def check_computable(params: Params) -> None:
 
 
 def _in_decimal(means: dict[str, float], raised_precision: bool) -> bool:
-    return raised_precision or math.fsum(means.values()) > RAISED_PRECISION_ABOVE
+    return raised_precision or _total(means) > RAISED_PRECISION_ABOVE
 
 
 def raised_precision_needed(params: Params, item: LRUItem, *, raised_precision: bool = False) -> bool:
@@ -284,7 +294,7 @@ def item_table(params: Params, item: LRUItem, *, raised_precision: bool = False)
     In `Decimal`s where the item is computed at raised precision.
     `ValueError` if the item's table cannot be computed."""
     means = pipeline_means(item, ProgramHours(params.flying_program), params.evaluation_day)
-    _check_mean(item, math.fsum(means.values()), params.evaluation_day)
+    _check_mean(item, _total(means), params.evaluation_day)
     return _item_table(params, item, means, _in_decimal(means, raised_precision))
 
 
@@ -446,8 +456,12 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
 
         bought.append(choice)
         scaled_values.append(scaled)
-        # in logarithms: the factor exp(largest) alone can be below the smallest double where the product is not
-        values.append(math.copysign(math.exp(math.log(abs(scaled)) + largest), scaled) if scaled else 0.0)
+        factor = math.exp(largest)
+        if factor >= sys.float_info.min or not scaled:
+            values.append(scaled * factor)
+        else:
+            # in logarithms: the factor alone is below the smallest normal double where the product need not be
+            values.append(math.copysign(math.exp(math.log(abs(scaled)) + largest), scaled))
         total_costs.append(total_cost)
         totals.append(float(np.sum(current)))
         downs.append(expected_systems_down(summed))
@@ -583,7 +597,7 @@ def _item_checks(params: Params, item: LRUItem, means: dict[str, float], *, rais
         "These are the means (and variances) its base and depot tables are computed from.",
         "info",
     )
-    mean = math.fsum(means.values())
+    mean = _total(means)
     in_decimal = (
         f"Its tables are computed in {DECIMAL_DIGITS}-digit decimal arithmetic; the expected backorders and "
         "the logarithms of its confidences are rounded to doubles for the shopping list."

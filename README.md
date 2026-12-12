@@ -80,7 +80,7 @@ Whoever shows a table should show the `warning`-level checks with it.
 A model's availability is the expected fraction of systems that are up:
 not waiting for any part. Every model's core table has it as an
 `availability` column, computed by the model's own formula, when the
-input gives `number_of_systems`. Without a fleet size there is no
+input gives `number_of_systems` (Model 9 requires it). Without a fleet size there is no
 availability, and the column is left out rather than filled with NaN, so
 that a NaN in it always means what Model 2's does (below).
 `availability_baskets(table, targets)` reads the column: for each target,
@@ -143,6 +143,27 @@ steps of an allocation by total expected backorders, not every stock.
     that item, would be negative, and a product of two negative factors
     positive. The availability is NaN there, and `postcheck` warns about
     those steps.
+- **Model 9** has several LRUs on every system and, as its source
+  (Slay et al. 1996) assumes, full cannibalization: parts are moved so
+  that the systems down are the most that any one item holds down, an
+  item with Z_j units per system holding down `ceil(B_j / Z_j)`. Its
+  availability is the source's, `1 - ENMCS / number_of_systems` on the
+  evaluation day, where ENMCS, the expected number of systems down, sums
+  the probability of more than D systems down over D = 0 to N, that
+  probability being one minus the product over the items of
+  Pr(B_j <= D Z_j) (Section 4.1, equations 4-2 to 4-8, and eq. 4-13).
+  `number_of_systems` is required, so the column is always there.
+  - The items' pipelines are taken as independent, as in Model 2, but
+    with cannibalization; without it the same backorders hold down more
+    systems.
+  - The sum counts the probability of more than N systems down, so where
+    the items' backorders are likely to exceed what N systems hold,
+    ENMCS exceeds N and the column falls below 0 (down to `-1 /
+    number_of_systems`); `postcheck` warns there.
+  - The shopping list's steps are the source's greedy heuristic on this
+    measure (Section 4.2.2), so a target's basket is the first step
+    reaching it; a step can lower availability, which `postcheck` also
+    warns about.
 
 ## Filling in a workbook by hand
 

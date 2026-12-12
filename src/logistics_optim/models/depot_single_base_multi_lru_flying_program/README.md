@@ -156,8 +156,9 @@ failures per flying hour x flying hours of day k x quantity per system:
   fleet whose items' pipelines each hold down more than all of it). One
   row per step (index `step`; step 0 buys nothing):
     - `item_purchased` and `marginal_value` (its benefit per unit cost:
-      `scaled_marginal_value` times the common factor, multiplied in
-      logarithms, so it is a double wherever its value is one; 0 only
+      `scaled_marginal_value` times the common factor, multiplied
+      directly where the factor is a normal double and in logarithms
+      where it is not, so it is a double wherever its value is one; 0 only
       where it is smaller in magnitude than the smallest positive
       double);
     - `scaled_marginal_value` — the same with the divided weights, which
@@ -221,10 +222,12 @@ failures per flying hour x flying hours of day k x quantity per system:
   which. The base's pipeline mean is passed to Model 1's `backorder_table`
   as a double, so it carries a relative error of about `1e-16` either way.
 - Beyond a mean of about `2.3e18` the probability of an empty pipeline is
-  not representable in that arithmetic either, and a mean whose flying
-  hours are beyond a double is not a finite number:
-  `check_computable(params)` raises `ValueError` naming the item, before
-  anything is computed. `item_table` (for its item), `item_tables`,
+  not representable in that arithmetic either, and a pipeline mean (or
+  the sum of an item's three) beyond the range of a double is not a
+  number at all: `check_computable(params)` raises `ValueError` naming
+  the item, before anything is computed. Flying hours beyond a double do
+  not refuse an item whose means are within it (each mean is formed
+  exactly and rounded once). `item_table` (for its item), `item_tables`,
   `analytic_shopping_list` and `precompute` refuse the same way.
 - The expected number of systems down sums the probability of more than D
   systems down up to D = N, so where the items' backorders are likely to
