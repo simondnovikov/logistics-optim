@@ -108,7 +108,8 @@ the code implements are the source's; this file only names them.
       doubles; it is about 20 times slower. It holds one base channel's
       factors at a time, so its memory too grows with `M +
       max_stock_level` and the size of the box: 1,000 systems with 1,000
-      base channels took about 2 MB above the interpreter.
+      base channels took about 2 MB above the interpreter. Each base
+      channel's factors are built once per number of depot channels.
   - `design_table(params, *, raised_precision=False)` — one row per
     design of the box (with at most `M + y` channels at each workshop):
     `item`, `stock_level` (`y`), `base_channels`, `depot_channels`,
@@ -154,8 +155,10 @@ the code implements are the source's; this file only names them.
     `box`: three distinct sums per design, the two halves of the
     normalizing constant and the backorders) at `LOG_TERM_WORK`
     (0.012), or `DECIMAL_TERM_WORK` (0.2) at raised precision, plus `DESIGN_WORK`
-    (0.5) per design and `RUN_WORK` (2,000). Measured runs took 1.3 to 2.4
-    times less than it allows.
+    (0.5) per design, `CHANNEL_PAIR_WORK` (12) per pair of numbers of base
+    and depot channels (each costs a few array operations, however few its
+    terms) and `RUN_WORK` (2,000). Measured runs took 1.2 to 2.4 times less
+    than it allows.
   - `precompute(raw, params, *, raised_precision=False)` — the raw input's
     `precompute_checks()` when there is a raw input; the `x` used, and when
     `share_to_base_repair` is 0 why it is not the source's (the base's
@@ -176,7 +179,10 @@ the code implements are the source's; this file only names them.
     `availability` by more than `ROUNDING_TOLERANCE` (1e-12), which the
     math rules out (every system operating is at most the expected
     share operating). The last two suggest raised precision when computed
-    in doubles. Otherwise one `info` check. As computed,
+    in doubles. At raised precision a value out of range is read as its
+    bound, but `prob_all_operating` above `availability` is a failed
+    computation (50-digit arithmetic resolves the difference): nothing to
+    suggest but reporting the input. Otherwise one `info` check. As computed,
     `prob_all_operating` cannot exceed 1; the others can only by
     rounding, when nearly the whole fleet is down.
 - `plots.py` — `plot_efficient_curve` (Model 1's, re-exported: cost vs.

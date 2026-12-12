@@ -168,15 +168,17 @@ def _decimal_sums(
         up = _decimal_factors(x_up, systems, n_max)
         for depot_channel in range(1, depot_channels + 1):
             depot = _decimal_factors(x_depot, depot_channel, n_max)
+            up_depots = {}
             for name, weight in weights.items():
                 weighted = [w * u if w else None for w, u in zip(weight, up, strict=True)]
-                up_depot = [
+                up_depots[name] = [
                     sum((weighted[n] * depot[t - n] for n in range(t + 1) if weighted[n] is not None), Decimal(0))
                     for t in range(n_max + 1)
                 ]
-                # one base channel's factors at a time: all of them at once are base_channels * (n_max + 1) Decimals
-                for c in range(base_channels):
-                    base = _decimal_factors(x_base, c + 1, n_max)
+            # one base channel's factors at a time: all of them at once are base_channels * (n_max + 1) Decimals
+            for c in range(base_channels):
+                base = _decimal_factors(x_base, c + 1, n_max)
+                for name, up_depot in up_depots.items():
                     for y in range(stock + 1):
                         total = systems + y
                         sums[name][y, c, depot_channel - 1] = sum(
@@ -414,6 +416,8 @@ def table_rows(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool
 LOG_TERM_WORK = 0.012
 DECIMAL_TERM_WORK = 0.2
 DESIGN_WORK = 0.5
+# each pair of channel numbers costs a few numpy calls, whatever its terms
+CHANNEL_PAIR_WORK = 12.0
 RUN_WORK = 2000.0
 
 
@@ -434,10 +438,15 @@ def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = Fal
     elementary steps `analytic_efficient_designs(params,
     raised_precision=raised_precision)` takes, known without running it:
     `sum_terms` at `LOG_TERM_WORK`, or at `DECIMAL_TERM_WORK` at raised
-    precision, and `DESIGN_WORK` per design of the box."""
+    precision, `DESIGN_WORK` per design of the box, and
+    `CHANNEL_PAIR_WORK` per pair of numbers of base and depot channels."""
     per_term = DECIMAL_TERM_WORK if raised_precision else LOG_TERM_WORK
     designs = as_work(table_rows(params))
-    return finite_or_inf(RUN_WORK + per_term * sum_terms(params) + DESIGN_WORK * designs)
+    _, base_max, depot_max = box(params)
+    pairs = as_work(base_max) * as_work(depot_max)
+    return finite_or_inf(
+        RUN_WORK + per_term * sum_terms(params) + DESIGN_WORK * designs + CHANNEL_PAIR_WORK * pairs
+    )
 
 
 def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> list[Check]:
