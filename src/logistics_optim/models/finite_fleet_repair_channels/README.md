@@ -1,0 +1,200 @@
+# Model 7: a finite fleet with finite repair channels at the base and the depot
+
+A fleet of `number_of_systems` (M) systems, each with one repairable LRU
+installed, `y` spare LRUs, and two workshops with a finite number of repair
+channels each: `c_B` at the base, `c_D` at the depot. A failed LRU goes to
+the base workshop or straight to the depot; the base sends on those it
+cannot fix. A system whose LRU has failed is down until a spare is
+available. Spares and channels both cost money, so a *design* is a choice
+of `(y, c_B, c_D)`, and the model finds the designs that buy the most
+availability for their cost. This file documents the code in this
+directory: how to use the schemas and what each function computes.
+
+Source: Gross, D., Miller, D. R. and Soland, R. M., *A Closed Queueing
+Network Model for Multi-Echelon Repairable Item Provisioning*, technical
+report T-446, The George Washington University, 1981. Section and page
+numbers below are the report's.
+
+Unlike Models 1 to 5, the fleet is finite (a system that is down generates
+no failures) and repair capacity is finite (an LRU can wait for a free
+channel), so the number of LRUs in repair is not Poisson. The model is a
+closed queueing network of three nodes: U (the systems, with M "servers"
+and the spares queued in front of them), B and D (the workshops). Its
+steady state has an exact product form, computed with Buzen's convolution
+algorithm.
+
+## What the code in this directory does
+
+- `schema.py` — `FiniteFleetRepairChannelsInput`, every rate and time in one
+  time unit (days, after `resolve()`):
+  - `number_of_systems` — M, the systems that should be operating.
+  - `failure_rate` — `mu_U`, the failure rate of the LRU on one operating
+    system. A system that is down does not fail.
+  - `share_to_base_repair` — `alpha`, the share of failed LRUs sent to the
+    base workshop; `1 - alpha` go straight to the depot.
+  - `share_base_repair_to_depot` — `beta`, the share of those sent to the
+    base that it cannot fix and sends on to the depot after its own repair
+    time.
+  - `base_mean_repair_time`, `depot_mean_repair_time` — `1 / mu_B`,
+    `1 / mu_D`, the mean time one channel takes over one LRU. Times are
+    exponential; transport is not modelled.
+  - `unit_cost`, `base_channel_cost`, `depot_channel_cost` — `k_y`, `k_B`,
+    `k_D`: a design costs `k_y y + k_B c_B + k_D c_D` (the objective (1)).
+  - `max_stock_level`, `max_base_channels`, `max_depot_channels` — the box
+    of designs searched: `0 <= y <= max_stock_level`,
+    `1 <= c_B <= max_base_channels`, `1 <= c_D <= max_depot_channels`.
+  - `item_name` — the LRU's label in tables and plots.
+- `raw_schema.py` — `FiniteFleetRepairChannelsRawInput` + `resolve()`: one
+  row (sheet `items`) with the same columns as the final input, except:
+  - the failure rate is given in any of Model 1's four ways
+    (`INPUT_PATHS`, the same: `arrival_rate`, or
+    `utilization_per_system` with `mtbr_hours`, or `mtbr_calendar_time`,
+    or `utilization_per_system` with `removals_per_1000_hours`). Each
+    gives the fleet's rate while every system operates; `failure_rate` is
+    that over `number_of_systems`, which is required here;
+  - each repair time has its own `_unit`;
+  - the three bounds may be left out. `default_bounds(raw)` then sets
+    `max_stock_level` to Model 1's horizon
+    (`default_max_stock_level`, `load + 10 sqrt(load) + 10`) on the repair
+    pipeline, and each workshop's channel bound to the same horizon on its
+    load, but at most `number_of_systems + max_stock_level`. A workshop's
+    load is the mean number of LRUs in repair there with every system
+    operating and a channel free for every LRU: base
+    `M mu_U alpha / mu_B`, depot `M mu_U (1 - alpha + alpha beta) / mu_D`;
+    the pipeline is their sum.
+  - `raw.precompute_checks()` — Model 1's record of which failure-rate
+    path was used (and a warning for another complete path more than 1%
+    away), then one `info` check for each bound that was left out, with
+    its value and why.
+- `compute.py`:
+  - `check_computable(params)` — `ValueError` when `share_to_base_repair`
+    is 0. The source's solution of its traffic equations divides by
+    `alpha`, so the model as published is not defined without base
+    repair. Every compute function below calls it first.
+  - `log_relative_utilizations(params)` — the logarithms of the source's
+    `x_U = mu_B / (mu_U alpha)`, `x_B = 1`,
+    `x_D = (1 - alpha + alpha beta) mu_B / (alpha mu_D)` (p. 10), the
+    solution of equations (6) with `x_B` fixed at 1. `log x_D` is `-inf`
+    when no LRU reaches the depot (`alpha = 1`, `beta = 0`).
+  - `expectations(params, weights, *, raised_precision=False)` — for
+    every design of the box, `E[w(n_U)]` for each named weight `w` (an
+    array of non-negative integers over `n_U = 0..M + max_stock_level`),
+    where `n_U` is the number of LRUs at node U: installed and operating,
+    or on the shelf. The arrays have shape (stock levels, base channels,
+    depot channels); a design with more channels at a workshop than
+    `M + y` is NaN. The steady-state probability of a state
+    `(n_U, n_B, n_D)` summing to `M + y` is (3):
+    `x_U^n_U / A_U(n_U) * x_B^n_B / A_B(n_B) * x_D^n_D / A_D(n_D) / G`,
+    with `A(n) = n!` below the node's channels and `c! c^(n - c)` from
+    them on (equation (5); node U has M channels). `G` is computed with
+    Buzen's convolution: U with D for each number of depot channels, then
+    that with B for each number of base channels and each `y`.
+    - In double precision every factor and partial sum is carried as its
+      natural logarithm and each sum is taken as its largest term times a
+      sum of ratios (log-sum-exp), so no term over- or underflows at any
+      fleet size; plain doubles would (the all-operating state alone
+      weighs `x_U^M / M!`). The results agree with 50-digit decimal
+      arithmetic to about 13 significant digits at a fleet of 400.
+    - `G` is formed as the sum over `n_U < M` plus the sum over
+      `n_U >= M`, so the share of the second is at most 1 as computed.
+    - With `raised_precision=True` the same convolution runs in
+      `DECIMAL_DIGITS` (50) decimal digits on the factors themselves
+      (Python's `Decimal` holds their range), with the results rounded to
+      doubles; it is about 20 times slower.
+  - `design_table(params, *, raised_precision=False)` — one row per
+    design of the box (with at most `M + y` channels at each workshop):
+    `item`, `stock_level` (`y`), `base_channels`, `depot_channels`,
+    `cumulative_cost`, `expected_backorders` (`E[(M - n_U)+]`, the
+    systems down for want of an LRU), `availability`
+    (`1 - expected_backorders / M`, the expected share of the fleet
+    operating: the source's constraint on the average number of operating
+    units, p. 14, over M) and `prob_all_operating` (`P(n_U >= M)`, the
+    source's A1, which it calls the availability).
+  - `efficient_designs(designs)` — the core table: the designs whose
+    expected backorders are below those of every design costing no more,
+    in order of cost, index `design` from 0. Of designs equal in both, the
+    one with the fewest spares, then base channels, is kept. It takes a
+    table of designs, not the schema, so the same function runs on designs
+    evaluated another way (a simulation).
+  - `analytic_efficient_designs(params, *, raised_precision=False)` —
+    `efficient_designs(design_table(params))`.
+  - `cheapest_designs(params, targets, *, systems_operating=None,
+    also_required=None, raised_precision=False)` — the source's own problem
+    (1)-(2), for several targets at once, one row per target: the
+    cheapest design of the box with `P(n_U >= systems_operating) >= target`
+    (M by default: A1) and `P(n_U >= k) >= A` for every `k: A` in
+    `also_required`. The source's second constraint A2,
+    `P(n_U >= 0.9 M) >= 0.98` (p. 16), is
+    `also_required={math.ceil(0.9 * M): 0.98}`. The box is searched whole
+    rather than with the source's Lawler-Bell implicit enumeration; the
+    optimum is the same, and of designs equal in cost the one most likely
+    to have `systems_operating` operating is returned. These designs need
+    not be in the core table: it is efficient in expected backorders,
+    which this probability does not follow.
+  - `basket_for_availability_targets(table, number_of_systems,
+    availability_targets)` — the cheapest efficient design reaching each
+    availability target, one row per target. It reads the table's
+    `availability` column; `number_of_systems` is only checked.
+  - `design_costs(params)` — the objective (1) for every design of the box.
+  - `table_rows(params)` — the number of designs in the box,
+    `sum over y of min(c_B max, M + y) * min(c_D max, M + y)`, in closed
+    form, which is the most rows the core table can have.
+  - `work(params, *, raised_precision=False)` — an upper bound, up to
+    constants measured on one machine, on the steps of
+    `analytic_efficient_designs`, in Model 1's unit: `sum_terms(params)`
+    (the terms of the convolutions, `3 c_D max ((N + 1)^2 + c_B max
+    (N + 1)(y max + 1))` with `N = M + y max`: three distinct sums per
+    design, the two halves of `G` and the backorders) at `LOG_TERM_WORK`
+    (0.012), or `DECIMAL_TERM_WORK` (0.2) at raised precision, plus `DESIGN_WORK`
+    (0.5) per design and `RUN_WORK` (2,000). Measured runs took 1.3 to 2.4
+    times less than it allows.
+  - `precompute(raw, params, *, raised_precision=False)` — the raw input's
+    `precompute_checks()` when there is a raw input; the source's `x`; an
+    `info` check when a channel bound exceeds M, saying that designs with
+    more than `M + y` channels at a workshop are left out (the extra
+    channels are never busy, so the same design with `M + y` costs less:
+    the source's bound, p. 14); an `info` check when no LRU reaches the
+    depot; and the arithmetic. Its own checks are all `info` (only a
+    disagreeing failure-rate path is a warning): the log-domain
+    arithmetic has no range to run out of.
+  - `postcheck(params, table, *, raised_precision=False)` — one `warning`
+    per column outside its range (`expected_backorders` in `[0, M]`,
+    `availability` and `prob_all_operating` in `[0, 1]`), suggesting raised
+    precision when computed in doubles; otherwise one `info` check. As
+    computed, `prob_all_operating` cannot exceed 1; the others can only by
+    rounding, when nearly the whole fleet is down.
+- `plots.py` — `plot_efficient_curve` (Model 1's, re-exported: cost vs.
+  expected backorders), `plot_designs` (spares, base channels and depot
+  channels of each efficient design vs. its cost) and `plot_availability`
+  (availability and the probability that every system operates vs. cost).
+- `example.py` — `EXAMPLE`: 24 aircraft, some 6.7 LRUs in repair with
+  ample channels, prices in the source's ratio 20:8:10; the one in
+  `examples/finite_fleet_repair_channels.xlsx`, and `SPEC.example`.
+- `__init__.py` — `SPEC`: `core_table` is `analytic_efficient_designs`;
+  the raw input is one sheet, `items`, with a single row.
+
+## Reading the result
+
+- The core table's designs are not nested: a dearer efficient design can
+  have fewer channels at one workshop than a cheaper one, when spending
+  shifts between spares and repair capacity.
+- Near the top of the box the expected backorders keep falling by amounts
+  of no practical meaning (`1e-21` and below); those rows are still
+  efficient in the model's terms.
+- The availability targets and the source's `prob_all_operating` targets
+  usually pick different designs: the first asks for systems operating on
+  average, the second for the whole fleet operating at once.
+
+## Checking against the source
+
+`tests/test_finite_fleet_repair_channels.py` checks every design of small
+boxes against the network's balance equations solved directly (no product
+form), the source's monotonicity theorem (p. 11) on every design, and
+reproduces Table 1 (p. 17): for M = 5, 10, 20 and 30 the cheapest designs
+`(c_B, c_D, y)` = (2, 2, 3), (3, 3, 5), (4, 6, 8) and (6, 8, 11), costing
+96, 154, 252 and 348, with A1 = .938, .926, .907 and .904. The table's A2
+column (.982, .988, .989) is `P(n_U >= ceil(0.9 M) - 1)`, one system fewer
+than the constraint stated on p. 16, and the optimum is the same under
+that reading. Taken as stated, `P(n_U >= ceil(0.9 M)) >= .98` is not met by
+Table 1's designs for M = 5, 10 and 20, and its optimum costs 126, 164 and
+260 instead.
