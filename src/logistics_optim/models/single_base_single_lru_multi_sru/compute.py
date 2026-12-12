@@ -14,6 +14,7 @@ from fractions import Fraction
 
 import pandas as pd
 
+from ...availability import insert_availability, single_lru_availability
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
@@ -486,20 +487,22 @@ def analytic_efficient_curve(
     params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False
 ) -> pd.DataFrame:
     """`efficient_curve(restricted_curves(params))`, at raised precision if
-    asked; `ValueError` before anything is computed if the input cannot be
+    asked, with `availability` when `number_of_systems` is given
+    (`single_lru_availability` of the LRU's expected backorders; an SRU
+    backorder delays a repair, it holds down no system of its own);
+    `ValueError` before anything is computed if the input cannot be
     (`check_computable`)."""
     check_computable(params)
-    return efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+    table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+    if params.number_of_systems is None:
+        return table
+    return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
 
 
-def basket_for_availability_targets(
-    table: pd.DataFrame,
-    number_of_systems: int,
-    availability_targets: list[float],
-) -> pd.DataFrame:
+def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
     """Model 1's function of the same name on the efficient-curve table,
     with its `stock_level` column renamed to `solution`: the cheapest
     computed solution meeting each target. Model 4 has a stock level per
     item instead (`stock_level_<item_name>`, `stock_level_<sru_name>`)."""
-    baskets = _basket_for_availability_targets(table, number_of_systems, availability_targets)
+    baskets = _basket_for_availability_targets(table, availability_targets)
     return baskets.rename(columns={"stock_level": "solution"})

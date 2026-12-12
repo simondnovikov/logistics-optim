@@ -1,4 +1,6 @@
 import heapq
+import itertools
+import math
 import random
 from decimal import localcontext
 
@@ -8,6 +10,7 @@ from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
 
+from logistics_optim.availability import aircraft_availability
 from logistics_optim.checks import out_of_range
 from logistics_optim.models.single_base_multi_lru import (
     LRUItem,
@@ -172,10 +175,129 @@ def test_basket_for_target_reused_from_model_1(params):
 def test_basket_for_availability_targets_renames_stock_level_to_step(params):
     params = params.model_copy(update={"number_of_systems": 40})
     table = analytic_efficient_solutions(params)
-    baskets = basket_for_availability_targets(table, number_of_systems=40, availability_targets=[0.9, 0.95])
+    baskets = basket_for_availability_targets(table, availability_targets=[0.9, 0.95])
     assert "step" in baskets.columns
     assert "stock_level" not in baskets.columns
     assert baskets["cumulative_cost"].is_monotonic_increasing
+
+
+def poisson_pmf(mean: float, k: int) -> float:
+    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
+
+
+def poisson_ebo(mean: float, s: int) -> float:
+    return sum((k - s) * poisson_pmf(mean, k) for k in range(s + 1, s + 80))
+
+
+def holes_distribution(mean: float, stock: int, systems: int) -> dict[int, float]:
+    """The probability of each set of systems (a bitmask) missing the item:
+    B = (X - stock)+ backorders for a Poisson X, put on min(B, systems)
+    systems chosen at random, one hole a system."""
+    masks: dict[int, float] = {}
+    for x in range(stock + 80):
+        holes = min(max(x - stock, 0), systems)
+        chosen = list(itertools.combinations(range(systems), holes))
+        for systems_hit in chosen:
+            mask = sum(1 << system for system in systems_hit)
+            masks[mask] = masks.get(mask, 0.0) + poisson_pmf(mean, x) / len(chosen)
+    return masks
+
+
+def systems_up_by_enumeration(params: SingleBaseMultiLRUInput, stock: dict[str, int]) -> float:
+    """The expected fraction of systems missing no item, every set of holes
+    of every item enumerated, the items' backorders independent."""
+    systems = params.number_of_systems
+    per_item = [
+        holes_distribution(item.arrival_rate * item.mean_repair_time, stock[item.item_name], systems)
+        for item in params.items
+    ]
+    up = 0.0
+    for combination in itertools.product(*(distribution.items() for distribution in per_item)):
+        missing = 0
+        probability = 1.0
+        for mask, p in combination:
+            missing |= mask
+            probability *= p
+        up += probability * (systems - missing.bit_count())
+    return up / systems
+
+
+def test_availability_is_the_expected_share_of_systems_missing_no_item():
+    params = SingleBaseMultiLRUInput(
+        items=[
+            LRUItem(item_name="engine", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=100.0, max_stock_level=5),
+            LRUItem(item_name="pump", arrival_rate=0.3, mean_repair_time=2.0, unit_cost=60.0, max_stock_level=5),
+            LRUItem(item_name="sensor", arrival_rate=2.0, mean_repair_time=0.2, unit_cost=20.0, max_stock_level=5),
+        ],
+        cost_cap=1000.0,
+        number_of_systems=3,
+    )
+    table = analytic_efficient_solutions(params)
+    assert len(table) > 10
+
+    for step, row in table.iterrows():
+        stock = {item.item_name: int(row[f"stock_level_{item.item_name}"]) for item in params.items}
+        enumerated = systems_up_by_enumeration(params, stock)
+        # the formula counts B / N empty slots of an item also where B > N; the enumeration cannot,
+        # so it is above the formula by at most each item's E[(B - N)+] / N
+        beyond = sum(
+            poisson_ebo(item.arrival_rate * item.mean_repair_time, stock[item.item_name] + 3) / 3
+            for item in params.items
+        )
+        assert -1e-12 <= enumerated - row["availability"] <= beyond + 1e-12, step
+        if beyond < 1e-13:
+            assert row["availability"] == pytest.approx(enumerated, abs=1e-12), step
+    # above 1 - EBO / N: two backorders on one system hold down one system
+    assert (table["availability"] >= 1 - table["expected_backorders"] / 3 - 1e-15).all()
+    assert table.loc[0, "availability"] > 1 - table.loc[0, "expected_backorders"] / 3 + 0.1
+
+
+def test_availability_is_left_out_without_a_fleet_size(params):
+    assert "availability" not in analytic_efficient_solutions(params).columns
+    assert "availability" not in efficient_solutions(item_tables(params), params.cost_cap).columns
+    with pytest.raises(ValueError, match="no availability column"):
+        basket_for_availability_targets(analytic_efficient_solutions(params), [0.9])
+
+
+def test_availability_lookups_read_the_availability_column(params):
+    params = params.model_copy(update={"number_of_systems": 5})
+    table = analytic_efficient_solutions(params)
+
+    baskets = basket_for_availability_targets(table, [0.5, 0.8, 0.9, 0.95, 0.99])
+
+    for target, basket in baskets.iterrows():
+        meeting = table[table["availability"] >= target]
+        assert basket["step"] == meeting.index[0]
+        assert basket["achieved_availability"] == table.loc[basket["step"], "availability"]
+    # the product is above 1 - EBO / N, so some target is met at an earlier step than that would give
+    by_ebo = [table.index[1 - table["expected_backorders"] / 5 >= target][0] for target in baskets.index]
+    assert (baskets["step"] <= by_ebo).all() and (baskets["step"] < by_ebo).any()
+
+
+def test_availability_is_blank_where_an_item_has_more_expected_backorders_than_systems(params):
+    # engine: lambda*T = 3 expected backorders with no stock, above 2 systems
+    params = params.model_copy(update={"number_of_systems": 2})
+    table = analytic_efficient_solutions(params)
+
+    blank = table["availability"].isna()
+    engine_short = table["stock_level_engine"].map(item_tables(params)["engine"]["expected_backorders"]) > 2
+    assert blank.tolist() == engine_short.tolist()
+    assert blank.iloc[0] and not blank.all()
+    checks = postcheck(params, table)
+    assert [check.level for check in checks] == ["info", "info"]
+    assert f"blank in {int(blank.sum())} of {len(table)} steps" in checks[1].finding
+    assert basket_for_availability_targets(table, [0.01]).iloc[0]["step"] > blank[blank].index[-1]
+
+
+def test_aircraft_availability_takes_each_item_to_its_quantity_per_system():
+    backorders = pd.DataFrame({"a": [1.0, 0.0, 5.0], "b": [0.5, 0.0, 0.0]})
+
+    availability = aircraft_availability(backorders, 2, {"a": 2})
+
+    assert availability.iloc[0] == pytest.approx((1 - 1.0 / 4) ** 2 * (1 - 0.5 / 2))
+    assert availability.iloc[1] == 1.0
+    assert math.isnan(availability.iloc[2])
+    assert availability.name == "availability"
 
 
 def test_rejects_duplicate_item_names():
@@ -500,7 +622,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     )
     params = resolve(raw)
     table = analytic_efficient_solutions(params)
-    baskets = basket_for_availability_targets(table, number_of_systems=40, availability_targets=[0.80, 0.90, 0.95])
+    baskets = basket_for_availability_targets(table, availability_targets=[0.80, 0.90, 0.95])
 
     output_dir = write_end_to_end_outputs(
         "single_base_multi_lru",

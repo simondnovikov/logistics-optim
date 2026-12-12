@@ -27,8 +27,8 @@ SRUs' arrival rates:
 - `cost_cap` — only solutions costing at most this are computed.
 - `approximation` — `vari-metric` (default) or `metric`: the distribution
   taken for the number of LRUs in repair (see `lru_table`).
-- `number_of_systems` — optional fleet size, used only by
-  availability-target lookups.
+- `number_of_systems` — optional fleet size, used only for the
+  `availability` column and its target lookups.
 
 ## Raw input (`raw_schema.py`)
 
@@ -160,11 +160,19 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
   them, a vertex or on an edge (Model 3's `southwest_boundary`).
 - `analytic_efficient_curve(params, *, raised_precision=False)` —
   `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
-  It has every computed solution, not only the efficient ones.
+  It has every computed solution, not only the efficient ones. With
+  `number_of_systems` it also has `availability`, right after
+  `expected_backorders`: `1 - expected_backorders / number_of_systems`
+  (`logistics_optim.availability.single_lru_availability`), from the
+  LRU's backorders only. That is the expected fraction of systems up,
+  because a system carries one LRU: every LRU backorder holds down a
+  system of its own, while an SRU backorder delays the repair of an LRU
+  and holds down no system itself. It is below zero where the LRU's
+  expected backorders exceed the fleet, which the pipelines,
+  infinite-source, allow.
 - `basket_for_target` — re-exported unchanged from Model 1.
-- `basket_for_availability_targets(table, number_of_systems,
-  availability_targets)` — Model 1's function of the same name on the full
-  table, with availability counted from the LRU's expected backorders and
+- `basket_for_availability_targets(table, availability_targets)` — Model
+  1's function of the same name on the full table's `availability`, with
   its `stock_level` column renamed to `solution`: for each target, the
   cheapest computed solution that meets it, which need not be efficient.
 

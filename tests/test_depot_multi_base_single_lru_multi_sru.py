@@ -378,7 +378,7 @@ def test_example_needs_stock_at_the_depot_every_base_and_of_every_sru_for_the_lo
     params = resolve(EXAMPLE)
     table = analytic_efficient_curve(params)
 
-    lowest = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.80]).iloc[0]
+    lowest = basket_for_availability_targets(table, [0.80]).iloc[0]
 
     assert table.loc[0, "expected_backorders"] / EXAMPLE.number_of_systems > 0.2
     for column in ["stock_level_depot", "stock_level_north", "stock_level_south", "stock_level_east"]:
@@ -388,15 +388,26 @@ def test_example_needs_stock_at_the_depot_every_base_and_of_every_sru_for_the_lo
 
 
 def test_availability_baskets_are_the_cheapest_solution_meeting_each_target():
-    params = small(cost_cap=12.0)
+    params = small(cost_cap=12.0).model_copy(update={"number_of_systems": 10})
     table = analytic_efficient_curve(params)
 
-    baskets = basket_for_availability_targets(table, 10, [0.8, 0.9, 0.95])
+    baskets = basket_for_availability_targets(table, [0.8, 0.9, 0.95])
 
     for target, basket in baskets.iterrows():
         meeting = table[table["expected_backorders"] <= (1 - target) * 10]
         assert basket["cumulative_cost"] == meeting["cumulative_cost"].min()
         assert basket["solution"] == meeting.index[0]
+        assert basket["achieved_availability"] == table.loc[basket["solution"], "availability"]
+
+
+def test_availability_counts_every_base_backorder_against_the_whole_fleet():
+    params = small(cost_cap=12.0).model_copy(update={"number_of_systems": 3})
+
+    table = analytic_efficient_curve(params)
+
+    for solution, row in table.iterrows():
+        assert row["availability"] == pytest.approx(1 - direct_ebo(params, stock_of(row, params)) / 3, rel=1e-9), solution
+    assert "availability" not in analytic_efficient_curve(small(cost_cap=12.0)).columns
 
 
 def test_raised_precision_agrees_with_doubles():
@@ -788,7 +799,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     params = resolve(raw_input)
     table = analytic_efficient_curve(params)
     baskets = basket_for_availability_targets(
-        table, number_of_systems=raw_input.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+        table, availability_targets=[0.80, 0.90, 0.95]
     )
     step_2 = depot_solutions(params)
 

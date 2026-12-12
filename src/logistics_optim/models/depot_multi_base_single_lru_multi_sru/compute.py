@@ -14,6 +14,7 @@ from decimal import Decimal
 import numpy as np
 import pandas as pd
 
+from ...availability import insert_availability, single_lru_availability
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
@@ -706,7 +707,12 @@ def analytic_efficient_curve(
     params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False
 ) -> pd.DataFrame:
     """Step 3's convex hull: Model 4's `efficient_curve(restricted_curves(params))`,
-    at raised precision if asked; `ValueError` before anything is computed
-    if the input cannot be (`check_computable`)."""
+    at raised precision if asked, with `availability` when
+    `number_of_systems` is given (`single_lru_availability` of the bases'
+    expected backorders (5.6) over the whole fleet); `ValueError` before
+    anything is computed if the input cannot be (`check_computable`)."""
     check_computable(params)
-    return efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+    table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
+    if params.number_of_systems is None:
+        return table
+    return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))

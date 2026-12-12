@@ -12,7 +12,9 @@ computes.
   (`c_j`), `max_stock_level`) — the same fields as Model 1's final schema,
   minus `number_of_systems` (that's shared, not per-item). `SingleBaseMultiLRUInput`:
   `items` (>= 2 LRUs, unique `item_name`s), `cost_cap` (`C^max`, stops the
-  allocation algorithm), and an optional shared `number_of_systems`.
+  allocation algorithm), and an optional shared `number_of_systems`, the
+  systems that each carry one unit of every item; the allocation does not
+  use it, only the `availability` column and its target lookups.
 - `raw_schema.py` — `SingleBaseMultiLRURawInput` + `resolve()`: `items` is a
   list of Model 1's own `SingleBaseSingleLRURawInput` (one per LRU) — reuses
   its arrival-rate derivation and unit conversion unchanged, once per item.
@@ -34,12 +36,15 @@ computes.
   - `postcheck(params, table, *, raised_precision=False)` — a `warning`
     for each sign of double rounding residue: a running total of
     `expected_backorders` below zero or going up, a negative
-    `marginal_value` (the paper's quotients are positive). It suggests
+    `marginal_value` (the paper's quotients are positive), an
+    `availability` outside [0, 1] (above 1 where an item's expected
+    backorders came out below zero). It suggests
     raised precision when the tables were computed in doubles; `info`
     otherwise. It does
     not see a running total that is wrong but still positive: at the
     default lengths it can end near `1e-13` where the true value is far
-    smaller.
+    smaller. When `availability` is NaN at some steps (below), one more
+    `info` check says at how many.
   - `table_rows(params, *, raised_precision=False)` — the most rows
     `analytic_efficient_solutions` can have, without computing it: step 0,
     and at most one step per stock level of every item and at most
@@ -69,12 +74,16 @@ computes.
       purchases has at most the budget less the k cheapest units' cost
       left. Models 4 and 5 use it for work that grows with what an SRU
       solution leaves of the cap.
-  - `efficient_solutions(item_tables, cost_cap)` — the core Marginal
-    Allocation Algorithm. Takes tables directly (not the schema), so the
-    same function runs on analytic or simulated item tables. Returns one row
-    per step: `item_purchased`, `marginal_value` (the canceled quotient),
-    `cumulative_cost`, `expected_backorders`, and one
-    `stock_level_<item_name>` column per item. `expected_backorders` is
+  - `efficient_solutions(item_tables, cost_cap, number_of_systems=None)` —
+    the core Marginal Allocation Algorithm. Takes tables directly (not the
+    schema), so the same function runs on analytic or simulated item
+    tables. Returns one row per step: `item_purchased`, `marginal_value`
+    (the canceled quotient), `cumulative_cost`, `expected_backorders`, and
+    one `stock_level_<item_name>` column per item; with
+    `number_of_systems`, also `availability` right after
+    `expected_backorders` (`step_availability`), which the allocation
+    itself does not read. Models 3 to 5 call it over their bases' or SRUs'
+    tables without `number_of_systems`. `expected_backorders` is
     accumulated step by step from the items' total (Step 2), in the
     arithmetic of the tables' values. From double tables it carries a
     rounding error that grows with that total and with the number of items
@@ -82,16 +91,40 @@ computes.
     end slightly below zero; from the `Decimal` tables of
     `item_tables(raised_precision=True)` it is kept in 50 digits. The
     returned table holds doubles either way.
+  - `step_availability(item_tables, table, number_of_systems)` — the
+    availability at each step of an `efficient_solutions` table: each
+    item's `expected_backorders` at its stock in that step, read from its
+    table, put through `logistics_optim.availability.aircraft_availability`,
+    the Aircraft Availability Model's product (O'Malley 1983, equations
+    (2.1) and (2.5); Sherbrooke's form)
+    `prod_j (1 - EBO_j(s_j) / (N * Z_j)) ** Z_j` with `N =
+    number_of_systems` and every `Z_j = 1`. The step's
+    `expected_backorders` is not enough: two backorders on the same system
+    hold down one system, so `1 - expected_backorders / number_of_systems`
+    would understate the systems up, and the product is at or above it.
+    The formula assumes each item's backorders are spread at random over
+    the systems, independently of the other items' (as the items'
+    pipelines are), and that no part is moved from one system to another
+    (no cannibalization). It does not come from Section 2 of the paper,
+    whose allocation minimizes the total expected backorders: the
+    allocation is the paper's, and the column only evaluates its steps.
+    Where some item's expected backorders exceed `number_of_systems`, its
+    factor `1 - EBO_j / N`, the probability that a system has the item,
+    would be negative (and two such factors would make a positive product
+    of them): the availability is NaN there. Those steps are the first
+    ones, as an item's expected backorders only fall with its stock, and
+    no availability target is met at them.
   - `analytic_efficient_solutions(params, *, raised_precision=False)` —
     convenience wrapper: `efficient_solutions(item_tables(params,
-    raised_precision=...), params.cost_cap)`.
+    raised_precision=...), params.cost_cap, params.number_of_systems)`.
   - `optimal_solution(table, backorder_cost)` — the efficient solution for a
     given cost-per-shortage `q`.
   - `basket_for_target` — re-exported unchanged from Model 1 (generic over
     `expected_backorders`/`cumulative_cost` columns).
-  - `basket_for_availability_targets` — Model 1's function of the same name,
-    with its output's `stock_level` column renamed to `step` (Model 2 has no
-    single scalar stock level; see the per-item columns on `table` instead).
+  - `basket_for_availability_targets(table, availability_targets)` — Model
+    1's function of the same name on the table's `availability`, with its
+    output's `stock_level` column renamed to `step` (Model 2 has no single
+    scalar stock level; see the per-item columns on `table` instead).
 - `plots.py` — `plot_efficient_curve` re-exported unchanged from Model 1;
   `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
   cost, showing how the algorithm spreads the budget across items.

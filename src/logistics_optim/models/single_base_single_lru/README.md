@@ -10,7 +10,8 @@ use the schemas and what each function computes.
   defects per time unit), `mean_repair_time` (`T`), `unit_cost` (`c`),
   `max_stock_level` (how far to tabulate the stock level `s`), `item_name`,
   and an optional `number_of_systems` (fleet size — not used by the
-  recursion itself, only by availability-target lookups below).
+  recursion itself, only for the `availability` column and its target
+  lookups below).
 - `raw_schema.py` — `SingleBaseSingleLRURawInput` + `resolve()`: lets an
   organization supply the arrival rate in any of four ways
   (`INPUT_PATHS`), with per-field time units normalized via
@@ -40,7 +41,17 @@ use the schemas and what each function computes.
     `backorder_variance`, cost) for `s = 0..max_stock_level`, one row per
     stock level. Because each row `s` differs from row `s-1` by exactly one
     purchased unit, this table also *is* the purchase order/cumulative-cost
-    table. **Range and precision:** the recursion starts from
+    table. With `number_of_systems` it also has `availability`, right after
+    `expected_backorders`: `1 - expected_backorders / number_of_systems`
+    (`logistics_optim.availability.single_lru_availability`, in the
+    table's arithmetic). That is the expected fraction of systems up, not
+    waiting for a spare, because each system has one unit of the LRU
+    installed: a backorder is an empty slot, and with one slot per system
+    every backorder holds down a system of its own. The pipeline is
+    Poisson, with no limit on the units in it, so the expected backorders
+    can exceed `number_of_systems` (at `s` below `lambda * T -
+    number_of_systems`, roughly), and the availability is then below zero.
+    Without `number_of_systems` the column is left out. **Range and precision:** the recursion starts from
     `exp(-arrival_rate * mean_repair_time)`.
     - Up to a product of `RAISED_PRECISION_ABOVE` (500) the recursion runs
       in doubles; its starting value stays a normal double up to about 708,
@@ -115,10 +126,13 @@ use the schemas and what each function computes.
     level for a given cost-per-spare vs. cost-per-shortage tradeoff.
   - `basket_for_target(table, *, target_ebo=None, budget=None)` — cheapest
     row meeting an absolute expected-backorders target and/or a budget cap.
-  - `basket_for_availability_targets(table, number_of_systems,
-    availability_targets)` — the same idea in fleet-availability terms
-    (`availability = 1 - expected_backorders(s) / number_of_systems`), for
-    several targets at once (e.g. 80/90/95%).
+  - `basket_for_availability_targets(table, availability_targets)` — the
+    same idea in fleet-availability terms, for several targets at once (e.g.
+    80/90/95%): for each, the first row whose `availability` is at least
+    the target, with that value as `achieved_availability`. It works on any
+    table with `availability` and `cumulative_cost` columns in order of
+    cost, which is how the other models reuse it; `ValueError` for a table
+    without `availability` or a target no row reaches.
 - `plots.py` — `plot_efficient_curve` (cost vs. expected backorders, the
   classic METRIC tradeoff curve) and `plot_metrics_vs_stock` (`p`,
   `shortage_prob`, `expected_backorders`, `backorder_variance` vs. `s`,

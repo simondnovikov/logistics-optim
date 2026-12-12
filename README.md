@@ -28,9 +28,10 @@ rows = spec.table_rows(params)             # size of the table, before computing
 work = spec.work(params)                   # at most how many steps computing it takes, before doing so;
                                            # raised_precision=True likewise
 before = spec.precompute(raw, params)      # how it will be computed; ValueError if it cannot be
-table = spec.core_table(params)            # has cumulative_cost, expected_backorders
+table = spec.core_table(params)            # has cumulative_cost, expected_backorders and,
+                                           # when params.number_of_systems is given, availability
 after = spec.postcheck(params, table)      # what the table shows that its reader has to know
-baskets = spec.availability_baskets(table, 40, [0.80, 0.90, 0.95])
+baskets = spec.availability_baskets(table, [0.80, 0.90, 0.95])
 figures = {name: plot(table) for name, plot in spec.plots.items()}
 ```
 
@@ -73,6 +74,50 @@ Every model records what it decides and finds, as `logistics_optim.checks.Check`
 
 Whoever shows a table should show the `warning`-level checks with it.
 `checks_frame(checks)` turns the record into a `DataFrame`.
+
+## Availability
+
+A model's availability is the expected fraction of systems that are up:
+not waiting for any part. Every model's core table has it as an
+`availability` column, computed by the model's own formula, when the
+input gives `number_of_systems`. Without a fleet size there is no
+availability, and the column is left out rather than filled with NaN, so
+that a NaN in it always means what Model 2's does (below).
+`availability_baskets(table, targets)` reads the column: for each target,
+the first (cheapest) row whose availability is at least the target, with
+that availability as `achieved_availability`. It raises `ValueError` for a
+table without the column, or when no row reaches a target.
+
+- **Models 1, 3, 4 and 5** have one LRU installed once on every system, so
+  every backorder is an empty slot on a system of its own and
+  `availability = 1 - expected_backorders / number_of_systems` exactly
+  (`logistics_optim.availability.single_lru_availability`). In Models 3
+  and 5 `expected_backorders` is the bases' backorders added up and
+  `number_of_systems` the whole fleet; in Models 4 and 5 an SRU backorder
+  delays a repair and holds down no system of its own. The models'
+  pipelines are infinite-source (Poisson or negative binomial), so the
+  expected backorders can exceed `number_of_systems`, and the availability
+  is then below zero.
+- **Model 2** has several LRUs on every system, and two backorders on the
+  same system hold down one system, so `1 - expected_backorders /
+  number_of_systems` would understate it. Its availability is the Aircraft
+  Availability Model's (O'Malley, T. J., *The Aircraft Availability Model:
+  Conceptual Framework and Mathematics*, LMI, 1983, DTIC ADA132927,
+  equations (2.1) and (2.5); Sherbrooke's form):
+  `prod_j (1 - EBO_j(s_j) / (N * Z_j)) ** Z_j` over the items j, with
+  `N = number_of_systems` and `Z_j = 1`, one unit of every item on every
+  system (`logistics_optim.availability.aircraft_availability`, which
+  takes other `Z_j` too). It assumes each item's backorders are spread at
+  random over the systems, independently of the other items' (the items'
+  pipelines are independent), and that no part is moved from one system
+  to another (no cannibalization). It is not from the source of Model 2's
+  allocation, which minimizes the total expected backorders and is
+  unchanged: the column is computed from the allocation's steps
+  afterwards. Where some item's expected backorders exceed
+  `number_of_systems`, the formula's factor `1 - EBO_j / N`, the
+  probability that a system has that item, would be negative, and a
+  product of two negative factors positive: the availability is NaN
+  there, and `postcheck` records those steps as `info`.
 
 ## Filling in a workbook by hand
 

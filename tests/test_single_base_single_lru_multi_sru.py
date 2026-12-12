@@ -361,7 +361,7 @@ def test_example_needs_stock_of_the_lru_and_every_sru_for_the_lowest_target():
     params = resolve(EXAMPLE)
     table = analytic_efficient_curve(params)
 
-    lowest = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.80]).iloc[0]
+    lowest = basket_for_availability_targets(table, [0.80]).iloc[0]
 
     assert lowest["stock_level_engine"] > 0
     assert all(lowest[f"stock_level_{sru.sru_name}"] > 0 for sru in params.srus)
@@ -371,12 +371,14 @@ def test_availability_baskets_are_the_cheapest_solution_meeting_each_target():
     params = resolve(EXAMPLE)
     table = analytic_efficient_curve(params)
 
-    baskets = basket_for_availability_targets(table, 24, [0.8, 0.9, 0.95])
+    baskets = basket_for_availability_targets(table, [0.8, 0.9, 0.95])
 
+    assert (table["availability"] == 1 - table["expected_backorders"] / 24).all()
     for target, row in baskets.iterrows():
         meets = table[1 - table["expected_backorders"] / 24 >= target]
         assert row["solution"] == meets.index[0]
         assert row["cumulative_cost"] == meets["cumulative_cost"].min()
+        assert row["achieved_availability"] == table.loc[row["solution"], "availability"]
     assert "stock_level" not in baskets.columns
     assert baskets["cumulative_cost"].is_monotonic_increasing
 
@@ -679,7 +681,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     params = resolve(raw_input)
     table = analytic_efficient_curve(params)
     baskets = basket_for_availability_targets(
-        table, number_of_systems=raw_input.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+        table, availability_targets=[0.80, 0.90, 0.95]
     )
     lowest_step = int(baskets["sru_step"].iloc[0])
 

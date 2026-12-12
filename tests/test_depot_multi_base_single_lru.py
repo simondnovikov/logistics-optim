@@ -349,7 +349,7 @@ def test_example_needs_stock_at_the_depot_and_every_base_for_the_lowest_target()
     params = resolve(EXAMPLE)
     table = analytic_efficient_curve(params)
 
-    lowest = basket_for_availability_targets(table, EXAMPLE.number_of_systems, [0.80]).iloc[0]
+    lowest = basket_for_availability_targets(table, [0.80]).iloc[0]
 
     assert lowest["stock_level_depot"] > 0
     assert all(lowest[f"stock_level_{base.base_name}"] > 0 for base in params.bases)
@@ -360,13 +360,27 @@ def test_availability_baskets_are_the_cheapest_total_stock_meeting_each_target()
     params = resolve(EXAMPLE)
     table = analytic_efficient_curve(params)
 
-    baskets = basket_for_availability_targets(table, 36, [0.8, 0.9, 0.95])
+    baskets = basket_for_availability_targets(table, [0.8, 0.9, 0.95])
 
     for target, row in baskets.iterrows():
         meets = table[1 - table["expected_backorders"] / 36 >= target]
         assert row["total_stock"] == meets.index[0]
+        assert row["achieved_availability"] == table.loc[row["total_stock"], "availability"]
     assert "stock_level" not in baskets.columns
     assert baskets["cumulative_cost"].is_monotonic_increasing
+
+
+@pytest.mark.parametrize("approximation", ["metric", "vari-metric"])
+def test_availability_counts_every_base_backorder_against_the_whole_fleet(approximation):
+    params = small(approximation, cost_cap=12.0).model_copy(update={"number_of_systems": 3})
+
+    table = analytic_efficient_curve(params)
+
+    for total, row in table.iterrows():
+        depot_stock = int(row["stock_level_depot"])
+        bases = sum(direct_base_ebo(params, depot_stock, b, row[f"stock_level_{b.base_name}"]) for b in params.bases)
+        assert row["availability"] == pytest.approx(1 - bases / 3, rel=1e-9, abs=1e-12), total
+    assert "availability" not in analytic_efficient_curve(small(approximation)).columns
 
 
 def test_raised_precision_agrees_with_doubles():
@@ -611,7 +625,7 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     params = resolve(raw_input)
     table = analytic_efficient_curve(params)
     baskets = basket_for_availability_targets(
-        table, number_of_systems=raw_input.number_of_systems, availability_targets=[0.80, 0.90, 0.95]
+        table, availability_targets=[0.80, 0.90, 0.95]
     )
     lowest_depot_stock = int(baskets["stock_level_depot"].iloc[0])
 
