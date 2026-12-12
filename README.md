@@ -98,21 +98,25 @@ steps of an allocation by total expected backorders, not every stock.
   and 5 `expected_backorders` is the bases' backorders added up and
   `number_of_systems` the whole fleet; in Models 4 and 5 an SRU or depot
   backorder delays resupply and holds down no system of its own.
-  - This is the share of systems up under the models' infinite-source
-    assumption: the pipelines (Poisson or negative binomial) have no limit
-    on the units in them, so the backorders B can exceed the systems N
-    they hold down, and the formula counts each of them as a system down.
-    The share of systems up in the same pipeline, counting at most N of
-    them down, is `1 - E[min(B, N)] / N`, above the formula wherever B can
-    exceed N. Model 1 at `lambda * T = 3`, N = 2, no stock: -0.50 against
-    0.124.
+  - The formula counts every backorder as a system down, so it is the
+    share of systems up only when the backorders B never exceed the
+    systems N. The pipelines (Poisson or negative binomial) have no limit
+    on the units in them, so B can exceed N at every stock level, and the
+    column is below the share of systems up in the same pipeline,
+    `1 - E[min(B, N)] / N`, on every row. The gap shrinks as N grows
+    relative to the pipeline. Model 1 at `lambda * T = 3`, N = 2: -0.50
+    against 0.124 with no stock, 0.376 against 0.535 at s = 2; a 70%
+    target is found at s = 4, where the share of systems up reaches it at
+    s = 3. At `lambda * T = 20`, N = 40 the gap is about 1e-6 with no
+    stock.
   - In Models 3 and 5 the limit is per base: a base's backorders hold down
-    only that base's systems. A base of 2 systems with a pipeline of mean
+    only that base's systems, so the gap is set by each base's fleet. A base of 2 systems with a pipeline of mean
     3 and no stock, in a fleet of 100 whose other bases have none, gives
     0.970 against 0.982. The bases' own fleet sizes are not kept after
     `resolve()`, so the table cannot show where this happens.
   - The values are kept as the model gives them. Where the column is below
-    zero, `postcheck` adds a `warning`.
+    zero, `postcheck` adds a `warning`; elsewhere the gap is not warned
+    about.
 - **Model 2** has several LRUs on every system, and two backorders on the
   same system hold down one system, so `1 - expected_backorders /
   number_of_systems` would understate the systems up. Its availability is

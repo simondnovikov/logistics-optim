@@ -21,13 +21,14 @@ def single_lru_availability(expected_backorders: pd.Series, number_of_systems: i
     """`1 - expected_backorders / number_of_systems`, in the arithmetic of
     `expected_backorders` (`Decimal`s in the active decimal context). With
     one unit of a single LRU installed on each system, a backorder is an
-    empty slot on a system of its own, so under the sources'
-    infinite-source assumption (a pipeline with no limit on the units in
-    it) this is the expected fraction of systems up. It counts every
-    backorder as a system down, also those beyond the systems there are to
-    hold down: wherever the backorders can exceed them it is below the
-    share of systems up, `1 - E[min(B, N)] / N`, and it falls below zero
-    where the expected backorders exceed `number_of_systems`."""
+    empty slot on a system of its own, and this counts every backorder as
+    a system down. That is the share of systems up only when the
+    backorders B never exceed the N systems. The models' pipelines (Poisson
+    or negative binomial) have no limit on the units in them, so B can
+    exceed N at every stock level, and this is below the share of systems
+    up in the same pipeline, `1 - E[min(B, N)] / N`, on every row; the gap
+    shrinks as N grows relative to the pipeline. It falls below zero where
+    the expected backorders exceed `number_of_systems`."""
     return (1 - expected_backorders / number_of_systems).rename("availability")
 
 
@@ -53,12 +54,14 @@ def below_zero_checks(table: pd.DataFrame, item: str) -> list[Check]:
             "postcheck",
             item,
             f"availability is below 0 in {len(below)} of {len(values)} rows, the first at "
-            f"{table.index.name or 'row'} {below.index[0]}, the lowest {float(below.min())!r}: the expected "
+            f"{table.index.name or 'row'} {below.index[0]}, the lowest {float(below.min()):.4g}: the expected "
             "backorders exceed number_of_systems there.",
             "The model's pipeline has no limit on the units in it, so its backorders can exceed the systems they "
             "hold down, and 1 - expected_backorders / number_of_systems counts each of them as a system down. "
-            "The values are kept as the model gives them: they understate the share of systems up, there and "
-            "wherever the backorders can exceed the systems, and meet no availability target.",
+            "The values are kept as the model gives them; they meet no availability target. The share of "
+            "systems up is higher than this column, there and, by less, on every other row: a model whose "
+            "pipeline cannot hold more units than the fleet (a finite-fleet model, such as the catalogue's "
+            "Model 7) counts it exactly.",
             "warning",
         )
     ]

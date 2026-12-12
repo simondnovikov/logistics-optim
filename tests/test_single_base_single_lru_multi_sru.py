@@ -413,6 +413,7 @@ def test_raised_precision_removes_the_residue_of_deep_sru_stocks():
 
     # the example's cheapest row has more expected backorders than systems
     assert doubles[-1].finding.startswith("availability is below 0 in 1 of ")
+    assert "the lowest -0.02:" in doubles[-1].finding
     doubles = doubles[:-1]
     assert [check.level for check in doubles] == ["warning", "warning"]
     assert all(check.suggests_raised_precision for check in doubles)

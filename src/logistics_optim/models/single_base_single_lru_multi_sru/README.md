@@ -166,11 +166,12 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
   (`logistics_optim.availability.single_lru_availability`), from the
   LRU's backorders only: a system carries one LRU, so every LRU backorder
   is an empty slot on a system of its own, while an SRU backorder delays
-  the repair of an LRU and holds down no system itself. Under the
-  source's infinite-source assumption this is the expected fraction of
-  systems up; where the LRU's backorders can exceed the systems the
-  formula still counts each as a system down, and is below the share of
-  systems up (as in Model 1). It is below zero where the expected
+  the repair of an LRU and holds down no system itself. The formula counts
+  every LRU backorder as a system down, which is the share of systems up
+  only when they never exceed the systems; the LRU's pipeline has no limit
+  on the units in it, so they can at every stock, and the column is below
+  the share of systems up on every row, by less as the fleet grows
+  relative to the pipeline (as in Model 1). It is below zero where the expected
   backorders exceed the fleet; `postcheck` warns there and keeps the
   values.
 - `basket_for_target` — re-exported unchanged from Model 1.

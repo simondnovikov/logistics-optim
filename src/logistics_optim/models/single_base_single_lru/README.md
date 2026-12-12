@@ -45,13 +45,14 @@ use the schemas and what each function computes.
     `expected_backorders`: `1 - expected_backorders / number_of_systems`
     (`logistics_optim.availability.single_lru_availability`, in the
     table's arithmetic). Each system has one unit of the LRU installed, so a
-    backorder is an empty slot on a system of its own, and under the
-    source's infinite-source assumption this is the expected fraction of
-    systems up. The pipeline is Poisson, with no limit on the units in it,
-    so the backorders B can exceed the N systems: the formula counts each
-    of them as a system down, and so is below the share of systems up
-    counting at most N, `1 - E[min(B, N)] / N`, wherever that can happen
-    (at `lambda * T = 3`, N = 2, s = 0: -0.50 against 0.124). It is below
+    backorder is an empty slot on a system of its own, and the formula
+    counts every backorder as a system down. That is the share of systems
+    up only when the backorders B never exceed the N systems. The pipeline
+    is Poisson, with no limit on the units in it, so B can exceed N at
+    every `s`, and the column is below the share of systems up counting at
+    most N, `1 - E[min(B, N)] / N`, on every row, by less as N grows
+    relative to `lambda * T` (at `lambda * T = 3`, N = 2: -0.50 against
+    0.124 at s = 0, 0.376 against 0.535 at s = 2). It is below
     zero where the expected backorders exceed `number_of_systems` (at `s`
     below `lambda * T - number_of_systems`, roughly); `postcheck` warns
     there and keeps the values. Without `number_of_systems` the column is

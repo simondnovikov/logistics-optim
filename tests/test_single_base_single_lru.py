@@ -400,7 +400,8 @@ def test_postcheck_warns_where_availability_is_below_zero_and_keeps_the_values(p
     in_range, below = checks
     assert in_range.level == "info" and in_range.finding == "Every value but availability is within its valid range."
     assert below.level == "warning" and not below.suggests_raised_precision
-    assert below.finding.startswith("availability is below 0 in 2 of 21 rows, the first at stock_level 0")
+    assert below.finding.startswith("availability is below 0 in 2 of 21 rows, the first at stock_level 0, the lowest -0.5:")
+    assert "finite-fleet model" in below.decision
     assert table.loc[0, "availability"] == pytest.approx(1 - 3 / 2)
     roomy = params.model_copy(update={"number_of_systems": 4})
     assert [check.finding for check in postcheck(roomy, backorder_table(roomy))] == [

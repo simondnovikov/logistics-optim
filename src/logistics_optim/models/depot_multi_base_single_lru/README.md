@@ -136,13 +136,14 @@ sum.
   number_of_systems`, the bases' backorders added up over the whole fleet
   (`logistics_optim.availability.single_lru_availability`). A system
   carries one LRU and waits only for a spare at its own base, so every
-  base backorder is an empty slot on a system of that base, and under the
-  source's infinite-source assumption this is the expected fraction of
-  systems up. A base's backorders can exceed its own systems, though, and
-  the formula still counts each as a system down: it is then below the
-  share of systems up (a base of 2 systems with a pipeline of mean 3 and
-  no stock, in a fleet of 100 whose other bases have no backorders: 0.970
-  against 0.982). The bases' own fleet sizes are not kept after
+  base backorder is an empty slot on a system of that base, and the
+  formula counts every one as a system down. That is the share of systems
+  up only when no base's backorders exceed its own systems. The bases'
+  pipelines have no limit on the units in them, so they can at every
+  stock, and the column is below the share of systems up on every row, by
+  less as each base's fleet grows relative to its pipeline (a base of 2
+  systems with a pipeline of mean 3 and no stock, in a fleet of 100 whose
+  other bases have no backorders: 0.970 against 0.982). The bases' own fleet sizes are not kept after
   `resolve()`, so the table cannot show where this happens. It is below
   zero where the expected backorders exceed the whole fleet; `postcheck`
   warns there and keeps the values.
