@@ -51,7 +51,8 @@ class SingleBaseSingleLRUMultiSRUInput(BaseModel):
         gt=0,
         description=(
             "Fleet size the LRU is installed across. Not used by the computation itself; with it, the table's "
-            "availability column, 1 - expected backorders / number_of_systems, read by availability-target lookups."
+            "availability column, the expected share of systems up, 1 - E[min(B, number_of_systems)] / number_of_systems "
+            "for the backorders B, read by availability-target lookups."
         ),
     )
 

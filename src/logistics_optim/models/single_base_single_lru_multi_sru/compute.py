@@ -15,10 +15,10 @@ from fractions import Fraction
 import pandas as pd
 
 from ...availability import (
-    below_zero_checks,
+    availability_findings,
     in_range_check,
-    insert_availability,
-    single_lru_availability,
+    share_up_availability,
+    systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru.compute import (
@@ -35,6 +35,7 @@ from ..single_base_multi_lru.compute import (
     sum_over_states,
 )
 from ..single_base_single_lru.compute import (
+    AVAILABILITY_ROW_WORK,
     DECIMAL_DIGITS,
     DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
@@ -105,6 +106,8 @@ POINT_WORK = 3.0
 POINT_SRU_WORK = 0.5
 # and of a run however small
 RUN_WORK = 3000.0
+# and of one curve's availability beyond its rows (Model 1's `AVAILABILITY_ROW_WORK`)
+AVAILABILITY_CURVE_WORK = 100.0
 
 
 def step_1_work(params: SingleBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:
@@ -132,12 +135,19 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
     raised_precision=raised_precision)` takes, known without running it:
     `step_1_work`, then for each SRU solution `CURVE_WORK`, the LRU's table
     for the spares the rest of the cap buys, at most B / c_0 + 2 rows with
-    B left, and each row a point of the efficient curve. Model 2's
-    `sum_over_states` bounds the sum over the SRU solutions."""
+    B left, and each row a point of the efficient curve; with
+    `number_of_systems`, each table N rows longer and each row's
+    availability. Model 2's `sum_over_states` bounds the sum over the SRU
+    solutions."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     srus = len(params.srus)
-    row = (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK) + POINT_WORK + POINT_SRU_WORK * srus
+    table_row = DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK
+    row = table_row + POINT_WORK + POINT_SRU_WORK * srus
     curve = CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * row
+    if params.number_of_systems:
+        # each LRU table N rows longer, and each row's availability
+        row += AVAILABILITY_ROW_WORK[in_decimal]
+        curve += AVAILABILITY_CURVE_WORK + params.number_of_systems * table_row + 2 * AVAILABILITY_ROW_WORK[in_decimal]
     costs, levels = sru_levels(params)
     return finite_or_inf(
         RUN_WORK
@@ -269,8 +279,9 @@ def postcheck(
     """What the computed table shows that its reader has to know: values
     below zero, expected backorders that go up with the LRU stock on one
     SRU solution's curve, and the rows where the LRU's pipeline was not
-    taken as the approximation has it, with what would remove them; and an
-    availability below zero, which is the model's own (`below_zero_checks`)."""
+    taken as the approximation has it, and an `availability` that is not
+    what it has to be (`availability_findings`), with what would remove
+    them."""
     findings = out_of_range(
         table,
         {
@@ -305,21 +316,21 @@ def postcheck(
             f"solution {empty.idxmax()}; with no LRU repair time the pipeline was taken as empty there, although "
             "it holds a small positive number of units."
         )
+    if params.number_of_systems:
+        findings += availability_findings(table, params.number_of_systems)
     if not findings:
-        return [in_range_check(table, "all"), *below_zero_checks(table, "all")]
+        return [in_range_check(table, "all")]
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
             "read their values as zero, or lower cost_cap."
         )
-        checks = [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
-        return checks + below_zero_checks(table, "all")
+        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
     decision = (
         "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
         f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
     )
-    checks = [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
-    return checks + below_zero_checks(table, "all")
+    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
 
 
 def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
@@ -430,14 +441,23 @@ def _restricted_curve(
 ) -> pd.DataFrame:
     stock = {sru.sru_name: int(solution[f"stock_level_{sru.sru_name}"]) for sru in params.srus}
     sru_cost = solution["cumulative_cost"]
+    levels = lru_spares_within(params, sru_cost)
+    fleet = params.number_of_systems
+    # fleet stock levels further, for the systems down at every row
     lru, distribution = lru_table(
         params,
         solution["expected_backorders"],
         solution["backorder_variance"],
-        lru_spares_within(params, sru_cost),
+        levels + (fleet or 0),
         sru_stocked=any(stock.values()),
         raised_precision=raised_precision,
     )
+    availability = {}
+    if fleet:
+        with localcontext(decimal_context()):
+            down = pd.Series(systems_down_from_backorders(lru["expected_backorders"].tolist(), fleet))
+            availability = {"availability": share_up_availability(down, fleet).astype(float).to_numpy()}
+    lru = lru.iloc[: levels + 1]
     lru_stock = lru.index.to_numpy()
     return pd.DataFrame(
         {
@@ -446,6 +466,7 @@ def _restricted_curve(
             "sru_step": step,
             "cumulative_cost": params.unit_cost * lru_stock + sru_cost,
             "expected_backorders": lru["expected_backorders"].astype(float).to_numpy(),
+            **availability,
             "sru_expected_backorders": float(solution["expected_backorders"]),
             "sru_backorder_variance": float(solution["backorder_variance"]),
             "lru_distribution": distribution,
@@ -461,7 +482,12 @@ def restricted_curves(
     s_0 with the LRU's and every SRU's stock, `sru_step` (k),
     `cumulative_cost` (c_0 s_0 + c^T s^(k)), `expected_backorders`
     (EBO_0), `sru_expected_backorders` and `sru_backorder_variance` (the
-    SRUs' sums, (4.1)-(4.2)) and `lru_distribution` (`lru_table`'s)."""
+    SRUs' sums, (4.1)-(4.2)) and `lru_distribution` (`lru_table`'s); with
+    `number_of_systems`, also `availability` after `expected_backorders`:
+    `share_up_availability` of E[min(B, N)] = EBO_0(s_0) - EBO_0(s_0 + N)
+    (`systems_down_from_backorders`), from the same LRU table N stock
+    levels further. An SRU backorder delays a repair; it holds down no
+    system of its own."""
     check_computable(params)
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     steps = sru_steps(params, sru_tables(params, raised_precision=raised))
@@ -495,16 +521,11 @@ def analytic_efficient_curve(
     params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False
 ) -> pd.DataFrame:
     """`efficient_curve(restricted_curves(params))`, at raised precision if
-    asked, with `availability` when `number_of_systems` is given
-    (`single_lru_availability` of the LRU's expected backorders; an SRU
-    backorder delays a repair, it holds down no system of its own);
-    `ValueError` before anything is computed if the input cannot be
-    (`check_computable`)."""
+    asked, with the restricted curves' `availability` when
+    `number_of_systems` is given; `ValueError` before anything is computed
+    if the input cannot be (`check_computable`)."""
     check_computable(params)
-    table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
-    if params.number_of_systems is None:
-        return table
-    return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
+    return efficient_curve(restricted_curves(params, raised_precision=raised_precision))
 
 
 def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:

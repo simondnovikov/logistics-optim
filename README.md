@@ -52,9 +52,11 @@ inputs built to be slow) runs took up to about 4 microseconds per unit,
 and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6, up
-to about 6 times for Model 2, up to about 15 times for Model 4, and for
-Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
+bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6
+(Model 1 up to about 4 times with a fleet of many thousand systems, for
+its availability), up to about 6 times for Model 2, up to about 15 times
+for Model 4, and for Model 5 about 1.2 to 6 times (0.55 in that separate
+measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
 and up to about 140 times where it does not. It is `inf` for an input too
 large to count in a float, never NaN.
@@ -91,33 +93,64 @@ target. The row it finds is the cheapest among the table's rows, which
 are what the model's own algorithm computed: in Model 2 those are the
 steps of an allocation by total expected backorders, not every stock.
 
-- **Models 1, 3, 4, 5 and 6** have one LRU installed once on every system, so
-  every backorder is an empty slot on a system of its own, and the column
-  is `1 - expected_backorders / number_of_systems`
-  (`logistics_optim.availability.single_lru_availability`). In Models 3,
-  5 and 6 `expected_backorders` is the bases' backorders added up (in
-  Model 6 under lateral supply) and
-  `number_of_systems` the whole fleet; in Models 4 and 5 an SRU or depot
-  backorder delays resupply and holds down no system of its own.
-  - The formula counts every backorder as a system down, so it is the
-    share of systems up only when the backorders B never exceed the
-    systems N. The pipelines (Poisson or negative binomial) have no limit
-    on the units in them, so B can exceed N at every stock level, and the
-    column is below the share of systems up in the same pipeline,
-    `1 - E[min(B, N)] / N`, on every row. The gap shrinks as N grows
-    relative to the pipeline. Model 1 at `lambda * T = 3`, N = 2: -0.50
-    against 0.124 with no stock, 0.376 against 0.535 at s = 2; a 70%
-    target is found at s = 4, where the share of systems up reaches it at
-    s = 3. At `lambda * T = 20`, N = 40 the gap is about 1e-6 with no
-    stock.
-  - In Models 3, 5 and 6 the limit is per base: a base's backorders hold down
-    only that base's systems, so the gap is set by each base's fleet. A base of 2 systems with a pipeline of mean
-    3 and no stock, in a fleet of 100 whose other bases have none, gives
-    0.970 against 0.982. The bases' own fleet sizes are not kept after
-    `resolve()`, so the table cannot show where this happens.
-  - The values are kept as the model gives them. Where the column is below
-    zero, `postcheck` adds a `warning`; elsewhere the gap is not warned
-    about.
+- **Models 1, 3, 4 and 5** have one LRU installed once on every system, so
+  every backorder is an empty slot on a system of its own, and at most the
+  N = `number_of_systems` systems are down. The column is the expected
+  share of systems up, `1 - E[min(B, N)] / N`, for the backorders B of the
+  pipeline distribution the model already computes
+  (`logistics_optim.availability.share_up_availability`). In Models 3 and
+  5 B is the bases' backorders added up and N the whole fleet; in Models 4
+  and 5 an SRU or depot backorder delays resupply and holds down no system
+  of its own. The column is in [0, 1] on every row and never below
+  `1 - expected_backorders / number_of_systems`, which counts every
+  backorder as a system down; `expected_backorders` itself is unchanged.
+  - Models 1 and 4 have one pipeline per row:
+    `E[min(B(s), N)] = EBO(s) - EBO(s + N)`
+    (`logistics_optim.availability.systems_down_from_backorders`), from the
+    same recursion run N stock levels beyond the table's last row. In
+    decimal digits where the run is.
+  - Models 3 and 5 have one pipeline per base and one fleet. The total's
+    distribution is the convolution of the bases' backorder distributions
+    (`backorder_distribution`, `total_backorder_distribution`,
+    `fleet_systems_down`): each base's from the distribution the model
+    takes for its pipeline at the row's depot stock (Poisson, or negative
+    binomial under Model 3's VARI-METRIC). The approximation gives each
+    base's distribution and nothing of their joint one, so the bases are
+    taken as independent, as METRIC takes their pipelines. Through the
+    depot's backorders they are in fact positively correlated, so the
+    total's spread, and with it `E[(B - N)+]`, is understated where it
+    matters: at rows whose backorders come near the fleet. Every
+    probability is cut at N - 1, which leaves those entries exact. The bases' tables are computed again for each depot
+    stock in the result, N rows longer, so the cost is N more rows of each
+    base's table and up to N x N products for each base after the first and
+    each row of the result; at raised precision every product is a
+    `Decimal`'s, which is much slower than in doubles (Model 5's example
+    with a fleet of 300: 1.6 s in doubles, 68 s at raised precision).
+  - A backorder at one base may hold down a system based elsewhere in this
+    count: the bases' own fleet sizes are not kept after `resolve()`. With
+    a fleet per base the systems down would be the bases' own
+    `min(B_j, N_j)` added up, at most this total's `min(B, N)`, so the share
+    of systems up per base would be at least this column.
+  - `postcheck` warns where the column is outside [0, 1] or below
+    `1 - expected_backorders / number_of_systems` by more than 64 units in
+    the last place of 1: rounding residue, as for the model's other
+    columns.
+- **Model 6** has only the expected backorders under lateral supply, an
+  interpolation between two bounds, and no distribution of them, so its
+  column is `1 - expected_backorders / number_of_systems`
+  (`logistics_optim.availability.single_lru_availability`), counting every
+  backorder as a system down.
+  - That is the share of systems up only when the backorders B never
+    exceed the systems N. Both bounds' pipelines have no limit on the
+    units in them, so B can exceed N at every stock level, and the column
+    is below the share of systems up, `1 - E[min(B, N)] / N`, on every row,
+    by less as N grows relative to the pipeline (in Model 1 at
+    `lambda * T = 3`, N = 2: -0.50 against 0.124 with no stock). The
+    source interpolates expected backorders only; carrying its
+    interpolation over to the systems down would be a formula of this
+    package's, not the source's.
+  - Where the column is below zero, `postcheck` adds a `warning`
+    (`below_zero_checks`); elsewhere the gap is not warned about.
 - **Model 2** has several LRUs on every system, and two backorders on the
   same system hold down one system, so `1 - expected_backorders /
   number_of_systems` would understate the systems up. Its availability is

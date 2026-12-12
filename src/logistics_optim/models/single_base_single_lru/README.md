@@ -42,20 +42,21 @@ use the schemas and what each function computes.
     stock level. Because each row `s` differs from row `s-1` by exactly one
     purchased unit, this table also *is* the purchase order/cumulative-cost
     table. With `number_of_systems` it also has `availability`, right after
-    `expected_backorders`: `1 - expected_backorders / number_of_systems`
-    (`logistics_optim.availability.single_lru_availability`, in the
-    table's arithmetic). Each system has one unit of the LRU installed, so a
-    backorder is an empty slot on a system of its own, and the formula
-    counts every backorder as a system down. That is the share of systems
-    up only when the backorders B never exceed the N systems. The pipeline
-    is Poisson, with no limit on the units in it, so B can exceed N at
-    every `s`, and the column is below the share of systems up counting at
-    most N, `1 - E[min(B, N)] / N`, on every row, by less as N grows
-    relative to `lambda * T` (at `lambda * T = 3`, N = 2: -0.50 against
-    0.124 at s = 0, 0.376 against 0.535 at s = 2). It is below
-    zero where the expected backorders exceed `number_of_systems` (at `s`
-    below `lambda * T - number_of_systems`, roughly); `postcheck` warns
-    there and keeps the values. Without `number_of_systems` the column is
+    `expected_backorders`: the expected share of systems up. Each system
+    has one unit of the LRU installed, so a backorder is an empty slot on a
+    system of its own and at most the N systems are down; the expected
+    systems down are `EBO(s) - EBO(s + N)`, for which the recursion is run
+    N stock levels beyond `max_stock_level`
+    (`logistics_optim.availability.systems_down_from_backorders`), and the
+    column is `1 - (EBO(s) - EBO(s + N)) / N`
+    (`logistics_optim.availability.share_up_availability`), in the
+    recursion's arithmetic. It is in [0, 1] and above `1 -
+    expected_backorders / number_of_systems` where the pipeline can hold
+    more units than there are systems (at `lambda * T = 3`, N = 2: 0.124
+    against -0.50 at s = 0, 0.535 against 0.376 at s = 2); at `lambda * T
+    = 20`, N = 40 the two differ by about 1e-6 with no stock. The table
+    still has `max_stock_level + 1` rows; the N rows beyond are computed
+    and dropped. Without `number_of_systems` the column is
     left out. **Range and precision:** the recursion starts from
     `exp(-arrival_rate * mean_repair_time)`.
     - Up to a product of `RAISED_PRECISION_ABOVE` (500) the recursion runs
@@ -105,15 +106,18 @@ use the schemas and what each function computes.
     raised precision) that they are kept in decimal.
   - `default_max_stock_level(product)` — the horizon `resolve()` picks when
     none is given.
-  - `postcheck(params, table, *, raised_precision=False)` — a `warning`
-    when `availability` is below zero (`logistics_optim.availability.below_zero_checks`:
-    more expected backorders than systems, kept as the model gives them,
-    the info check then saying every value but availability is in range),
-    and one `warning`
+  - `postcheck(params, table, *, raised_precision=False)` — one `warning`
     per column with values outside its valid range (`p`, `shortage_prob`,
-    `fill_rate` in [0, 1]; `expected_backorders`, `backorder_variance` at
-    least 0), suggesting raised precision when the table was computed in
-    doubles; one `info` check when every value is in range. Raised
+    `fill_rate`, `availability` in [0, 1]; `expected_backorders`,
+    `backorder_variance` at least 0), and one where `availability` is below
+    `1 - expected_backorders / number_of_systems` by more than rounding
+    (`logistics_optim.availability.availability_findings`), suggesting
+    raised precision when the table was computed in doubles; one `info`
+    check when every value is in range. In doubles the rows far beyond the
+    mean that leave rounding residue in the other columns can also leave
+    `availability` a few units in the last place above 1 (the example: 14
+    of its 76 rows, by at most `7e-16`), or below that bound where the
+    recursion's residue N levels further is negative. Raised
     precision is said to remove such values only up to
     `default_max_stock_level`, which is as far as it does.
   - `table_rows(params)` — the number of rows `backorder_table` will have
@@ -123,7 +127,9 @@ use the schemas and what each function computes.
     without running it; its unit, one row of the recursion in double
     precision, is every model's. It is `table_work(rows, in_decimal=...)`:
     `TABLE_WORK` (250) for building the table, and per row 1, or
-    `DECIMAL_ROW_WORK` (5) in decimal arithmetic. Every model's `work`
+    `DECIMAL_ROW_WORK` (5) in decimal arithmetic; with `number_of_systems`
+    the rows are N more, and each of the table's rows adds
+    `AVAILABILITY_ROW_WORK` (0.5, or 2 in decimals) for its availability. Every model's `work`
     counts what its computation can at most do, from closed forms on the
     input alone (Model 5 may also compute its Steps 1 and 2, see its
     README), and weighs each count by a constant measured on one

@@ -175,6 +175,14 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       2's allocation over them for at most `allocation_steps` steps at the
       cheapest base's price, each a point; and once, Model 4's `RUN_WORK`
       (3,000) for the run's own overhead, which is most of a small run.
+    - With `number_of_systems` N, both bounds add `systems_down`'s work
+      (`_availability_terms`): each of Step 3's curves has its bases'
+      tables computed twice, the second time N rows longer, and each point
+      `logistics_optim.availability.fleet_systems_down_work`, up to N x N
+      products for each base after the first: at raised precision, where
+      each is a `Decimal`'s, the largest term with a large fleet (the
+      example with a fleet of 300: 1.6 s in doubles, 68 s at raised
+      precision, `work` 8.2e7).
     - The bound is then about 1.2 to 4 times the run on the inputs of
       `tests/test_work.py` (2.2 to 3.6 on the example, and 2.2 to 3.8 just
       below `STEP_2_ROWS_COMPUTED`, depending on the machine's load), the
@@ -270,21 +278,28 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
   It has the columns of `base_curve` and `efficient`, and every solution
   `restricted_curves` keeps, not only the efficient ones. With
   `number_of_systems` it also has `availability`, right after
-  `expected_backorders`: `1 - expected_backorders / number_of_systems`
-  (`logistics_optim.availability.single_lru_availability`), the bases'
-  backorders (5.6) added up over the whole fleet. As in Model 3, a system
-  carries one LRU and waits only for a spare at its own base, so every
-  base backorder is an empty slot on a system of that base (depot and SRU
-  backorders delay resupply and hold down no system themselves), and the
-  formula counts every one as a system down. That is the share of systems
-  up only when no base's backorders exceed its own systems; the bases'
-  pipelines have no limit on the units in them, so they can at every
-  stock, and the column is below the share of systems up on every row, by
-  less as each base's fleet grows relative to its pipeline. The bases'
-  own fleet sizes are not kept after `resolve()`, so the table cannot
-  show by how much. It is below zero where the
-  expected backorders exceed the whole fleet; `postcheck` warns there and
-  keeps the values.
+  `expected_backorders`: the whole fleet's expected share of systems up,
+  `1 - systems_down / number_of_systems`
+  (`logistics_optim.availability.share_up_availability`). As in Model 3, a
+  system carries one LRU and waits for a spare at a base, so every base
+  backorder is an empty slot on a system (depot and SRU backorders delay
+  resupply and hold down no system themselves), and at most the whole
+  fleet is down. It is in [0, 1], and above `1 - expected_backorders /
+  number_of_systems` where the bases' backorders can exceed the fleet.
+- `systems_down(params, table, *, raised_precision=False)` — the expected
+  systems down at each row of a Step 3 table: E[min(B, N)] for the bases'
+  backorders (5.6) added up, B, and the fleet N. For each of Step 2's
+  solutions in the table (rows of one `depot_expected_backorders`) it
+  computes `base_tables` again with N more rows than the largest stock at
+  each base there, takes each base's backorder distribution at the row's
+  stock from the Poisson table's `p` and `shortage_prob`, and convolves
+  them, the bases taken as independent, as METRIC takes their pipelines
+  (Model 3's `systems_down`, with
+  `logistics_optim.availability.fleet_systems_down`). A `Series` in the
+  run's arithmetic: `Decimal`s at raised precision. The bases' own fleet
+  sizes are not kept after `resolve()`, so a base's backorder may count
+  against a system of another base; per base the share of systems up
+  would be no lower than this column.
 - `basket_for_target` — re-exported unchanged from Model 1.
 - `basket_for_availability_targets(table, availability_targets)` — Model
   4's function, re-exported: for each target, the cheapest computed
@@ -348,7 +363,8 @@ smaller than the exponential of minus that mean.
   the work grows with the number of Step 2's efficient solutions times
   the LRU spares left for each, and with the number of bases, each of
   which gets its own table for each of those solutions: the example's
-  1,566 rows take about a second, while 150 bases at a `table_rows` of
+  1,566 rows take about a second (0.7 s of it without the availability,
+  and 0.8 against 2.3 s at raised precision), while 150 bases at a `table_rows` of
   about 15,000 took 51 seconds. The default `cost_cap` (when the raw input leaves it blank) can
   allow far more when the SRUs are much cheaper than the LRU, the usual
   case: on the example's input Model 4's bound on Step 2 alone is then
@@ -380,7 +396,10 @@ for each of:
   up with the total LRU stock on one SRU solution's curve, where each row
   is the least backorders at its total LRU stock;
 - rows where the depot's pipeline was taken as empty;
-- rows where the bases' pipelines were taken as empty.
+- rows where the bases' pipelines were taken as empty;
+- `availability` outside [0, 1], or below `1 - expected_backorders /
+  number_of_systems` by more than rounding
+  (`logistics_optim.availability.availability_findings`).
 
 It suggests raised precision when the table was computed in doubles, and
 gives one `info` check when it finds nothing.

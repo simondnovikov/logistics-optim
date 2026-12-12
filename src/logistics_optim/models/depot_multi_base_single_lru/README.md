@@ -67,7 +67,13 @@ sum.
   most s^max - s_0 + 2 steps over them, each a point of the curve
   (`POINT_WORK`, 3), so the work grows as the square of s^max times the
   number of bases. Each depot stock also costs `CURVE_WORK` (2,500) for
-  its own curve and `BASE_WORK` (600) per base.
+  its own curve and `BASE_WORK` (600) per base. With `number_of_systems`
+  N, `availability_work(params, *, in_decimal)` adds what `systems_down`
+  can at most do: the depot's table again, every base's tables again for
+  each depot stock, N rows longer, and for each of the s^max + 1 rows
+  `logistics_optim.availability.fleet_systems_down_work` (up to N x N
+  products for each base after the first: the term that dominates at
+  raised precision with a large fleet).
 - `depot_arrival_rate(params)` — the bases' arrival rates added up.
 - `depot_time(params)` — transport to the depot plus repair there.
 - `depot_table(params, *, raised_precision=False)` — Model 1's
@@ -84,8 +90,9 @@ sum.
 - `empty_pipeline_table(name, mean, unit_cost, max_stock_level)` — the same
   table for a pipeline that holds nothing: no backorders at any stock.
 - `base_tables(params, depot_stock, depot_ebo, depot_vbo, *,
-  raised_precision=False)` — every base's backorder table for each base
-  stock the remaining budget allows. Which distribution a base's pipeline
+  raised_precision=False, levels=None)` — every base's backorder table for
+  each base stock the remaining budget allows (0..`levels` if given:
+  `systems_down` asks for N more). Which distribution a base's pipeline
   takes:
     - Poisson under `metric`, and under `vari-metric` when the depot holds no
       stock: Model 1's `backorder_table` with the base's arrival rate and its
@@ -132,21 +139,27 @@ sum.
   It has a row for every total stock, not only the efficient ones: a row
   that is not efficient is still the cheapest split found for its expected
   backorders. With `number_of_systems` it also has `availability`, right
-  after `expected_backorders`: `1 - expected_backorders /
-  number_of_systems`, the bases' backorders added up over the whole fleet
-  (`logistics_optim.availability.single_lru_availability`). A system
-  carries one LRU and waits only for a spare at its own base, so every
-  base backorder is an empty slot on a system of that base, and the
-  formula counts every one as a system down. That is the share of systems
-  up only when no base's backorders exceed its own systems. The bases'
-  pipelines have no limit on the units in them, so they can at every
-  stock, and the column is below the share of systems up on every row, by
-  less as each base's fleet grows relative to its pipeline (a base of 2
-  systems with a pipeline of mean 3 and no stock, in a fleet of 100 whose
-  other bases have no backorders: 0.970 against 0.982). The bases' own fleet sizes are not kept after
-  `resolve()`, so the table cannot show where this happens. It is below
-  zero where the expected backorders exceed the whole fleet; `postcheck`
-  warns there and keeps the values.
+  after `expected_backorders`: the whole fleet's expected share of systems
+  up, `1 - systems_down / number_of_systems`
+  (`logistics_optim.availability.share_up_availability`). A system carries
+  one LRU and waits for a spare at a base, so every base backorder is an
+  empty slot on a system, and at most the whole fleet is down. It is in
+  [0, 1], and above `1 - expected_backorders / number_of_systems` where the
+  bases' backorders can exceed the fleet.
+- `systems_down(params, table, *, raised_precision=False)` — the expected
+  systems down at each row of an efficient-curve table: E[min(B, N)] for
+  the bases' backorders added up, B, and the fleet N. For each depot stock
+  in the table it computes `base_tables` again with N more rows than the
+  largest base stock there, takes each base's backorder distribution at
+  the row's base stock from its `p` and `shortage_prob`
+  (`logistics_optim.availability.backorder_distribution`: whichever
+  distribution the approximation took, Poisson, negative binomial or
+  empty), and convolves them, the bases taken as independent
+  (`total_backorder_distribution`, `fleet_systems_down`). A `Series` in
+  the run's arithmetic: `Decimal`s at raised precision. The bases' own
+  fleet sizes are not kept after `resolve()`, so a base's backorder may
+  count against a system of another base; per base the share of systems
+  up would be no lower than this column.
 - `basket_for_target` — re-exported unchanged from Model 1.
 - `basket_for_availability_targets(table, availability_targets)` — Model
   1's function of the same name on the full table's `availability`, with
@@ -179,7 +192,11 @@ smaller than the exponential of minus that mean.
   `fixed_depot_solutions` and `precompute` call it.
 - Time and memory grow with the square of `max_total_stock` times the
   number of bases (one allocation over the bases per depot stock): about a
-  second for the example's 88 rows and three bases.
+  second for the example's 88 rows and three bases. The availability adds
+  about 0.15 s to that with the example's 36 systems (0.25 s at raised
+  precision), 0.2 s with 400 systems in doubles, and 7 s with 400 systems
+  at raised precision, where every product of the convolutions is a
+  `Decimal`'s.
 
 `precompute(raw, params, *, raised_precision=False)` records the bases'
 input path checks (Model 1's, under the base's name) when `raw` has them; a
@@ -201,17 +218,20 @@ each of:
   (where the Poisson limit was used);
 - with no transport time from the depot, rows where the depot holds stock
   but `depot_expected_backorders` is not above zero (where the bases'
-  pipelines were taken as empty).
+  pipelines were taken as empty);
+- `availability` outside [0, 1], or below `1 - expected_backorders /
+  number_of_systems` by more than rounding
+  (`logistics_optim.availability.availability_findings`).
 
 It suggests raised precision when the table was computed in doubles, and
 gives one `info` check when it finds nothing.
 
-It is two functions, which Model 6 reuses: `postcheck_findings(params,
-table, *, backorders="expected_backorders")` gives the findings above, one
-sentence each, reading the bases' expected backorders from the column
-`backorders`; `decide_postcheck(findings, params, table, *,
-raised_precision=False)` turns them into the checks, with the table's
-availability checks.
+It is two functions besides `availability_findings`, which Model 6 reuses:
+`postcheck_findings(params, table, *, backorders="expected_backorders")`
+gives the findings above but the availability's, one sentence each,
+reading the bases' expected backorders from the column `backorders`;
+`decide_postcheck(findings, params, table, *, raised_precision=False)`
+turns them into the checks.
 
 ## Plots, example, registry
 

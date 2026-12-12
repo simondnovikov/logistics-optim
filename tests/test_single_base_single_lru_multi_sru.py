@@ -87,15 +87,20 @@ def direct_sru_moments(params: SingleBaseSingleLRUMultiSRUInput, stock: tuple[in
     return sum(m[0] for m in moments), sum(m[1] for m in moments)
 
 
-def direct_lru_ebo(params: SingleBaseSingleLRUMultiSRUInput, lru_stock: int, stock: tuple[int, ...]) -> float:
-    """EBO_0(s_0, s) from (4.3)-(4.4) and the pipeline's pmf summed directly:
-    Poisson under METRIC or with no SRU stock (4.7), else negative binomial."""
+def direct_lru_pmf(params: SingleBaseSingleLRUMultiSRUInput, stock: tuple[int, ...]):
+    """The LRU's pipeline pmf from (4.3)-(4.4): Poisson under METRIC or with
+    no SRU stock (4.7), else negative binomial."""
     ebo, vbo = direct_sru_moments(params, stock)
     in_repair = sum(sru.arrival_rate for sru in params.srus) * params.mean_repair_time
     mean, variance = in_repair + ebo, in_repair + vbo
     if params.approximation == "metric" or not any(stock):
-        return tail_moments(lambda k: poisson_pmf(mean, k), lru_stock)[0]
-    return tail_moments(lambda k: negative_binomial_pmf(mean, variance / mean, k), lru_stock)[0]
+        return lambda k: poisson_pmf(mean, k)
+    return lambda k: negative_binomial_pmf(mean, variance / mean, k)
+
+
+def direct_lru_ebo(params: SingleBaseSingleLRUMultiSRUInput, lru_stock: int, stock: tuple[int, ...]) -> float:
+    """EBO_0(s_0, s) from the pipeline's pmf summed directly."""
+    return tail_moments(direct_lru_pmf(params, stock), lru_stock)[0]
 
 
 def stock_of(row: pd.Series, params: SingleBaseSingleLRUMultiSRUInput) -> tuple[int, ...]:
@@ -383,15 +388,28 @@ def test_availability_baskets_are_the_cheapest_solution_meeting_each_target():
 
 
 @pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
-def test_availability_is_the_fleet_less_the_lrus_backorders_summed_directly(approximation):
-    params = small(approximation).model_copy(update={"number_of_systems": 3})
+def test_availability_is_the_expected_share_of_systems_up_summed_directly(approximation):
+    params = small(approximation).model_copy(update={"number_of_systems": 2})
 
     table = analytic_efficient_curve(params)
 
     for solution, row in table.iterrows():
-        direct = direct_lru_ebo(params, int(row["stock_level_item"]), stock_of(row, params))
-        assert row["availability"] == pytest.approx(1 - direct / 3, rel=1e-9, abs=1e-14), solution
+        pmf, lru_stock = direct_lru_pmf(params, stock_of(row, params)), int(row["stock_level_item"])
+        down = sum(min(k - lru_stock, 2) * pmf(k) for k in range(lru_stock + 1, lru_stock + 400))
+        assert row["availability"] == pytest.approx(1 - down / 2, rel=1e-9, abs=1e-14), solution
+    assert table["availability"].between(0, 1).all()
+    assert (table["availability"] > 1 - table["expected_backorders"] / 2 + 0.05).any()
     assert "availability" not in analytic_efficient_curve(small(approximation)).columns
+
+
+def test_availability_at_raised_precision_agrees_with_doubles():
+    params = small().model_copy(update={"number_of_systems": 2})
+
+    doubles = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
+
+    assert raised["availability"].dtype == float
+    assert raised["availability"].tolist() == pytest.approx(doubles["availability"].tolist(), abs=1e-13)
 
 
 def test_raised_precision_agrees_with_doubles():
@@ -411,14 +429,12 @@ def test_raised_precision_removes_the_residue_of_deep_sru_stocks():
     doubles = postcheck(params, analytic_efficient_curve(params))
     raised = analytic_efficient_curve(params, raised_precision=True)
 
-    # the example's cheapest row has more expected backorders than systems
-    assert doubles[-1].finding.startswith("availability is below 0 in 1 of ")
-    assert "the lowest -0.02:" in doubles[-1].finding
-    doubles = doubles[:-1]
     assert [check.level for check in doubles] == ["warning", "warning"]
     assert all(check.suggests_raised_precision for check in doubles)
     assert doubles[1].finding.startswith("sru_backorder_variance is not above sru_expected_backorders in ")
-    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info", "warning"]
+    # the example's cheapest row has more expected backorders than systems, but not more systems down
+    assert raised.loc[0, "expected_backorders"] > params.number_of_systems
+    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
 
 
 def test_precompute_records_double_precision_and_the_approximation():

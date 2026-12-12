@@ -33,7 +33,7 @@ class SingleBaseSingleLRUInput(BaseModel):
         description=(
             "Fleet size the LRU is installed across, one unit per system. Not used "
             "by the EBO/R/VBO recursion itself; with it, the table's availability "
-            "column, 1 - EBO(s) / number_of_systems, read by availability-target "
-            "lookups."
+            "column, the expected share of systems up, 1 - E[min(B(s), number_of_systems)] / "
+            "number_of_systems, read by availability-target lookups."
         ),
     )
