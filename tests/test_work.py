@@ -167,8 +167,8 @@ def model_5(p: BaseModel) -> list[Variant]:
 
 
 def model_7(p: BaseModel) -> list[Variant]:
-    # Section 7's sample problem at M = 30, its box 2M on every variable
-    source = p.model_copy(
+    # a symmetric network at M = 30, its box 2M on every variable
+    symmetric = p.model_copy(
         update={
             "number_of_systems": 30,
             "failure_rate": 1.0,
@@ -183,7 +183,7 @@ def model_7(p: BaseModel) -> list[Variant]:
     )
     return [
         ("example", p, False),
-        ("source's box at M = 30", source, False),
+        ("symmetric box at M = 30", symmetric, False),
         ("300 systems", p.model_copy(update={"number_of_systems": 300, "max_stock_level": 60, "max_base_channels": 40, "max_depot_channels": 50}), False),
         ("many spares, few channels", p.model_copy(update={"max_stock_level": 400, "max_base_channels": 3, "max_depot_channels": 8}), False),
         ("one channel each", p.model_copy(update={"max_stock_level": 2000, "max_base_channels": 1, "max_depot_channels": 1}), False),

@@ -142,6 +142,10 @@ steps of an allocation by total expected backorders, not every stock.
     that item, would be negative, and a product of two negative factors
     positive. The availability is NaN there, and `postcheck` warns about
     those steps.
+- **Model 7** needs `number_of_systems` to compute anything, so its table
+  always has the column. It is `1 - expected_backorders / number_of_systems`
+  too, and there it is exactly the expected share of systems operating:
+  the fleet is finite, so the backorders never exceed the systems.
 
 ## Filling in a workbook by hand
 

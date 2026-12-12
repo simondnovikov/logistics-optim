@@ -4,8 +4,8 @@ holds. 24 aircraft fly 3 hours a day with one removal per 150 flight hours;
 sends 30% of them on to the depot (20 days a repair) with the rest. With a
 free channel for every LRU some 6.7 are in repair at any time, over a
 quarter of the fleet, so even the lowest availability target (80%) needs
-spares. Spares, base channels and depot channels cost 20:8:10, the source's
-ratio in its sample results."""
+spares. A spare costs 50,000, a base channel 20,000 and a depot channel
+25,000."""
 
 from .raw_schema import FiniteFleetRepairChannelsRawInput
 

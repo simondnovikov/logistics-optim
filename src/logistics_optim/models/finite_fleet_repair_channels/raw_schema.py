@@ -141,6 +141,9 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
             "max_depot_channels": f"Model 1's horizon on the depot's load ({loads['depot']:.6g}), at most "
             "number_of_systems + max_stock_level",
         }
+        for name, workshop in (("max_base_channels", "base"), ("max_depot_channels", "depot")):
+            if loads[workshop] == 0:
+                explained[name] = f"no failed LRU reaches the {workshop}, so its channels change nothing"
         for name, reason in explained.items():
             if getattr(self, name) is None:
                 checks.append(
@@ -184,7 +187,7 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
     """The bounds of a design: those given, and for those left out Model 1's
     horizon (`default_max_stock_level`) on the repair pipeline, for the
     spares, and on each workshop's load, for its channels, at most the most
-    LRUs that can be in repair."""
+    LRUs that can be in repair; 1 channel for a workshop no LRU reaches."""
     loads = repair_loads(raw)
     if not all(math.isfinite(load) for load in loads.values()):
         raise ValueError(
@@ -195,11 +198,17 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
     if stock is None:
         stock = default_max_stock_level(loads["base"] + loads["depot"])
     ceiling = raw.number_of_systems + stock
-    base, depot = raw.max_base_channels, raw.max_depot_channels
+
+    def channels(given: int | None, load: float) -> int:
+        if given is not None:
+            return given
+        # a workshop no LRU reaches needs no more than the one channel every design has
+        return 1 if load == 0 else min(default_max_stock_level(load), ceiling)
+
     return {
         "max_stock_level": stock,
-        "max_base_channels": min(default_max_stock_level(loads["base"]), ceiling) if base is None else base,
-        "max_depot_channels": min(default_max_stock_level(loads["depot"]), ceiling) if depot is None else depot,
+        "max_base_channels": channels(raw.max_base_channels, loads["base"]),
+        "max_depot_channels": channels(raw.max_depot_channels, loads["depot"]),
     }
 
 
