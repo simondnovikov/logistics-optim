@@ -11,6 +11,11 @@ from logistics_optim.models.depot_multi_base_single_lru_multi_sru.schema import 
     Base as Model5Base,
 )
 from logistics_optim.models.single_base_multi_lru.schema import LRUItem
+from logistics_optim.models.single_base_multi_lru_aircraft_availability.schema import (
+    Application,
+    Item,
+    Subtype,
+)
 from logistics_optim.models.single_base_single_lru_multi_sru.schema import SRU
 from logistics_optim.registry import get_model, list_models
 
@@ -166,12 +171,61 @@ def model_5(p: BaseModel) -> list[Variant]:
     ]
 
 
+MODEL_8 = "single_base_multi_lru_aircraft_availability"
+
+
+def model_8(p: BaseModel) -> list[Variant]:
+    def scaled(count: int, scale: int, subtypes: int = 2, qpa: int = 1, share: float = 1.0, rate: float = 1.0) -> BaseModel:
+        items = [
+            Item(
+                item_name=f"i{i}",
+                arrival_rate=p.items[i % 4].arrival_rate * rate,
+                mean_repair_time=p.items[i % 4].mean_repair_time,
+                unit_cost=p.items[i % 4].unit_cost,
+                max_stock_level=p.items[i % 4].max_stock_level * scale,
+            )
+            for i in range(count)
+        ]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=40 // subtypes + 1, utilization_per_system=1.0 + k % 3) for k in range(subtypes)]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=qpa, application_share=share)
+            for item in items
+            for kind in kinds
+        ]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications})
+
+    # many cheap items whose availability is lost in rounding long before the cap
+    cheap = [Item(item_name=f"c{i}", arrival_rate=0.01, mean_repair_time=1.0, unit_cost=0.001, max_stock_level=60) for i in range(30)]
+    dear = Item(item_name="dear", arrival_rate=3.0, mean_repair_time=10.0, unit_cost=1000.0, max_stock_level=10)
+    residue_subtype = Subtype(subtype_name="s", number_of_systems=40)
+    residue = p.model_copy(
+        update={
+            "items": [*cheap, dear],
+            "subtypes": [residue_subtype],
+            "applications": [Application(item_name=i.item_name, subtype_name="s", qpa=1, application_share=1.0) for i in [*cheap, dear]],
+            "cost_cap": 1e4 + 30 * 60 * 0.001,
+        }
+    )
+    return [
+        ("example", p, False),
+        ("4 items", scaled(4, 50).model_copy(update={"cost_cap": 3e8}), False),
+        ("40 items", scaled(40, 10).model_copy(update={"cost_cap": 5e7}), False),
+        ("raised precision", scaled(4, 20).model_copy(update={"cost_cap": 3e7}), True),
+        ("residue", residue, False),
+        # pipelines near the installed units, on half the aircraft: units bought in groups
+        ("groups", scaled(8, 5, subtypes=1, qpa=4, share=0.5, rate=7.0).model_copy(update={"cost_cap": 1e8}), False),
+        ("30 subtypes", scaled(8, 5, subtypes=30).model_copy(update={"cost_cap": 1e8}), False),
+        ("example's items x 150", scaled(150, 1).model_copy(update={"cost_cap": 3e6}), False),
+    ]
+
+
 VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "single_base_single_lru": model_1,
     "single_base_multi_lru": model_2,
     "depot_multi_base_single_lru": model_3,
     "single_base_single_lru_multi_sru": model_4,
     "depot_multi_base_single_lru_multi_sru": model_5,
+    MODEL_8: model_8,
 }
 
 
@@ -197,6 +251,29 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             for j in range(rng.randint(2, 40))
         ]
         return p.model_copy(update={"items": items, "cost_cap": spread(1, 6)})
+    if name == MODEL_8:
+        subtypes = [
+            Subtype(subtype_name=f"s{k}", number_of_systems=rng.randint(1, 40), utilization_per_system=spread(-1, 1))
+            for k in range(rng.randint(1, 4))
+        ]
+        items = [
+            Item(
+                item_name=f"i{j}",
+                arrival_rate=spread(-2, 1),
+                mean_repair_time=spread(-1, 2),
+                unit_cost=spread(0, 4),
+                max_stock_level=(level := rng.randint(1, 2000)),
+                stock_on_hand=rng.choice([0, 0, rng.randint(0, min(level, 30))]),
+            )
+            for j in range(rng.randint(1, 30))
+        ]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=rng.randint(1, 4), application_share=rng.choice([1.0, spread(-1, 0)]))
+            for item in items
+            for kind in subtypes
+            if kind is subtypes[0] or rng.random() < 0.5
+        ]
+        return p.model_copy(update={"items": items, "subtypes": subtypes, "applications": applications, "cost_cap": spread(1, 6)})
     if name == "depot_multi_base_single_lru":
         bases = [Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7)) for j in range(rng.randint(1, 12))]
         return p.model_copy(
@@ -300,7 +377,7 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
     spec = get_model(name)
     params = spec.resolve(spec.example)
     update = {"max_stock_level": 10**200} if name == "single_base_single_lru" else {"cost_cap": 1e200}
-    if name == "single_base_multi_lru":
+    if name in ("single_base_multi_lru", MODEL_8):
         update["items"] = [item.model_copy(update={"max_stock_level": 10**200}) for item in params.items]
 
     start = time.perf_counter()
@@ -315,6 +392,7 @@ SHEETS = {
     "depot_multi_base_single_lru": ("bases", "base_name"),
     "single_base_single_lru_multi_sru": ("srus", "sru_name"),
     "depot_multi_base_single_lru_multi_sru": ("srus", "sru_name"),
+    MODEL_8: ("items", "item_name"),
 }
 
 
@@ -423,6 +501,7 @@ ABSURD = {
     "single_base_multi_lru": [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
     "depot_multi_base_single_lru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
     "single_base_single_lru_multi_sru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}, {"srus": TINY}],
+    MODEL_8: [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
     "depot_multi_base_single_lru_multi_sru": [
         {"cost_cap": 1.7e308},
         {"depot_unit_cost": TINY},
