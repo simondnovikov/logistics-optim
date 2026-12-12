@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import math
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+Approximation = Literal["vari-metric", "metric"]
+
+
+class LRUItem(BaseModel):
+    """One LRU type, every time in whole days (Slay et al. 1996, Section 3.4)."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
+    unit_cost: float = Field(gt=0, description="Cost per spare unit, the same at the depot and the base.")
+    failures_per_flying_hour: float = Field(
+        gt=0, description="Expected failures of one installed unit per flying hour (FF)."
+    )
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    nrts_share: float = Field(
+        ge=0, le=1, description="Share of failures not reparable at the base, sent to the depot (NRTS)."
+    )
+    base_repair_time: int = Field(ge=0, description="Base repair time in days (BRT).")
+    order_and_ship_time: int = Field(ge=0, description="Order and ship time from the depot to the base in days (OST).")
+    depot_repair_time: int = Field(
+        ge=0, description="Depot repair time in days, including the transport of the defect unit there (DRT)."
+    )
+    max_stock_level: int = Field(ge=0, description="Highest total stock (depot and base) to tabulate this item up to.")
+
+
+class FlyingPeriod(BaseModel):
+    """From `from_day` until the next period's first day, the fleet flies
+    `flying_hours_per_day` every day. The period from day 0 also covers
+    every day before it (the peacetime steady state)."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    from_day: int = Field(ge=0, description="First day of the period.")
+    flying_hours_per_day: float = Field(ge=0, description="The whole fleet's flying hours on each day of the period.")
+
+
+class DepotSingleBaseMultiLRUFlyingProgramInput(BaseModel):
+    """Inputs for Model 9: a depot and one base, several LRUs, demand driven
+    by a flying program that changes from day to day, evaluated at the end
+    of one day (Slay et al. 1996, Chapters 3 and 4)."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    items: list[LRUItem] = Field(min_length=1)
+    flying_program: list[FlyingPeriod] = Field(min_length=1)
+    evaluation_day: int = Field(ge=0, description="The day T at whose end backorders and availability are computed.")
+    number_of_systems: int = Field(gt=0, description="Fleet size (NAC).")
+    cost_cap: float = Field(gt=0, description="The shopping list stops at the first spare taking its cost to this.")
+    approximation: Approximation = Field(
+        default="vari-metric",
+        description=(
+            "Distribution of the base's pipeline: vari-metric (negative binomial with the pipeline's mean and "
+            "variance when the depot holds stock, Poisson when it does not) or metric (Poisson throughout)."
+        ),
+    )
+
+    @field_validator("items")
+    @classmethod
+    def _item_names(cls, items: list[LRUItem]) -> list[LRUItem]:
+        names = [item.item_name for item in items]
+        if len(names) != len(set(names)):
+            raise ValueError("item_name must be unique across items")
+        return items
+
+    @field_validator("flying_program")
+    @classmethod
+    def _periods_from_day_0(cls, periods: list[FlyingPeriod]) -> list[FlyingPeriod]:
+        days = [period.from_day for period in periods]
+        if days != sorted(set(days)) or days[0] != 0:
+            raise ValueError("the periods' from_day must start at 0 and increase")
+        return periods
+
+    @model_validator(mode="after")
+    def _finite_demand(self) -> DepotSingleBaseMultiLRUFlyingProgramInput:
+        hours = max(period.flying_hours_per_day for period in self.flying_program)
+        for item in self.items:
+            if not math.isfinite(hours * item.failures_per_flying_hour * item.quantity_per_system):
+                raise ValueError(f"{item.item_name}: its failures per day are not a finite number")
+        return self

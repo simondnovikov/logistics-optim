@@ -294,6 +294,12 @@ def test_column_docs_cover_every_template_column(spec):
         if sheet == "srus":
             assert path_of == {"arrival_rate": "arrival_rate: direct", "share_of_lru_failures": "arrival_rate: share"}
             continue
+        if spec.name == "depot_single_base_multi_lru_flying_program":
+            assert path_of == {
+                "mtbr_hours": "failures_per_flying_hour: mtbr",
+                "removals_per_1000_hours": "failures_per_flying_hour: removal_rate",
+            }
+            continue
         assert set(path_of) == set(PATH_VALUES)
         assert path_of["number_of_systems"] == "arrival_rate: derived, calendar, removal_rate"
         assert path_of["utilization_per_system"] == "arrival_rate: derived, removal_rate"
