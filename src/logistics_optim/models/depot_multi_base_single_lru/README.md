@@ -171,7 +171,10 @@ smaller than the exponential of minus that mean.
 input path checks (Model 1's, under the base's name) when `raw` has them; a
 `warning` for the depot and each base whose largest mean is above 500, or
 one `info` check saying the computation runs in doubles or, when asked, in
-decimal; and an `info` check naming the approximation.
+decimal; and an `info` check naming the approximation. The arithmetic's
+part is `precision_checks(means, bases, *, raised_precision)`, which takes
+any pipelines' largest means (a base's, named in `bases`, being the one
+with no stock at the depot), so that Model 6 adds its pooled system's.
 
 `postcheck(params, table, *, raised_precision=False)` gives a `warning` for
 each of:
@@ -188,6 +191,12 @@ each of:
 
 It suggests raised precision when the table was computed in doubles, and
 gives one `info` check when it finds nothing.
+
+It is two functions, which Model 6 reuses: `postcheck_findings(params,
+table, *, backorders="expected_backorders")` gives the findings above, one
+sentence each, reading the bases' expected backorders from the column
+`backorders`; `decide_postcheck(findings, params, *,
+raised_precision=False)` turns them into the checks.
 
 ## Plots, example, registry
 

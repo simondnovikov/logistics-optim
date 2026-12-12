@@ -145,12 +145,16 @@ def work(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool 
 
 
 def check_interpolation_defined(params: DepotMultiBaseSingleLRULateralInput) -> None:
-    """`ValueError` if eq. 3-2 has no value for this input: at an order and
-    ship time of 0 it divides by zero."""
-    if order_and_ship_time(params) <= 0:
+    """`ValueError` if eq. 3-1 has no value for this input: at an order and
+    ship time S of 0 with a lateral supply time T above 0, where eq. 3-2
+    divides by zero and T is beyond eq. 3-1's domain, T at most S. (At
+    T = 0, F is 0 whatever S is.) A serious limitation of the source's
+    function, not an input error."""
+    if order_and_ship_time(params) <= 0 and params.lateral_supply_time > 0:
         raise ValueError(
-            "the source's interpolation parameter (eq. 3-2) is not defined at an order and ship time "
-            "(transport_time_depot_to_base) of 0: it divides by it"
+            "the source's interpolation is not defined at an order and ship time (transport_time_depot_to_base) "
+            "of 0 with a lateral supply time above 0: its parameter A (eq. 3-2) divides by the order and ship "
+            "time, and it is given only for a lateral supply time at most the order and ship time"
         )
 
 
@@ -158,7 +162,8 @@ def interpolation_parameter(params: DepotMultiBaseSingleLRULateralInput) -> floa
     """A, eq. 3-2: the source's regression on the order and ship time S,
     the depot repair time R (days) and the average daily demand per base D;
     `inf` where it is beyond a double. `ValueError` at S = 0."""
-    check_interpolation_defined(params)
+    if order_and_ship_time(params) <= 0:
+        raise ValueError("eq. 3-2 is not defined at an order and ship time (transport_time_depot_to_base) of 0")
     values = {
         "order_and_ship_time": order_and_ship_time(params),
         "depot_repair_time": depot_repair_time(params),
@@ -177,6 +182,7 @@ def interpolation_value(params: DepotMultiBaseSingleLRULateralInput) -> float:
     whatever A is."""
     if params.lateral_supply_time == 0:
         return 0.0
+    check_interpolation_defined(params)
     return -math.expm1(-interpolation_parameter(params) * params.lateral_supply_time)
 
 
@@ -320,6 +326,14 @@ def _bounds_check() -> Check:
 
 
 def _interpolation_check(params: DepotMultiBaseSingleLRULateralInput) -> Check:
+    if params.lateral_supply_time == 0:
+        return Check(
+            "precompute",
+            "all",
+            "The lateral supply time T is 0, so F = 0 (eq. 3-1) whatever A is.",
+            "expected_backorders = expected_backorders_pooled at every row: the bases act as one.",
+            "info",
+        )
     return Check(
         "precompute",
         "all",
@@ -356,9 +370,12 @@ def _range_checks(params: DepotMultiBaseSingleLRULateralInput) -> list[Check]:
         "info",
     )
     decision = (
-        "The source's interpolation is applied as given. Its fit is known only on the cases it was fitted on "
-        "(a mean absolute error of 2.6% against simulation there), so these results may be less accurate."
+        "The source's interpolation is applied as given. Its accuracy is known only on the cases it was fitted "
+        "on, so these results may be less accurate."
     )
+    if params.lateral_supply_time == 0:
+        # F = 0 by the function's form, so the fitted A does not enter
+        return [stock]
     checks = []
     for name, value in _input_values(params).items():
         fitted_low, fitted_high = FITTED_RANGES[name]
@@ -430,7 +447,9 @@ def postcheck(
             f"of {len(table)} rows, the first at total stock {reversed_.idxmax()}: VARI-METRIC, an "
             "approximation, comes out below the bound the source takes it to be above.",
             "The interpolation is applied as given there, so expected_backorders lies between the two values, "
-            "not between bounds of the true value.",
+            "not between bounds of the true value. This happens mostly with a short order and ship time, below the "
+            "range the interpolation was fitted on; read expected_backorders_without_laterals there instead: Model 3's "
+            "result for the same stock, with no lateral supply and no fitted function.",
             "warning",
         )
         checks = [check for check in checks if check.level == "warning"] + [reversal]
