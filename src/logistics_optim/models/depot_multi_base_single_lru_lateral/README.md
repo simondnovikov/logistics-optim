@@ -23,7 +23,8 @@ per day (the source's interpolation is a regression fitted in those units):
 - `lateral_supply_time` — days to send a spare from one base to another,
   the same between any two bases; may be 0.
 - `bases` — at least two Model 3 `Base`s (`base_name`, `arrival_rate`),
-  names unique and none `depot`.
+  names unique and none `depot` or `pooled system` (`POOLED`, the pooled
+  system's label in the checks).
 
 There is no `approximation`: the source's bounds are VARI-METRIC's.
 `as_model_3()` gives Model 3's input for the same depot and bases, under
@@ -137,8 +138,8 @@ computed, and `precompute` warns. The ranges are `FITTED_RANGES`:
 T longer than S is warned about separately: the source gives its function
 only for T at most S. At T = 0 nothing is warned about: F is 0 by the
 function's form, whatever the fit gives, and the result is the pooled
-bound. Items with repair at the bases, which the source
-treats with a separate, less accurate function, are not covered.
+bound. Items with repair at the bases are not covered: the source treats
+them separately.
 
 `pipeline_means(params)` is Model 3's, plus the pooled system's
 (`pooled_pipeline_mean`, lambda_0 (R + S)), the largest of them. Both

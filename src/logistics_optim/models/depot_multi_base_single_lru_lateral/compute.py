@@ -33,10 +33,7 @@ from ..single_base_single_lru.compute import (
     table_work,
 )
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
-from .schema import DepotMultiBaseSingleLRULateralInput
-
-# the label of the pooled system's pipeline in the checks
-POOLED = "pooled system"
+from .schema import POOLED, DepotMultiBaseSingleLRULateralInput
 
 # Eq. 3-2: A = 0.279 (8/S)^0.486 (30/R)^0.127 (D/0.22)^0.356, S and R in days, D per day
 REGRESSION_CONSTANT = 0.279
@@ -414,16 +411,26 @@ def postcheck(
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)
     reversed_ = lower - upper > BOUND_TOLERANCE * lower.abs() + rounding
     if reversed_.any():
+        if params.lateral_supply_time == 0:
+            decision = (
+                "With no lateral supply time the bases act as one, and expected_backorders is "
+                "expected_backorders_pooled, the model's answer, not an interpolation; it is the bound without "
+                "laterals, VARI-METRIC, that came out below it."
+            )
+        else:
+            decision = (
+                "The interpolation is applied as given there, so expected_backorders lies between the two values, "
+                "not between bounds of the true value. This happens mostly with a short order and ship time, below the "
+                "range the interpolation was fitted on; read expected_backorders_without_laterals there instead: Model 3's "
+                "result for the same stock, with no lateral supply and no fitted function."
+            )
         reversal = Check(
             "postcheck",
             "all",
             f"expected_backorders_pooled is above expected_backorders_without_laterals in {int(reversed_.sum())} "
             f"of {len(table)} rows, the first at total stock {reversed_.idxmax()}: VARI-METRIC, an "
             "approximation, comes out below the bound the source takes it to be above.",
-            "The interpolation is applied as given there, so expected_backorders lies between the two values, "
-            "not between bounds of the true value. This happens mostly with a short order and ship time, below the "
-            "range the interpolation was fitted on; read expected_backorders_without_laterals there instead: Model 3's "
-            "result for the same stock, with no lateral supply and no fitted function.",
+            decision,
             "warning",
         )
         checks = [check for check in checks if check.level == "warning"] + [reversal]

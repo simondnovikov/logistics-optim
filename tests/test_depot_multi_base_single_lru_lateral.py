@@ -293,6 +293,28 @@ def test_postcheck_flags_a_lower_bound_above_the_upper_one():
     assert not check.suggests_raised_precision
 
 
+def test_at_no_lateral_supply_time_a_reversal_keeps_the_pooled_answer():
+    # a short order and ship time, where VARI-METRIC comes out below the pooled system
+    params = DepotMultiBaseSingleLRULateralInput(
+        unit_cost=1.0,
+        mean_repair_time=20.0,
+        transport_time_base_to_depot=0.0,
+        transport_time_depot_to_base=0.01,
+        lateral_supply_time=0.0,
+        bases=[Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=0.5)],
+        cost_cap=40.0,
+    )
+    table = analytic_lateral_curve(params)
+
+    (reversal,) = [check for check in postcheck(params, table) if "above expected_backorders_without" in check.finding]
+
+    assert "expected_backorders_pooled, the model's answer" in reversal.decision
+    assert "read expected_backorders_without_laterals" not in reversal.decision
+    assert "read expected_backorders_without_laterals" in postcheck(
+        params.model_copy(update={"lateral_supply_time": 0.005}), table
+    )[-1].decision
+
+
 def test_postcheck_takes_the_bounds_equal_at_no_stock_up_to_rounding():
     params = small()
     table = analytic_lateral_curve(params)
@@ -340,6 +362,17 @@ def test_one_base_is_refused_since_nothing_can_be_sent_between_bases():
         small().model_validate(small().model_dump() | {"bases": [{"base_name": "a", "arrival_rate": 0.5}]})
     with pytest.raises(ValidationError):
         raw(bases=raw().bases[:1])
+
+
+@pytest.mark.parametrize("name", ["depot", "pooled system"])
+def test_a_base_may_not_take_a_reserved_name(name):
+    bases = [{"base_name": name, "arrival_rate": 0.5}, {"base_name": "b", "arrival_rate": 0.3}]
+    with pytest.raises(ValidationError):
+        small().model_validate(small().model_dump() | {"bases": bases})
+    with pytest.raises(ValidationError) as caught:
+        raw(bases=[BaseRawInput(base_name=name, arrival_rate=1.0), *raw().bases[1:]])
+
+    assert [error["type"] for error in caught.value.errors()] == ["reserved_base_name"]
 
 
 def raw(**settings) -> DepotMultiBaseSingleLRULateralRawInput:

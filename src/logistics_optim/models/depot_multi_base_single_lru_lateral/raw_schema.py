@@ -25,7 +25,7 @@ from ..depot_multi_base_single_lru.raw_schema import (
 )
 from ..depot_multi_base_single_lru.raw_schema import resolve as resolve_model_3
 from ..depot_multi_base_single_lru.schema import DEPOT
-from .schema import DepotMultiBaseSingleLRULateralInput
+from .schema import POOLED, DepotMultiBaseSingleLRULateralInput
 
 _RESOLUTION_TIME_UNIT: TimeUnit = "day"
 
@@ -78,6 +78,10 @@ class DepotMultiBaseSingleLRULateralRawInput(BaseModel):
         if DEPOT in counts:
             raise PydanticCustomError(
                 "reserved_base_name", "no base may be named {name}, the depot's name", {"name": DEPOT}
+            )
+        if POOLED in counts:
+            raise PydanticCustomError(
+                "reserved_base_name", "no base may be named {name}, the pooled system's name", {"name": POOLED}
             )
         return bases
 

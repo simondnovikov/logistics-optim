@@ -10,6 +10,9 @@ from ..depot_multi_base_single_lru.schema import (
     DepotMultiBaseSingleLRUInput,
 )
 
+# the label of the pooled system's pipeline in the checks, so no base may be called this
+POOLED = "pooled system"
+
 
 class DepotMultiBaseSingleLRULateralInput(BaseModel):
     """Inputs for Model 6: Model 3's central depot with the only workshop
@@ -51,6 +54,8 @@ class DepotMultiBaseSingleLRULateralInput(BaseModel):
             raise ValueError("base_name must be unique across bases")
         if DEPOT in names:
             raise ValueError(f"no base may be named {DEPOT!r}, the name of the depot's column")
+        if POOLED in names:
+            raise ValueError(f"no base may be named {POOLED!r}, the name of the pooled system")
         return bases
 
     @model_validator(mode="after")
