@@ -6,22 +6,25 @@ formula, and the shopping list that buys the most availability per dollar.
 Source: Chapters 2 and 3 and Appendix C of the report.
 """
 
+from logistics_optim.availability import (
+    component_availability,
+    log_component_availability,
+)
 from logistics_optim.registry import ModelSpec
 from logistics_optim.tabular import TabularLayout
 
 from .compute import (
     analytic_shopping_list,
-    availability_rate,
     basket_for_availability_targets,
     beyond_doubles,
     beyond_largest_double,
     check_slots,
-    component_availability,
     component_tables,
     convexified_segments,
     installed_units,
-    item_availability,
     item_tables,
+    log_availability_rate,
+    log_item_availability,
     postcheck,
     precompute,
     runs_in_decimal,
@@ -69,7 +72,6 @@ __all__ = [
     "Subtype",
     "SubtypeRawInput",
     "analytic_shopping_list",
-    "availability_rate",
     "basket_for_availability_targets",
     "beyond_doubles",
     "beyond_largest_double",
@@ -78,8 +80,10 @@ __all__ = [
     "component_tables",
     "convexified_segments",
     "installed_units",
-    "item_availability",
     "item_tables",
+    "log_availability_rate",
+    "log_component_availability",
+    "log_item_availability",
     "postcheck",
     "precompute",
     "resolve",

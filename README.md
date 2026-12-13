@@ -55,7 +55,7 @@ the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6, up
 to about 6 times for Model 2, up to about 15 times for Model 4, about 1
 to 4.5 times for Model 7 (0.65 for large fleets with many base channels and few spares), about 1 to
-14 times for Model 8 (the most at raised precision), and for
+23 times for Model 8 (the most at raised precision), and for
 Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
 and up to about 140 times where it does not. It is `inf` for an input too
@@ -67,7 +67,9 @@ core table: they compute the items' tables again, run Model 1's
 slots, and the three together took up to about 2.3 microseconds a unit,
 inputs of thousands of applications at few stock levels included. It
 counts at raised precision whenever the run is computed there, asked or
-not (`runs_in_decimal`). The other models' checks are not counted.
+not (`runs_in_decimal`), and there each term's Decimal logarithms (the
+availability is carried in logarithms), up to about 280 microseconds a
+term. The other models' checks are not counted.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
 (stage, item, finding, decision, level):
@@ -137,7 +139,9 @@ steps of an allocation by total expected backorders, not every stock.
   `prod_j (1 - EBO_j(s_j) / (N * Z_j)) ** Z_j` over the items j, with
   `N = number_of_systems` and `Z_j = 1`, one unit of every item on every
   system (`logistics_optim.availability.aircraft_availability`, which
-  takes other `Z_j` too).
+  takes other `Z_j` too). The product is carried as a sum of logarithms,
+  `sum_j Z_j * ln(1 - EBO_j / (N * Z_j))` (`log_aircraft_availability`),
+  exponentiated once per row.
   - It assumes each item's backorders are spread at random over the
     systems, independently of the other items' (the items' pipelines are
     independent), and that no part is moved from one system to another
@@ -158,8 +162,9 @@ steps of an allocation by total expected backorders, not every stock.
   too, and there it is exactly the expected share of systems operating:
   the fleet is finite, so the backorders never exceed the systems.
 - **Model 8** is the Aircraft Availability Model itself: its availability
-  is the same product (`logistics_optim.availability.component_availability`,
-  of which `aircraft_availability` is the case of every item on every
+  is the same product, carried in logarithms
+  (`logistics_optim.availability.log_component_availability`,
+  of which `log_aircraft_availability` is the case of every item on every
   system), over subtypes, quantities per aircraft and application shares,
   and its shopping list buys by that availability per dollar, so a
   target's basket is the cheapest of the list's steps reaching it. Its

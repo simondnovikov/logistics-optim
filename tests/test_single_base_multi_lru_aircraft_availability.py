@@ -9,7 +9,7 @@ import pytest
 from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
-from logistics_optim.availability import _decimal_log1m
+from logistics_optim.availability import decimal_expm1, decimal_log1p
 from logistics_optim.eligibility import check_eligibility
 from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     EXAMPLE,
@@ -23,14 +23,15 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     Subtype,
     SubtypeRawInput,
     analytic_shopping_list,
-    availability_rate,
     basket_for_availability_targets,
     component_availability,
     component_tables,
     convexified_segments,
     installed_units,
-    item_availability,
     item_tables,
+    log_availability_rate,
+    log_component_availability,
+    log_item_availability,
     postcheck,
     precompute,
     resolve,
@@ -166,9 +167,37 @@ def test_a_large_qpa_keeps_the_share_of_empty_slots(qpa):
 
 def test_a_nan_share_of_empty_slots_is_nan_at_raised_precision_whatever_the_qpa():
     with localcontext(decimal_context()):
-        assert _decimal_log1m(Decimal("NaN")).is_nan()
+        assert decimal_log1p(Decimal("NaN")).is_nan() and decimal_expm1(Decimal("NaN")).is_nan()
         for qpa in (1, 2, 10**60):
-            assert component_availability(Decimal("NaN"), Decimal(1), qpa, Decimal(1), Decimal(1)).is_nan()
+            for share in (Decimal(1), Decimal("0.5")):
+                assert log_component_availability(Decimal("NaN"), Decimal(1), qpa, share, Decimal(1)).is_nan()
+
+
+@pytest.mark.parametrize("value", ["1e-60", "-3e-30", "1e-17", "0.0099", "-0.0099", "0.01", "-0.01", "0.3", "0"])
+def test_the_decimal_series_keep_their_digits_near_0(value):
+    z = Decimal(value)
+    with localcontext() as context:
+        context.prec = 200
+        log1p, expm1 = (1 + z).ln(), z.exp() - 1
+    with localcontext(decimal_context()):
+        for got, exact in ((decimal_log1p(z), log1p), (decimal_expm1(z), expm1)):
+            assert got == exact == 0 if z == 0 else abs((got - exact) / exact) < Decimal("1e-48")
+
+
+def test_the_log_of_an_average_over_subtypes_keeps_its_digits_near_1_and_near_0():
+    # the item once on every aircraft of two subtypes: the mean of their equal availabilities, 1 - x
+    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=4)]
+    params = AircraftAvailabilityInput(
+        items=items,
+        subtypes=[Subtype(subtype_name="s", number_of_systems=3), Subtype(subtype_name="t", number_of_systems=1)],
+        applications=[Application(item_name="a", subtype_name=name, qpa=1, application_share=1.0) for name in "st"],
+        cost_cap=10.0,
+    )
+    for backorders in (1e-20, 1.0, 4.0 - 1e-12):
+        x = Fraction(backorders) / 4
+        exact = math.log1p(-float(x)) if backorders < 1 else math.log(float(1 - x))
+        (log,) = log_item_availability(params, {"a": backorders}).values()
+        assert log == pytest.approx(exact, rel=1e-12)
 
 
 @pytest.mark.parametrize(("qpa", "aircraft", "named"), [(10**309, 1, "a on only: qpa 1e+309"), (10**300, 10**9, "a: 1e+309 installed units")])
@@ -195,10 +224,10 @@ def test_item_availability_with_one_subtype_and_qpa_1_is_one_minus_ebo_over_n():
     params = one_subtype(items, 25)
     backorders = {"i0": 0.7, "i1": 2.0, "i2": 4.5}
 
-    q = item_availability(params, backorders)
+    log_q = log_item_availability(params, backorders)
 
-    assert q == pytest.approx({name: 1 - value / 25 for name, value in backorders.items()}, rel=1e-15)
-    assert availability_rate(q.values()) == pytest.approx(math.prod(1 - v / 25 for v in backorders.values()))
+    assert log_q == pytest.approx({name: math.log1p(-value / 25) for name, value in backorders.items()}, rel=1e-15)
+    assert log_availability_rate(log_q.values()) == pytest.approx(sum(math.log1p(-v / 25) for v in backorders.values()))
 
 
 def test_use_factors_spread_the_backorders_over_the_installed_units(params):
@@ -252,9 +281,9 @@ def test_use_factors_follow_flying_hours_only_for_items_removed_per_flying_hour(
     # the radar's backorders fall on the busy aircraft three times as often; the battery's on both alike
     assert (factors["radar", "busy"], factors["radar", "calm"]) == pytest.approx((1.5, 0.5))
     assert factors["battery", "busy"] == factors["battery", "calm"] == 1.0
-    q = item_availability(params, {"radar": 4.0, "battery": 4.0})
-    assert q["radar"] == pytest.approx(0.5 * (1 - 1.5 * 4 / 40) ** 2 + 0.5 * (1 - 0.5 * 4 / 40) ** 2)
-    assert q["battery"] == pytest.approx((1 - 4 / 40) ** 2)
+    log_q = log_item_availability(params, {"radar": 4.0, "battery": 4.0})
+    assert math.exp(log_q["radar"]) == pytest.approx(0.5 * (1 - 1.5 * 4 / 40) ** 2 + 0.5 * (1 - 0.5 * 4 / 40) ** 2)
+    assert math.exp(log_q["battery"]) == pytest.approx((1 - 4 / 40) ** 2)
 
 
 def test_resolve_marks_only_the_flying_hour_paths_as_demand_per_flying_hour():
@@ -455,12 +484,12 @@ def test_units_whose_improvement_grows_are_bought_as_one_group():
     assert set(groups["item_purchased"]) == {"sensor"}
     # a single unit inside a group would have bought less availability than the group's mean
     tables = component_tables(params, item_tables(params))
-    q = tables["sensor"]["component_availability"]
+    log_q = tables["sensor"]["log_component_availability"]
     first = groups.index[0]
     low = table.loc[first - 1, "stock_level_sensor"]
     high = table.loc[first, "stock_level_sensor"]
-    mean = math.log(q[high] / q[low]) / (high - low)
-    assert math.log(q[low + 1] / q[low]) < mean
+    mean = (log_q[high] - log_q[low]) / (high - low)
+    assert log_q[low + 1] - log_q[low] < mean
     assert table.loc[first, "sort_value"] == pytest.approx(mean / 50.0)
     info = [c for c in postcheck(params, table) if "several units" in c.finding]
     assert len(info) == 1 and info[0].level == "info"

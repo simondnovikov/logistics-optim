@@ -89,12 +89,23 @@ All times in days.
 
 ## Computation (`compute.py`)
 
-- `component_availability` is `logistics_optim.availability`'s, equation
-  (2.4) ((2.1) with use factor 1); `aircraft_availability` there, which
-  Model 2 uses, is the same function with every item on every system. It
-  takes the power of `qpa` as `exp(qpa * ln(1 - x))`, `ln(1 - x)` without
-  forming `1 - x` where x, the share of slots empty, is small, so that a
-  large `qpa` does not lose x to rounding.
+Availabilities are carried as natural logarithms, in every column and
+helper whose name has `log` in it, from equation (2.4) to the list's
+running total; only the `availability` column is exponentiated, row by
+row. Powers become products, products sums, and the sort values are
+differences of logarithms, so a large `qpa` or an availability near 1
+keeps its digits.
+
+- `log_component_availability` is `logistics_optim.availability`'s,
+  equation (2.4) ((2.1) with use factor 1) in logarithms: `qpa * ln(1 -
+  x)`, x the share of slots empty, and with an `application_share` b
+  below 1 `ln(1 + b * (exp(qpa * ln(1 - x)) - 1))`, `ln(1 + .)` and
+  `exp(.) - 1` taken without forming the sum (`log1p`, `expm1`; at raised
+  precision `decimal_log1p` and `decimal_expm1`, whose series are used
+  below 0.01). `component_availability` is its exponential, for a caller
+  that wants the probability. `log_aircraft_availability` there, which
+  Model 2 uses, sums the same logarithms with every item on every
+  system, and `aircraft_availability` exponentiates that sum.
 - `installed_units(params)` — each item's installed units over the fleet,
   in `Decimal` if `in_decimal`; `ValueError` in doubles where a `qpa` or
   an item's sum is beyond the largest double (`beyond_largest_double`).
@@ -110,22 +121,27 @@ All times in days.
   `beyond_doubles`, or when a `qpa` or an item's installed units are
   `beyond_largest_double`. `analytic_shopping_list`, `precompute`, `postcheck`
   and `work` all follow it, and each computes the use factors once.
-- `item_availability(params, expected_backorders)` — equation (2.2) per
-  item: the subtypes' `component_availability`, weighted by their
-  aircraft, 1 on the subtypes the item is not installed on.
-- `availability_rate(component_availabilities)` — equation (2.5), their
-  product.
+- `log_item_availability(params, expected_backorders)` — equation (2.2)
+  per item, in logarithms: the subtypes' component availabilities,
+  weighted by their aircraft, 1 on the subtypes the item is not
+  installed on. An item on every aircraft of one subtype keeps its
+  component's logarithm. Otherwise the mean is `1 + s`, s the weighted
+  sum of `exp(l) - 1` over its subtypes' logarithms l, taken as `ln(1 +
+  s)` while s > -1/2 and as the logarithm of the weighted sum of `exp(l)`
+  below, so that it keeps its digits near 1 and near 0.
+- `log_availability_rate(log_component_availabilities)` — equation
+  (2.5) in logarithms: their sum.
 - `item_tables(params, *, raised_precision=False)` — Model 1's
   `backorder_table` per item (its range and precision included; with
   `raised_precision`, `Decimal` values).
 - `starting_backorders(params)` and `check_slots(params, backorders)` —
   the items' expected backorders at their stock on hand, and the refusal
-  (`ValueError`) where `component_availability` would not be a probability
+  (`ValueError`) where the component availability would not be a probability
   at the stock on hand of some item on some subtype (see below).
 - `component_tables(params, item_tables)` — per item, from its stock on
   hand to its `max_stock_level`: `expected_backorders` and
-  `component_availability` (the item's, from `item_availability`) per
-  stock level, and `unit_cost`. Calls `check_slots` first. In the
+  `log_component_availability` (the item's, from `log_item_availability`)
+  per stock level, and `unit_cost`. Calls `check_slots` first. In the
   arithmetic of `item_tables`: for an input that `runs_in_decimal`
   without being asked, pass `item_tables(params, raised_precision=True)`
   (doubles raise `ValueError` there); `analytic_shopping_list` switches
@@ -144,10 +160,11 @@ All times in days.
   `step`) in decreasing sort value (equation (3.2)): `item_purchased`,
   `units_purchased` (more than 1 for a group), `sort_value`,
   `cumulative_cost` (of the units bought, not of the stock on hand),
-  `expected_backorders` (all items'), `availability` (equation (3.3),
-  kept as a running sum of logarithms, so it is `availability_rate` at
-  the row's stock levels), and one `stock_level_<item_name>` column per
-  item. Step 0 is the stock on hand. As in Model 2, the step that takes
+  `expected_backorders` (all items'), `log_availability` (equation (3.3)
+  in logarithms: the running sum of the items' logarithms, so it is
+  `log_availability_rate` at the row's stock levels, and `-inf` while an
+  item's availability is 0), `availability` (its exponential), and one
+  `stock_level_<item_name>` column per item. Step 0 is the stock on hand. As in Model 2, the step that takes
   the cost to or past `cost_cap` is the last; the list also ends when
   every item reaches its `max_stock_level`. Ties go to the item listed
   first. Computed in the arithmetic of the tables' values; returns
@@ -173,14 +190,16 @@ All times in days.
   `stock_on_hand` once), per stock level from the stock on hand
   `LEVEL_WORK` (3) plus `APPLICATION_WORK`
   (0.5) per subtype the item is on (`DECIMAL_TIMES`, 30, times that at
-  raised precision), and per step of the list (`allocation_steps`)
-  `STEP_WORK` (15) plus `STOCK_WORK` (1) per item.
+  raised precision, and there `DECIMAL_LOG_WORK`, 100, more per subtype:
+  the Decimal logarithms and exponentials of equations (2.4) and (2.2)),
+  and per step of the list (`allocation_steps`) `STEP_WORK` (15) plus
+  `STOCK_WORK` (1) per item.
 
 ## Range, precision and checks
 
 - **Refused (serious).** Where an item's expected backorders at its stock
   on hand, times its use factor on a subtype, exceed its installed units,
-  `component_availability` is not a probability there, and the model is
+  the component availability (equation (2.4)) is not a probability there, and the model is
   not computed: `precompute` and `analytic_shopping_list` raise
   `ValueError` naming the item and subtype. It needs a repair pipeline
   larger than the installed units (or, with use factors, than those on a
@@ -194,17 +213,27 @@ All times in days.
   raised precision, as Model 1 does above its threshold, and `precompute`
   records it as a `warning` naming the item and subtype. Only what is
   refused at raised precision too (an item with more expected
-  backorders than its slots, above) is refused.
+  backorders than its slots, above) is refused. Carrying the
+  availability in logarithms does not cover these factors: equation
+  (2.4)'s share of slots empty, `U * EBO / T`, is formed from them as a
+  plain double.
 - **A qpa or installed units beyond the largest double (mild).** A `qpa`
   of 2^1024 or more, or an item's installed units summing past about
   1.8e308, would overflow in doubles: the whole run is computed at raised
   precision, and `precompute` records it as a `warning` naming the item
-  (and the subtype, for a `qpa`).
-- **Rounding (mild).** In doubles, a component availability within about
-  `1e-16` of 1 stops improving, and the list goes on buying units with a
-  sort value of 0 (or slightly below) until `cost_cap`; an item's
-  expected backorders far beyond its mean can come out slightly negative.
-  Raised precision removes both up to Model 1's default horizon.
+  (and the subtype, for a `qpa`). The logarithms do not cover these
+  either: `qpa` multiplies `ln(1 - x)`, and the installed units divide the
+  backorders, as plain doubles.
+- **Rounding (mild).** Carried in logarithms, an availability near 1
+  keeps its digits, so far beyond an item's mean the list's sort values
+  follow the rounding residue of Model 1's expected backorders (about
+  `1e-16` of the pipeline in doubles): tiny sort values, some slightly
+  negative, units grouped where the residue happens to rise, and the
+  availability falling in its last digits, until `cost_cap`; an item's
+  expected backorders there can come out slightly negative. `postcheck`
+  warns of each and suggests raised precision, which removes nearly all of
+  it up to Model 1's default horizon (its own residue is about `1e-50` of
+  the pipeline).
 
 `precompute(raw, params, *, raised_precision=False)` records the items'
 input paths (when `raw` has them), Model 1's precision decision per item,

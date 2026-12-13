@@ -230,8 +230,28 @@ def model_8(p: BaseModel) -> list[Variant]:
         ]
         return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": 1e9})
 
+    def applied(empty: float, subtypes: int, max_stock_level: int, count: int = 1, share: float = 1.0) -> BaseModel:
+        # one aircraft per subtype, every item once on each, a share `empty` of its slots empty at stock 0
+        items = [
+            Item(item_name=f"q{i}", arrival_rate=empty * share * subtypes / 10.0, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=max_stock_level)
+            for i in range(count)
+        ]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=1) for k in range(subtypes)]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=1, application_share=share)
+            for item in items
+            for kind in kinds
+        ]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": 1e9})
+
     return [
         ("example", p, False),
+        # many applications at raised precision, x above 0.01: a Decimal logarithm per term, and on a share an
+        # exponential and a logarithm more
+        ("half the slots empty on 600 subtypes, raised precision", applied(0.5, 600, 10), True),
+        ("2% of the slots empty on 300 subtypes, raised precision", applied(0.02, 300, 30), True),
+        ("half the slots empty on a share of 300 subtypes, raised precision", applied(0.5, 300, 10, share=0.5), True),
+        ("1% of the slots empty, a share of 200 subtypes, 3 items", applied(0.0098, 200, 20, count=3, share=0.5), True),
         # many applications per stock level: the use factors and the checks per application
         ("1 flown item on 3000 subtypes, nothing to buy", flown(1, 3000, 0), False),
         ("2 flown items on 500 subtypes, on a share", flown(2, 500, 0, share=0.3), False),

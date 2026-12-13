@@ -14,9 +14,10 @@ from dataclasses import replace
 from decimal import Decimal, localcontext
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
-from ...availability import component_availability
+from ...availability import decimal_expm1, decimal_log1p, log_component_availability
 from ...checks import Check, out_of_range
 from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_single_lru.compute import (
@@ -179,7 +180,7 @@ def _arithmetic(
     return in_decimal, installed_units(params, in_decimal=in_decimal), factors, exact
 
 
-def item_availability(
+def log_item_availability(
     params: AircraftAvailabilityInput,
     expected_backorders: dict[str, Any],
     *,
@@ -187,11 +188,16 @@ def item_availability(
     installed: dict[str, Any] | None = None,
     factors: dict[tuple[str, str], Any] | None = None,
 ) -> dict[str, Any]:
-    """Equation (2.2) for each item in `expected_backorders` (a value or an
-    array of values per item): the subtypes' `component_availability`
-    (equation (2.4)) averaged with their number of aircraft as weights; 1
-    on a subtype the item is not installed on. `installed` and `factors`
-    are computed when not given."""
+    """The natural logarithm of equation (2.2) for each item in
+    `expected_backorders` (a value or an array of values per item): of the
+    subtypes' component availabilities (equation (2.4),
+    `log_component_availability`) averaged with their number of aircraft
+    as weights, 1 on a subtype the item is not installed on. An item on
+    every aircraft of a single subtype keeps its component's logarithm as
+    it is. Otherwise, with w the weights and l the logarithms, the mean is
+    `1 + s`, s = sum w (exp(l) - 1), and its logarithm `ln(1 + s)` while
+    s > -1/2, `ln(sum w exp(l))` below, so that it keeps its digits near 1
+    and near 0. `installed` and `factors` are computed when not given."""
     number = Decimal if in_decimal else float
     installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
     factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
@@ -200,22 +206,48 @@ def item_availability(
     by_item = defaultdict(list)
     for a in params.applications:
         by_item[a.item_name].append(a)
-    availability = {}
+    log_availability = {}
     with localcontext(decimal_context()):
         for name, ebo in expected_backorders.items():
-            uncarried = fleet - sum(sizes[a.subtype_name] for a in by_item[name])
-            total = number(uncarried) / fleet
-            for a in by_item[name]:
-                total = total + number(sizes[a.subtype_name]) / fleet * component_availability(
+            uncarried = number(fleet - sum(sizes[a.subtype_name] for a in by_item[name])) / fleet
+            weights = [number(sizes[a.subtype_name]) / fleet for a in by_item[name]]
+            logs = [
+                log_component_availability(
                     ebo, installed[name], a.qpa, number(a.application_share), factors[name, a.subtype_name]
                 )
-            availability[name] = total
-    return availability
+                for a in by_item[name]
+            ]
+            log_availability[name] = _log_mean(uncarried, weights, logs, in_decimal)
+    return log_availability
 
 
-def availability_rate(component_availabilities: Any) -> Any:
-    """Equation (2.5): the availability rate, the product of the items' component availabilities."""
-    return math.prod(component_availabilities)
+def _log_mean(rest: Any, weights: list, logs: list, in_decimal: bool) -> Any:
+    if rest == 0 and len(logs) == 1:
+        return logs[0]
+    if in_decimal:
+        return _decimal_log_mean(rest, weights, logs)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        shortfall = sum(w * np.expm1(log) for w, log in zip(weights, logs, strict=True))
+        mean = rest + sum(w * np.exp(log) for w, log in zip(weights, logs, strict=True))
+        return np.where(shortfall > -0.5, np.log1p(shortfall), np.log(mean))[()]
+
+
+def _decimal_log_mean(rest: Decimal, weights: list[Decimal], logs: list) -> Any:
+    scalar = not isinstance(logs[0], np.ndarray)
+    logs = [np.atleast_1d(np.asarray(log, dtype=object)) for log in logs]
+    expm1 = np.frompyfunc(decimal_expm1, 1, 1)
+    shortfall = sum((w * expm1(log) for w, log in zip(weights, logs, strict=True)), Decimal(0))
+    result = np.frompyfunc(decimal_log1p, 1, 1)(shortfall)
+    # near 0 the mean is summed as it is
+    for i in [i for i, value in enumerate(shortfall) if value <= Decimal("-0.5")]:
+        result[i] = (rest + sum((w * log[i].exp() for w, log in zip(weights, logs, strict=True)), Decimal(0))).ln()
+    return result[0] if scalar else result
+
+
+def log_availability_rate(log_component_availabilities: Any) -> Any:
+    """The natural logarithm of equation (2.5), the availability rate: the
+    sum of the items' logarithms, for the product of their availabilities."""
+    return sum(log_component_availabilities)
 
 
 def starting_backorders(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> dict[str, Any]:
@@ -286,8 +318,9 @@ def component_tables(
     factors: dict[tuple[str, str], Any] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Per item, from its stock on hand up: `expected_backorders` and
-    `component_availability` (the item's availability, equation (2.2)) at each stock
-    level, and `unit_cost`, in the arithmetic of `item_tables`' values
+    `log_component_availability` (the natural logarithm of the item's
+    availability, equation (2.2), from `log_item_availability`) at each
+    stock level, and `unit_cost`, in the arithmetic of `item_tables`' values
     (`factors`, the use factors, in the same; computed when not given).
     `ValueError` (`check_slots`) before any is computed if one is not a
     probability."""
@@ -306,25 +339,21 @@ def component_tables(
         name: table["expected_backorders"].loc[start[name] :].to_numpy(dtype=object if in_decimal else float)
         for name, table in item_tables.items()
     }
-    availability = item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
+    log_availability = log_item_availability(
+        params, backorders, in_decimal=in_decimal, installed=installed, factors=factors
+    )
     return {
         name: pd.DataFrame(
             {
                 "item": name,
                 "expected_backorders": list(backorders[name]),
-                "component_availability": list(availability[name]),
+                "log_component_availability": list(log_availability[name]),
                 "unit_cost": table["unit_cost"].iloc[0],
             },
             index=pd.RangeIndex(start[name], start[name] + len(backorders[name]), name="stock_level"),
         )
         for name, table in item_tables.items()
     }
-
-
-def _ln(value: Any) -> Any:
-    if isinstance(value, Decimal):
-        return value.ln() if value > 0 else Decimal("-Infinity")
-    return math.log(value) if value > 0 else -math.inf
 
 
 def convexified_segments(log_availability: list, start: int) -> list[tuple[int, int, Any]]:
@@ -364,9 +393,11 @@ def shopping_list(component_tables: dict[str, pd.DataFrame], cost_cap: float) ->
     (equation (3.2)): `item_purchased`, `units_purchased` (more than 1 for
     a group, see `convexified_segments`),
     `sort_value`, `cumulative_cost`, `expected_backorders` (all items'),
-    `availability` (equation (3.3), kept as a running sum of ln q, so it
-    is equation (2.5)'s product at the row's stock levels), and one
-    `stock_level_<item_name>` column per item. Step 0 is the stock on
+    `log_availability` (equation (3.3) in logarithms: the running sum of
+    the items' ln q, so it is `log_availability_rate` at the row's stock
+    levels; `-inf` while an item's q is 0), `availability` (its
+    exponential, taken per row), and one `stock_level_<item_name>` column
+    per item. The sort values are differences of ln q. Step 0 is the stock on
     hand. A step that takes the cumulative cost to or past `cost_cap` is
     the last; the list also ends when every item reaches its
     `max_stock_level`.
@@ -381,18 +412,18 @@ def shopping_list(component_tables: dict[str, pd.DataFrame], cost_cap: float) ->
         raise ValueError("component_tables must not be empty")
     with localcontext(decimal_context()):
         table = _shopping_list(component_tables, cost_cap)
-    for column in ("sort_value", "expected_backorders", "availability"):
+    for column in ("sort_value", "expected_backorders", "log_availability", "availability"):
         table[column] = table[column].astype(float)
     return table
 
 
 def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
     names = list(tables)
-    in_decimal = isinstance(next(iter(tables.values()))["component_availability"].iloc[0], Decimal)
+    in_decimal = isinstance(next(iter(tables.values()))["log_component_availability"].iloc[0], Decimal)
     unit_cost = {name: float(table["unit_cost"].iloc[0]) for name, table in tables.items()}
     divisor = {name: Decimal(cost) if in_decimal else cost for name, cost in unit_cost.items()}
     backorders = {name: dict(table["expected_backorders"].items()) for name, table in tables.items()}
-    logs = {name: [_ln(q) for q in table["component_availability"]] for name, table in tables.items()}
+    logs = {name: list(table["log_component_availability"]) for name, table in tables.items()}
     stock = {name: int(table.index[0]) for name, table in tables.items()}
     segments = {name: convexified_segments(logs[name], stock[name]) for name in names}
 
@@ -405,6 +436,7 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
     total_ebo = sum(backorders[name][stock[name]] for name in names)
 
     def row(step: int, item: str | None, units: int, sort_value: Any) -> dict[str, Any]:
+        log = -infinite if zeros else log_availability
         availability = zero if zeros else (log_availability.exp() if in_decimal else math.exp(log_availability))
         return {
             "step": step,
@@ -413,6 +445,7 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
             "sort_value": sort_value,
             "cumulative_cost": total_cost,
             "expected_backorders": total_ebo,
+            "log_availability": log,
             "availability": availability,
             **{f"stock_level_{name}": stock[name] for name in names},
         }
@@ -490,6 +523,11 @@ ITEM_CHECK_WORK = 1000.0
 # (about 17 to 42 microseconds an application measured, the most for items
 # flown on a share of their subtypes)
 APPLICATION_RUN_WORK = 20.0
+# and, at raised precision, of each subtype at each level: equation (2.4) in
+# logarithms, a Decimal ln(1 - x), and on several subtypes or a share an
+# exponential and a logarithm more (about 10 to 280 microseconds a term
+# measured, the most for half the slots empty on a share of the aircraft)
+DECIMAL_LOG_WORK = 100.0
 
 
 def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> float:
@@ -508,23 +546,30 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
         applications[a.item_name] += 1
     raised_precision = runs_in_decimal(params, raised_precision=raised_precision)
     times = DECIMAL_TIMES if raised_precision else 1.0
-    tables = levels = 0.0
+    tables = levels = terms = 0.0
     for item in params.items:
         in_decimal = raised_precision_needed(_as_model_1(item), raised_precision=raised_precision)
         rows = as_work(item.max_stock_level) + 1
         tables += 2 * table_work(rows, in_decimal=in_decimal)
         tables += table_work(as_work(item.stock_on_hand) + 1, in_decimal=in_decimal)
-        levels += as_work(item.max_stock_level - item.stock_on_hand + 1) * (
-            LEVEL_WORK + APPLICATION_WORK * applications[item.item_name]
-        )
+        stock_levels = as_work(item.max_stock_level - item.stock_on_hand + 1)
+        levels += stock_levels * (LEVEL_WORK + APPLICATION_WORK * applications[item.item_name])
+        if applications[item.item_name]:
+            terms += stock_levels * applications[item.item_name]
     steps = allocation_steps(
         [item.unit_cost for item in params.items],
         [as_work(item.max_stock_level - item.stock_on_hand) for item in params.items],
         params.cost_cap,
     )
     checks = ITEM_CHECK_WORK * len(params.items) + APPLICATION_RUN_WORK * len(params.applications)
+    logarithms = DECIMAL_LOG_WORK * terms if raised_precision else 0.0
     return finite_or_inf(
-        RUN_WORK + checks + tables + times * levels + steps * (STEP_WORK + STOCK_WORK * len(params.items))
+        RUN_WORK
+        + checks
+        + tables
+        + times * levels
+        + logarithms
+        + steps * (STEP_WORK + STOCK_WORK * len(params.items))
     )
 
 
@@ -561,7 +606,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         ]
     backorders = starting_backorders(params, raised_precision=in_decimal)
     check_slots(params, backorders, installed=installed, factors=factors)
-    starting = item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
+    starting = log_item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
     edges = [
         Check(
             "precompute",
@@ -572,8 +617,8 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "starts from an availability of 0.",
             "warning",
         )
-        for name, q in starting.items()
-        if q == 0
+        for name, log in starting.items()
+        if log == -math.inf
     ]
     edges += [
         Check(
