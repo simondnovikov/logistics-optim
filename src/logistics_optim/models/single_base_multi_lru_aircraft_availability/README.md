@@ -119,7 +119,11 @@ All times in days.
 - `component_tables(params, item_tables)` — per item, from its stock on
   hand to its `max_stock_level`: `expected_backorders` and
   `component_availability` (the item's, from `item_availability`) per
-  stock level, and `unit_cost`. Calls `check_slots` first.
+  stock level, and `unit_cost`. Calls `check_slots` first. In the
+  arithmetic of `item_tables`: for an input that `runs_in_decimal`
+  without being asked, pass `item_tables(params, raised_precision=True)`
+  (doubles raise `ValueError` there); `analytic_shopping_list` switches
+  by itself.
 - `convexified_segments(log_availability, start)` — one item's units as
   the list buys them, as `(from, to, gain)` with the gain in log
   availability. Where a unit gains more than the unit before it, the

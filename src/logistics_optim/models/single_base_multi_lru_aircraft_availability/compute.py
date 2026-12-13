@@ -84,8 +84,11 @@ def _exact_use_factors(params: AircraftAvailabilityInput) -> dict[tuple[str, str
 
 
 def _text(value: Any) -> str:
-    """`value` to 6 significant digits, a `Decimal` beyond the range of doubles included."""
-    return f"{value.normalize(decimal_context()):.6g}" if isinstance(value, Decimal) else f"{value:.6g}"
+    """`value` to 6 significant digits: as a double where it is one, in the
+    `Decimal`'s own form only beyond the range of doubles."""
+    if isinstance(value, Decimal) and value != 0 and not sys.float_info.min <= abs(float(value)) <= sys.float_info.max:
+        return f"{value.normalize(decimal_context()):.6g}"
+    return f"{float(value):.6g}"
 
 
 def beyond_doubles(factors: dict[tuple[str, str], Decimal]) -> dict[tuple[str, str], Decimal]:
@@ -113,7 +116,8 @@ def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) 
         raise ValueError(
             "These use factors (equation 2.3) are beyond the range of doubles: "
             + "; ".join(f"{name} on {subtype}: {_text(value)}" for (name, subtype), value in unusable.items())
-            + ". Take them with in_decimal=True."
+            + ". Compute at raised precision: analytic_shopping_list does so by itself (runs_in_decimal); "
+            "component_tables needs item_tables(params, raised_precision=True), and use_factors in_decimal=True."
         )
     return {key: float(value) for key, value in exact.items()}
 

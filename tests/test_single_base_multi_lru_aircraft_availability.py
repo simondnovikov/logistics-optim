@@ -33,6 +33,7 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     precompute,
     resolve,
     runs_in_decimal,
+    shopping_list,
     table_rows,
     use_factors,
     work,
@@ -307,6 +308,15 @@ def test_use_factors_beyond_the_range_of_doubles_run_at_raised_precision(params)
     # the record states the factors as computed, not rounded to doubles
     (use,) = [c for c in checks if "use factors, equation 2.3" in c.decision]
     assert f"to {max(exact.values()).normalize():.6g}" in use.decision
+
+
+@pytest.mark.parametrize("params", beyond_double_range(), ids=["2e-400", "1e309"])
+def test_the_component_pipeline_needs_raised_precision_tables_where_the_use_factors_do(params):
+    with pytest.raises(ValueError, match=r"item_tables\(params, raised_precision=True\)"):
+        component_tables(params, item_tables(params))
+    tables = component_tables(params, item_tables(params, raised_precision=True))
+    pd.testing.assert_frame_equal(shopping_list(tables, params.cost_cap), analytic_shopping_list(params))
+
 
 def test_an_item_with_any_flying_hour_path_has_use_factors_whichever_path_gives_its_rate():
     flown = resolve(EXAMPLE)
