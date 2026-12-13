@@ -50,9 +50,10 @@ the code implements are the source's; this file only names them.
     gives the fleet's rate while every system operates; `failure_rate` is
     that over `number_of_systems`, which is required here;
   - each repair time has its own `_unit`. `resolve()` raises `ValueError`,
-    naming the item and the field, when the failure rate or a repair time
-    is not a positive finite number once in days (`1e308` years
-    overflows, `5e-324` hours underflows);
+    naming the item and the field, when a repair time is not a positive
+    finite number once in days (`1e308` years overflows, `5e-324` hours
+    underflows), and naming the item and the columns of the path used
+    when one system's failure rate per day is not;
   - the three bounds may be left out. `default_bounds(raw)` then sets
     `max_stock_level` to Model 1's horizon
     (`default_max_stock_level`, `load + 10 sqrt(load) + 10`) on the repair

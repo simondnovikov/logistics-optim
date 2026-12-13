@@ -607,7 +607,6 @@ def test_an_infinite_pipeline_cannot_set_the_stock_bound():
         ({"share_to_base_repair": 0.0, "base_mean_repair_time": 1e308, "base_mean_repair_time_unit": "year"},
          "base_mean_repair_time"),
         ({"depot_mean_repair_time": 5e-324, "depot_mean_repair_time_unit": "hour"}, "depot_mean_repair_time"),
-        ({"arrival_rate": 1e308, "arrival_rate_time_unit": "hour"}, "the failure rate"),
     ],
 )
 @pytest.mark.parametrize("bounds", [{}, {"max_stock_level": 2, "max_base_channels": 1, "max_depot_channels": 2}])
@@ -618,6 +617,29 @@ def test_a_rate_or_time_out_of_range_in_days_is_refused_naming_it(update, name, 
         resolve(raw)
     with pytest.raises(ValueError, match=f"pump: {name} is not a positive finite number"):
         raw.precompute_checks()
+
+
+@pytest.mark.parametrize(
+    "update, columns",
+    [
+        ({"arrival_rate": 1e308, "arrival_rate_time_unit": "hour"}, "arrival_rate \\(the direct path\\)"),
+        ({"arrival_rate": 5e-324}, "arrival_rate \\(the direct path\\)"),
+        (
+            {"arrival_rate": None, "mtbr_calendar_time": 1e308, "mtbr_calendar_time_unit": "year"},
+            "mtbr_calendar_time, number_of_systems \\(the calendar path\\)",
+        ),
+        (
+            {"arrival_rate": None, "utilization_per_system": 1e308, "mtbr_hours": 1e-300},
+            "utilization_per_system, mtbr_hours, number_of_systems \\(the derived path\\)",
+        ),
+    ],
+)
+@pytest.mark.parametrize("bounds", [{}, {"max_stock_level": 2, "max_base_channels": 1, "max_depot_channels": 2}])
+def test_a_failure_rate_out_of_range_is_refused_naming_its_columns(update, columns, bounds):
+    raw = huge_load(**({"base_mean_repair_time": 1.0} | update | bounds))
+
+    with pytest.raises(ValueError, match=f"pump: the failure rate of one system per day, from {columns}, is not a"):
+        resolve(raw)
 
 
 def test_a_load_that_underflows_is_not_taken_for_a_workshop_no_lru_reaches():

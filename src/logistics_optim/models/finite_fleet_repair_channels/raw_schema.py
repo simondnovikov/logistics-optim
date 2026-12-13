@@ -181,8 +181,15 @@ def failure_rate(raw: FiniteFleetRepairChannelsRawInput) -> float:
     the first complete path over `number_of_systems`. `ValueError` if it is
     not a positive finite number."""
     model_1 = raw.as_model_1()
-    rate = arrival_rate_from_path(model_1, complete_path(model_1, "arrival_rate")) / raw.number_of_systems
-    return _in_days(raw, "the failure rate", rate)
+    path = complete_path(model_1, "arrival_rate")
+    rate = arrival_rate_from_path(model_1, path) / raw.number_of_systems
+    if not 0 < rate < math.inf:
+        columns = ", ".join(raw.INPUT_PATHS["arrival_rate"][path])
+        raise ValueError(
+            f"{raw.item_name}: the failure rate of one system per day, from {columns} (the {path} path), is not a "
+            f"positive finite number ({rate:g})"
+        )
+    return rate
 
 
 def reaches(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, bool]:
