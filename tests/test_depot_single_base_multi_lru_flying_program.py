@@ -258,7 +258,7 @@ def test_item_tables_match_direct_sums(approximation):
             pmf = direct_pmf(params, item, int(row["depot_stock_level"]))
             for d in range(params.number_of_systems + 1):
                 upto = int(row["base_stock_level"]) + d * item.quantity_per_system
-                assert row[f"confidence_{d}"] == pytest.approx(direct_cdf(pmf, upto), abs=1e-12)
+                assert math.exp(row[f"log_confidence_{d}"]) == pytest.approx(direct_cdf(pmf, upto), abs=1e-12)
 
 
 def test_the_split_moves_spares_to_the_depot_where_that_lowers_base_backorders():
@@ -283,7 +283,7 @@ def test_an_item_with_no_demand_in_its_pipelines_has_none_backordered():
     table = item_table(params, ONE_ITEM)
 
     assert (table["expected_backorders"] == 0).all()
-    assert (table.filter(like="confidence_") == 1).all().all()
+    assert (table.filter(like="log_confidence_") == 0).all().all()
 
 
 # --- availability with cannibalization ---
@@ -318,7 +318,7 @@ def test_expected_systems_down_is_the_expected_most_systems_down_for_any_item():
 
 
 def log_confidence(table: pd.DataFrame, stock: int, d: int) -> float:
-    return math.log(table.loc[stock, f"confidence_{d}"])
+    return table.loc[stock, f"log_confidence_{d}"]
 
 
 def test_each_step_buys_the_spare_with_the_largest_greedy_benefit_per_cost():
@@ -332,7 +332,7 @@ def test_each_step_buys_the_spare_with_the_largest_greedy_benefit_per_cost():
     for step in range(1, len(table)):
         before = {name: int(table.loc[step - 1, f"stock_level_{name}"]) for name in names}
         weights = [
-            math.prod(tables[name].loc[before[name], f"confidence_{d}"] for name in names)
+            math.exp(sum(log_confidence(tables[name], before[name], d) for name in names))
             for d in range(params.number_of_systems + 1)
         ]
         ratios = {
@@ -430,7 +430,7 @@ def test_weights_below_the_smallest_double_rank_the_items_as_the_source_does():
     assert not [check for check in checks if check.finding.startswith("No item's benefit")]
 
 
-def test_marginal_value_is_unscaled_wherever_a_double_holds_it():
+def test_marginal_value_is_formed_in_logarithms_and_exponentiated_last():
     """A tiny unit cost makes B_j / c_j representable although the weights'
     common factor exp(ln Pr(NMCS <= NAC)) alone is not."""
     params = far_beyond_the_fleet()
@@ -447,17 +447,17 @@ def test_marginal_value_is_unscaled_wherever_a_double_holds_it():
     assert not [check for check in postcheck(params, table) if check.finding.startswith("marginal_value is smaller")]
 
 
-def with_confidences(table: pd.DataFrame, value: float) -> pd.DataFrame:
-    return table.assign(**dict.fromkeys(table.filter(like="confidence_").columns, value))
+def with_log_confidences(table: pd.DataFrame, log_value: float) -> pd.DataFrame:
+    return table.assign(**dict.fromkeys(table.filter(like="log_confidence_").columns, log_value))
 
 
 def test_steps_where_no_benefit_is_positive_are_recorded():
     params = small()
     tables = item_tables(params)
     # every confidence already 1: availability is 1 and no spare changes anything
-    full = shopping_list({name: with_confidences(table, 1.0) for name, table in tables.items()}, 3, params.cost_cap)
+    full = shopping_list({name: with_log_confidences(table, 0.0) for name, table in tables.items()}, 3, params.cost_cap)
     # item a, bought out at no stock, holds systems down that b's spares cannot raise
-    held = {"a": with_confidences(tables["a"].iloc[:1], 0.5), "b": with_confidences(tables["b"], 1.0)}
+    held = {"a": with_log_confidences(tables["a"].iloc[:1], math.log(0.5)), "b": with_log_confidences(tables["b"], 0.0)}
     stuck = shopping_list(held, 3, params.cost_cap)
 
     assert (full["scaled_marginal_value"].iloc[1:] == 0).all()

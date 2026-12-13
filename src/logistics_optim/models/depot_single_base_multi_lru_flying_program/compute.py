@@ -12,7 +12,6 @@ cannibalization, (4-19)-(4-20) for the greedy shopping list, and Section
 from __future__ import annotations
 
 import math
-import sys
 from bisect import bisect_right
 from decimal import Decimal, localcontext
 from itertools import accumulate
@@ -184,10 +183,18 @@ def raised_precision_needed(params: Params, item: LRUItem, *, raised_precision: 
     return _in_decimal(pipeline_means(item, hours, params.evaluation_day), raised_precision)
 
 
-def confidence_columns(number_of_systems: int) -> list[str]:
-    """`confidence_<D>` for D = 0..number_of_systems: an item table's
-    Pr(NMCS_l <= D)."""
-    return [f"confidence_{d}" for d in range(number_of_systems + 1)]
+def log_confidence_columns(number_of_systems: int) -> list[str]:
+    """`log_confidence_<D>` for D = 0..number_of_systems: an item table's
+    ln Pr(NMCS_l <= D)."""
+    return [f"log_confidence_{d}" for d in range(number_of_systems + 1)]
+
+
+def _log(value: float) -> float:
+    """ln of a probability, -inf for 0; of a `Decimal`, taken in decimal and
+    then rounded to a double."""
+    if value <= 0:
+        return -math.inf
+    return float(value.ln()) if isinstance(value, Decimal) else math.log(value)
 
 
 def depot_table(params: Params, item: LRUItem, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -288,10 +295,14 @@ def item_table(params: Params, item: LRUItem, *, raised_precision: bool = False)
     - `expected_backorders` at the base;
     - `pipeline_mean` and `pipeline_variance` of the base's pipeline, and
       `depot_expected_backorders` and `depot_backorder_variance` at T-OST;
-    - `confidence_<D>` for D = 0..number_of_systems: Pr(NMCS_l <= D) =
-      Pr(BO_l <= D x QPA_l) (4-4), the probability that the item's
-      backorders hold at most D systems down when spares are cannibalized.
-    In `Decimal`s where the item is computed at raised precision.
+    - `log_confidence_<D>` for D = 0..number_of_systems: ln Pr(NMCS_l <=
+      D) = ln Pr(BO_l <= D x QPA_l) (4-4), the logarithm of the
+      probability that the item's backorders hold at most D systems down
+      when spares are cannibalized, kept as a logarithm since the items'
+      confidences are multiplied (4-5); -inf where the probability is 0.
+    The other values are `Decimal`s where the item is computed at raised
+    precision, whose logarithms are taken in decimal and rounded to
+    doubles.
     `ValueError` if the item's table cannot be computed."""
     means = pipeline_means(item, ProgramHours(params.flying_program), params.evaluation_day)
     _check_mean(item, _total(means), params.evaluation_day)
@@ -326,7 +337,7 @@ def _item_table(params: Params, item: LRUItem, means: dict[str, float], in_decim
             base = total - best
             rows.append(
                 [best, base, ebos[best][base], *moments[best]]
-                + [cdfs[best][base + d * item.quantity_per_system] for d in range(params.number_of_systems + 1)]
+                + [_log(cdfs[best][base + d * item.quantity_per_system]) for d in range(params.number_of_systems + 1)]
             )
     columns = [
         "depot_stock_level",
@@ -336,7 +347,7 @@ def _item_table(params: Params, item: LRUItem, means: dict[str, float], in_decim
         "pipeline_variance",
         "depot_expected_backorders",
         "depot_backorder_variance",
-        *confidence_columns(params.number_of_systems),
+        *log_confidence_columns(params.number_of_systems),
     ]
     index = pd.RangeIndex(top + 1, name="stock_level")
     if in_decimal:
@@ -362,24 +373,13 @@ def item_tables(params: Params, *, raised_precision: bool = False) -> dict[str, 
     }
 
 
-def _log_confidences(table: pd.DataFrame, columns: list[str]) -> np.ndarray:
-    """ln Pr(NMCS_l <= D) for each stock level and D, as doubles; from
-    `Decimal`s, the logarithm is taken in decimal and then rounded."""
-    values = table[columns].to_numpy()
-    if values.dtype == object:
-        with localcontext(decimal_context()):
-            return np.array(
-                [[float(x.ln()) if x > 0 else -math.inf for x in row] for row in values], dtype=float
-            ).reshape(values.shape)
-    with np.errstate(divide="ignore"):
-        return np.log(values.astype(float))
-
-
-def expected_systems_down(log_confidence: np.ndarray) -> float:
+def expected_systems_down(log_at_most: np.ndarray) -> float:
     """ENMCS = sum over D = 0..NAC of 1 - Pr(NMCS <= D) (4-7, 4-8 with N =
-    NAC + 1 as in 4-13), Pr(NMCS <= D) being exp of the summed logarithms
-    of the items' confidences (4-5, 4-15)."""
-    return float(np.sum(-np.expm1(log_confidence)))
+    NAC + 1 as in 4-13), from `log_at_most`, ln Pr(NMCS <= D): the summed
+    logarithms of the items' confidences (4-5, 4-15), exponentiated only
+    here, as `-expm1` so that values near full availability keep their
+    digits."""
+    return float(np.sum(-np.expm1(log_at_most)))
 
 
 def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, cost_cap: float) -> pd.DataFrame:
@@ -394,12 +394,14 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
     where Pr(NMCS <= D) is below the smallest double at every D.
 
     Takes per-item tables (`item_table`'s shape: `unit_cost`,
-    `depot_stock_level`, `expected_backorders` and `confidence_0` ..
-    `confidence_<number_of_systems>`, index the item's total stock), not
+    `depot_stock_level`, `expected_backorders` and `log_confidence_0` ..
+    `log_confidence_<number_of_systems>`, index the item's total stock), not
     the schema, so it runs on tables computed any other way. One row per
     step (index `step`, step 0 buying nothing): `item_purchased`,
-    `marginal_value` (its B_j / c_j, in doubles: 0 where it is smaller in
-    magnitude than the smallest positive one), `scaled_marginal_value` (its B_j / c_j with the scaled
+    `marginal_value` (its B_j / c_j, formed in logarithms, ln |B_j| being
+    the scaled benefit's plus ln Pr(NMCS <= NAC), and exponentiated last:
+    0 only where it is smaller in magnitude than the smallest positive
+    double), `scaled_marginal_value` (its B_j / c_j with the scaled
     weights, what the items are ranked by; 0 or below where no item's B_j
     is positive), `cumulative_cost`,
     `expected_backorders` (the items' sum at their splits),
@@ -413,9 +415,9 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
         raise ValueError("cost_cap must be positive")
     if not item_tables:
         raise ValueError("item_tables must not be empty")
-    columns = confidence_columns(number_of_systems)
+    columns = log_confidence_columns(number_of_systems)
     names = list(item_tables)
-    logs = [_log_confidences(table, columns) for table in item_tables.values()]
+    logs = [table[columns].to_numpy(dtype=float) for table in item_tables.values()]
     ebos = [table["expected_backorders"].to_numpy(dtype=float) for table in item_tables.values()]
     costs = np.array([float(table["unit_cost"].iloc[0]) for table in item_tables.values()])
     tops = np.array([len(table) - 1 for table in item_tables.values()])
@@ -424,47 +426,47 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
     current = np.array([ebo[0] for ebo in ebos])
     # each item's logarithms at its current stock, summed afresh at every step: a running
     # sum would keep the rounding of its largest terms long after they are gone
-    rows = np.array([log[0] for log in logs])
-    summed = rows.sum(axis=0)
+    log_rows = np.array([log[0] for log in logs])
+    # ln Pr(NMCS <= D) for D = 0..NAC
+    log_at_most = log_rows.sum(axis=0)
     with np.errstate(invalid="ignore"):
-        gains = np.array([log[1] - log[0] if len(log) > 1 else np.zeros(len(columns)) for log in logs])
+        log_gains = np.array([log[1] - log[0] if len(log) > 1 else np.zeros(len(columns)) for log in logs])
 
     bought, values, scaled_values = [-1], [math.nan], [math.nan]
-    total_costs, totals, downs = [0.0], [float(np.sum(current))], [expected_systems_down(summed)]
+    total_costs, totals, downs = [0.0], [float(np.sum(current))], [expected_systems_down(log_at_most)]
     total_cost = 0.0
     while True:
         active = np.flatnonzero(stock < tops)
         if not len(active):
             break
-        largest = summed.max()
-        weights = np.exp(summed - largest) if largest > -math.inf else np.zeros(len(columns))
+        log_largest = log_at_most.max()
+        weights = np.exp(log_at_most - log_largest) if log_largest > -math.inf else np.zeros(len(columns))
         used = weights > 0
-        benefit = gains[np.ix_(active, used)] @ weights[used]
+        benefit = log_gains[np.ix_(active, used)] @ weights[used]
         quotients = benefit / costs[active]
         best = int(np.argmax(quotients))
-        choice, scaled = int(active[best]), float(quotients[best])
+        choice, scaled_benefit = int(active[best]), float(benefit[best])
 
         log = logs[choice]
         stock[choice] += 1
-        rows[choice] = log[stock[choice]]
-        summed = rows.sum(axis=0)
+        log_rows[choice] = log[stock[choice]]
+        log_at_most = log_rows.sum(axis=0)
         current[choice] = ebos[choice][stock[choice]]
         if stock[choice] < tops[choice]:
             with np.errstate(invalid="ignore"):
-                gains[choice] = log[stock[choice] + 1] - log[stock[choice]]
+                log_gains[choice] = log[stock[choice] + 1] - log[stock[choice]]
         total_cost += costs[choice]
 
         bought.append(choice)
-        scaled_values.append(scaled)
-        factor = math.exp(largest)
-        if factor >= sys.float_info.min or not scaled:
-            values.append(scaled * factor)
+        scaled_values.append(float(quotients[best]))
+        if scaled_benefit:
+            log_magnitude = math.log(abs(scaled_benefit)) + log_largest - math.log(costs[choice])
+            values.append(math.copysign(math.exp(log_magnitude), scaled_benefit))
         else:
-            # in logarithms: the factor alone is below the smallest normal double where the product need not be
-            values.append(math.copysign(math.exp(math.log(abs(scaled)) + largest), scaled))
+            values.append(0.0)
         total_costs.append(total_cost)
         totals.append(float(np.sum(current)))
-        downs.append(expected_systems_down(summed))
+        downs.append(expected_systems_down(log_at_most))
         if total_cost >= cost_cap:
             break
 

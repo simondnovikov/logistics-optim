@@ -133,12 +133,17 @@ failures per flying hour x flying hours of day k x quantity per system:
   least depot stock). Columns: `item`, `unit_cost`, `depot_stock_level`,
   `base_stock_level`, `expected_backorders`, `pipeline_mean` and
   `pipeline_variance` (the base's), `depot_expected_backorders` and
-  `depot_backorder_variance`, and `confidence_0` ..
-  `confidence_<number_of_systems>`: the probability that the item's
-  backorders hold at most D systems down, at most D x
-  `quantity_per_system` backorders. It holds `Decimal`s where the item is
-  computed at raised precision. `confidence_columns(n)` names those
-  columns. `item_tables(params, ...)` is every item's, by name.
+  `depot_backorder_variance`, and `log_confidence_0` ..
+  `log_confidence_<number_of_systems>`: the natural logarithm of the
+  probability that the item's backorders hold at most D systems down, at
+  most D x `quantity_per_system` backorders (`-inf` where that
+  probability is 0). They are logarithms because the items' probabilities
+  are only ever multiplied together; they are exponentiated only in the
+  shopping list's `expected_systems_down` and `marginal_value`. Where the
+  item is computed at raised precision the other columns hold `Decimal`s
+  and the logarithms are taken in decimal and rounded to doubles.
+  `log_confidence_columns(n)` names those columns. `item_tables(params,
+  ...)` is every item's, by name.
 - `shopping_list(item_tables, number_of_systems, cost_cap)` — the core
   algorithm, the source's greedy heuristic for the expected number of
   systems down. It takes per-item tables in `item_table`'s shape, not the
@@ -146,8 +151,7 @@ failures per flying hour x flying hours of day k x quantity per system:
   From no spares it buys one spare at a time, of the item with the
   largest benefit per unit cost; the benefit of item j is the sum over D
   = 0..N of the current probability of at most D systems down times the
-  change in the logarithm of item j's `confidence_<D>` from its next
-  spare. The probabilities are recomputed after every spare; of equal
+  change in item j's `log_confidence_<D>` from its next spare. The probabilities are recomputed after every spare; of equal
   ratios, the first item is bought. Before the benefits of a step are
   formed, every probability weighting them is divided by the step's
   largest (the probability of at most N systems down): that leaves the
@@ -156,11 +160,11 @@ failures per flying hour x flying hours of day k x quantity per system:
   fleet whose items' pipelines each hold down more than all of it). One
   row per step (index `step`; step 0 buys nothing):
     - `item_purchased` and `marginal_value` (its benefit per unit cost:
-      `scaled_marginal_value` times the common factor, multiplied
-      directly where the factor is a normal double and in logarithms
-      where it is not, so it is a double wherever its value is one; 0 only
-      where it is smaller in magnitude than the smallest positive
-      double);
+      the scaled benefit times the common factor over the unit cost,
+      formed as a sum of logarithms, the factor's being the largest
+      weight's, and exponentiated last, so it is a double wherever its
+      value is one; 0 only where it is smaller in magnitude than the
+      smallest positive double);
     - `scaled_marginal_value` — the same with the divided weights, which
       the items are ranked by; 0 or below where no item's benefit is
       positive, and the first item listed is bought;
@@ -170,7 +174,7 @@ failures per flying hour x flying hours of day k x quantity per system:
     - `availability` — 1 - `expected_systems_down` / `number_of_systems`;
     - `expected_systems_down` — the expected number of systems down: the
       sum over D = 0..N of one minus the product of the items'
-      `confidence_<D>`;
+      probabilities, exp of the sum of their `log_confidence_<D>`;
     - per item, `stock_level_<item>` (its total stock) and
       `depot_stock_<item>` (how many of those are at the depot; the rest
       are at the base).
@@ -178,9 +182,10 @@ failures per flying hour x flying hours of day k x quantity per system:
   It stops after the spare whose cost reaches `cost_cap`, or when every
   item has reached the last row of its table (raise its
   `max_stock_level` for more).
-- `expected_systems_down(log_confidence)` — that sum from the summed
-  logarithms of the items' confidences, as `-expm1` of each so that
-  values near full availability keep their digits.
+- `expected_systems_down(log_at_most)` — that sum from the summed
+  `log_confidence_<D>` of the items (ln of the probability of at most D
+  systems down, for each D), as `-expm1` of each so that values near
+  full availability keep their digits.
 - `analytic_shopping_list(params, *, raised_precision=False)` —
   `shopping_list(item_tables(params), ...)`; this is `SPEC.core_table`.
 - `basket_for_availability_targets(table, availability_targets)` — Model
@@ -195,13 +200,13 @@ failures per flying hour x flying hours of day k x quantity per system:
   known without running it. Each item builds a base table for every depot
   stock 0..s_max (`BASE_TABLE_WORK`, 450 units, each), of s_max - s_0 + N
   x `quantity_per_system` + 1 rows (`ROW_WORK`, 2, or `DECIMAL_ROW_WORK`,
-  8), tries every split (`SPLIT_WORK`, 0.5) and fills N + 1 confidences
-  per total stock (`CONFIDENCE_WORK`, 1, plus `DECIMAL_LOG_WORK`, 12, in
+  8), tries every split (`SPLIT_WORK`, 0.5) and fills N + 1 logarithms
+  of confidences per total stock (`CONFIDENCE_WORK`, 1, plus `DECIMAL_LOG_WORK`, 12, in
   decimal); each step of the list costs `STEP_WORK` (60) plus
   `BENEFIT_WORK` (0.02) per item and value of D, for at most Model 2's
   `allocation_steps` steps; the flying program's running totals cost
   `PERIOD_WORK` (2) per period, once. At `tests/test_work.py`'s 2.5
-  microseconds a unit, the bound came to 2.3 to 5 times the
+  microseconds a unit, the bound came to 2.3 to 4.6 times the
   measured runs, long programs and many items included. The work grows
   with the square of the items' `max_stock_level`, with their number
   times the fleet size, and with the number of periods.
@@ -215,9 +220,10 @@ failures per flying hour x flying hours of day k x quantity per system:
   slightly negative (near `-1e-14`) and `availability` can go down by
   about `1e-15` from one step to the next.
 - Above 500, or with `raised_precision=True`, the item's tables are
-  computed in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), and the
-  logarithms of its confidences and its expected backorders are rounded
-  to doubles for the shopping list, whose sums are of doubles.
+  computed in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), the
+  logarithms of its confidences are taken in decimal and rounded to
+  doubles in its table, and its expected backorders are rounded to
+  doubles for the shopping list, whose sums are of doubles.
   `raised_precision_needed(params, item, *, raised_precision=False)` says
   which. The base's pipeline mean is passed to Model 1's `backorder_table`
   as a double, so it carries a relative error of about `1e-16` either way.
