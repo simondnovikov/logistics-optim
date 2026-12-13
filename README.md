@@ -146,8 +146,9 @@ steps of an allocation by total expected backorders, not every stock.
     stock 5 at the depot, 0 and 1 at the bases: the column is 0.744, the
     exact share 0.718. On those rows the column ran from about 0.19 below
     the exact share to about 0.03 above it under VARI-METRIC, and from
-    about 0.17 below to 0.08 above under METRIC, both extremes at a fleet
-    of 1 with no depot-to-base time. Every
+    about 0.17 below to 0.08 above under METRIC. All four extremes are at
+    no depot-to-base time, and all but VARI-METRIC's upper one (the example
+    above, at a fleet of 3) at a fleet of 1. Every
     probability is cut at N - 1, which leaves those entries exact. The bases' tables are computed again for each depot
     stock in the result, N rows longer, so the cost is N more rows of each
     base's table and up to N x N products for each base after the first and
