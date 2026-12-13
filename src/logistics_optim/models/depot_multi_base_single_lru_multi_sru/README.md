@@ -179,7 +179,8 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       (3,000) for the run's own overhead, which is most of a small run.
     - With `number_of_systems` N, both bounds add `systems_down`'s work
       (`_availability_terms`): each of Step 3's curves has its bases'
-      tables computed twice, the second time N rows longer, and each point
+      tables computed twice, the second time continued N levels further,
+      and each point
       `logistics_optim.availability.fleet_systems_down_work`, up to N x N
       products for each base after the first: at raised precision, where
       each is a `Decimal`'s, the largest term with a large fleet (the
@@ -247,6 +248,10 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
   the pipeline time is not positive as a double: only with no transport
   time from the depot and the depot's backorders at or below zero in the
   arithmetic used (`postcheck` reports it).
+- `base_step(params, base, depot_ebo, table)` — a base's step past the
+  last row of its `base_tables` table, P(X = k + 1) from P(X = k), in the
+  table's arithmetic: Model 1's (1.5) for its Poisson pipeline, zero where
+  the pipeline is empty.
 - `base_curve(params, depot_solution, *, raised_precision=False)` — Step 3
   for one of Step 2's solutions (a row of `depot_solutions`): Model 2's
   `efficient_solutions` over `base_tables`, each base's spares at its own
@@ -293,11 +298,13 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
   systems down at each row of a Step 3 table: E[min(B, N)] for the bases'
   backorders (5.6) added up, B, and the fleet N. For each of Step 2's
   solutions in the table (rows of one `depot_expected_backorders`) it
-  computes `base_tables` again with N more rows than the largest stock at
-  each base there, takes each base's backorder distribution at the row's
-  stock from the Poisson table's `p` and `shortage_prob`, and convolves
-  them (Model 3's `systems_down`, with
-  `logistics_optim.availability.fleet_systems_down`). METRIC gives only
+  computes `base_tables` again up to the largest stock at each base
+  there, continues each table past its last row by its own step
+  (`base_step`), keeping values, not table rows, and, as Model 3's
+  `systems_down` does, takes EBO(s) - EBO(s + N) with one base (memory
+  does not grow with N) or convolves the bases' backorder distributions
+  at the row's stock with several
+  (`logistics_optim.availability.fleet_systems_down`). METRIC gives only
   each base's own distribution; taking the bases as independent is this
   package's assumption, made because the share of systems up needs their
   joint distribution and the source does not define it. The bases'

@@ -117,17 +117,51 @@ def total_backorder_distribution(distributions: Sequence[np.ndarray], number_of_
     return total
 
 
+def continued_probabilities(p: Sequence, next_p: Callable[[int, object], object], length: int) -> list:
+    """P(X = k) for k = 0..length-1: a backorder table's `p` column, and past
+    its last row the table's own step, `next_p(k, P(X = k))` giving
+    P(X = k + 1). In the arithmetic of the values (in the active decimal
+    context for `Decimal`s)."""
+    values = list(p[:length])
+    for k in range(len(values) - 1, length - 1):
+        values.append(next_p(k, values[k]))
+    return values
+
+
 def fleet_systems_down(
-    tables: Mapping[str, pd.DataFrame], stock: pd.DataFrame, number_of_systems: int
+    tables: Mapping[str, pd.DataFrame],
+    stock: pd.DataFrame,
+    number_of_systems: int,
+    steps: Mapping[str, Callable[[int, object], object]],
 ) -> list:
     """E[min(B, N)] for each row of `stock`, B the backorders at every
     site added up, each site's (X_j - s_j)+ from its backorder table in
     `tables` at its stock s_j (column `stock_level_<name>`), the sites
-    taken as independent (`total_backorder_distribution`). Every table
-    needs rows up to its largest stock + N - 1. In the tables' arithmetic,
-    in the active decimal context for `Decimal`s."""
-    columns = {name: (table["p"].to_numpy(), table["shortage_prob"].to_numpy()) for name, table in tables.items()}
+    taken as independent (`total_backorder_distribution`). A table need
+    not be longer than the largest stock read from it: past its last row
+    it is continued by its pipeline's step in `steps` (`next_p(k, P(X =
+    k))`, giving P(X = k + 1)). With one site this is EBO(s) - EBO(s + N)
+    (`systems_down_from_backorders`), continued N levels past the table
+    keeping only the values read (`expected_backorders_beyond`), so memory
+    does not grow with N. With several, each site's P(X = k) is continued
+    to its largest stock + N - 1 for the convolution, a value per level and
+    no table rows. In the tables' arithmetic, in the active decimal context
+    for `Decimal`s."""
     levels = stock[[f"stock_level_{name}" for name in tables]].to_numpy()
+    if len(tables) == 1:
+        ((name, table),) = tables.items()
+        last = table.iloc[-1]
+        top = len(table) - 1
+        beyond = expected_backorders_beyond(
+            steps[name], last["p"], last["shortage_prob"], last["expected_backorders"], top, number_of_systems
+        )
+        down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, number_of_systems)
+        return [down[int(level)] for level in levels[:, 0]]
+    columns = {}
+    for (name, table), top in zip(tables.items(), levels.max(axis=0), strict=True):
+        p = continued_probabilities(table["p"].tolist(), steps[name], int(top) + number_of_systems)
+        dtype = object if isinstance(p[0], Decimal) else float
+        columns[name] = (np.asarray(p, dtype=dtype), table["shortage_prob"].to_numpy())
     down = []
     for row in levels:
         distributions = [

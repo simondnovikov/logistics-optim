@@ -1,6 +1,7 @@
 import itertools
 import math
 import random
+import tracemalloc
 from decimal import Decimal
 from fractions import Fraction
 
@@ -403,6 +404,38 @@ def test_availability_is_the_whole_fleets_expected_share_of_systems_up(approxima
     # fewer systems down than backorders where the pipelines can hold more units than the fleet
     assert table.loc[0, "availability"] > 1 - table.loc[0, "expected_backorders"] / 3 + 0.05
     assert "availability" not in analytic_efficient_curve(small(approximation)).columns
+
+
+@pytest.mark.parametrize("approximation", ["metric", "vari-metric"])
+@pytest.mark.parametrize("fleet", [1, 4, 30])
+def test_availability_with_one_base_is_its_expected_share_of_systems_up(approximation, fleet):
+    model = small(approximation, cost_cap=12.0)
+    params = model.model_copy(update={"bases": model.bases[:1], "number_of_systems": fleet})
+
+    table = analytic_efficient_curve(params)
+
+    for total, row in table.iterrows():
+        pmf = direct_base_pmf(params, int(row["stock_level_depot"]), params.bases[0])
+        down = direct_systems_down([pmf], [int(row["stock_level_a"])], fleet)
+        assert row["availability"] == pytest.approx(1 - down / fleet, rel=1e-9, abs=1e-12), total
+
+
+def test_systems_down_with_one_base_holds_no_table_as_long_as_the_fleet():
+    model = small(cost_cap=3.0)
+    params = model.model_copy(update={"bases": model.bases[:1], "number_of_systems": 200_000})
+    table = analytic_efficient_curve(params.model_copy(update={"number_of_systems": None}))
+
+    tracemalloc.start()
+    try:
+        down = systems_down(params, table)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # a base table 200,000 rows longer takes tens of megabytes
+    assert peak < 5_000_000
+    # the continued recursion's rounding residue adds up over the N levels, about 1e-16 of a system each
+    assert [float(value) for value in down] == pytest.approx(table["expected_backorders"].tolist(), abs=200_000 * 1e-15)
 
 
 def test_availability_at_raised_precision_agrees_with_doubles():

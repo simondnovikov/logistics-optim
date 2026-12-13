@@ -430,6 +430,18 @@ def test_availability_is_the_whole_fleets_expected_share_of_systems_up():
     assert "availability" not in analytic_efficient_curve(small(cost_cap=12.0)).columns
 
 
+@pytest.mark.parametrize("fleet", [1, 4, 30])
+def test_availability_with_one_base_is_its_expected_share_of_systems_up(fleet):
+    model = small(cost_cap=12.0)
+    params = model.model_copy(update={"bases": model.bases[:1], "number_of_systems": fleet})
+
+    table = analytic_efficient_curve(params)
+
+    for solution, row in table.iterrows():
+        down = direct_systems_down(params, stock_of(row, params), fleet)
+        assert row["availability"] == pytest.approx(1 - down / fleet, rel=1e-9, abs=1e-12), solution
+
+
 def test_availability_at_raised_precision_agrees_with_doubles():
     params = small(cost_cap=12.0).model_copy(update={"number_of_systems": 2})
 

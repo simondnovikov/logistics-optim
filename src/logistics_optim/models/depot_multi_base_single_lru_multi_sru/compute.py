@@ -8,8 +8,9 @@ Reference: Svanberg, Section 5, equations (5.1)-(5.6) and Steps 1-3.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal, localcontext
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -64,7 +65,7 @@ from ..single_base_single_lru_multi_sru.compute import (
     table_rows as _workshop_table_rows,
 )
 from ..single_base_single_lru_multi_sru.schema import SingleBaseSingleLRUMultiSRUInput
-from .schema import DepotMultiBaseSingleLRUMultiSRUInput
+from .schema import Base, DepotMultiBaseSingleLRUMultiSRUInput
 
 DEPOT_STOCK = f"stock_level_{DEPOT}"
 # table_rows computes Step 2 when Model 4's bound on its points is at most this
@@ -668,6 +669,21 @@ def base_tables(
     return tables
 
 
+def base_step(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, base: Base, depot_ebo: float, table: pd.DataFrame
+) -> Callable[[int, Any], Any]:
+    """The step of a base's table from `base_tables` past its last row,
+    P(X = k + 1) from P(X = k), in the table's arithmetic: (1.5) for its
+    Poisson pipeline, zero where the pipeline is empty."""
+    pipeline_time = params.transport_time_depot_to_base + depot_ebo / lru_arrival_rate(params)
+    if pipeline_time <= 0:
+        return lambda k, p_k: p_k * 0
+    lam_t = base.arrival_rate * pipeline_time
+    if isinstance(table["p"].iloc[-1], Decimal):
+        lam_t = Decimal(lam_t)
+    return lambda k, p_k: lam_t * p_k / (k + 1)
+
+
 def base_curve(
     params: DepotMultiBaseSingleLRUMultiSRUInput, depot_solution: pd.Series, *, raised_precision: bool = False
 ) -> pd.DataFrame:
@@ -759,8 +775,8 @@ def systems_down(
     """E[min(B, N)] at each row of a Step 3 `table`, B the bases'
     backorders added up (5.6) and N = `number_of_systems`, the whole fleet:
     each base's backorders from its Poisson pipeline given the row's
-    EBO_00 (`base_tables`, tabulated N stock levels further than the row's
-    largest stock at that base), the bases taken as independent
+    EBO_00 (`base_tables` up to the row's largest stock at that base,
+    continued past it by `base_step`), the bases taken as independent
     (`fleet_systems_down`): this package's assumption, as METRIC gives no
     joint distribution of the bases; for two
     positively quadrant dependent bases it understates the share up
@@ -770,8 +786,9 @@ def systems_down(
     columns = [f"stock_level_{base.base_name}" for base in params.bases]
     down = pd.Series(None, index=table.index, dtype=object)
     for depot_ebo, rows in table.groupby("depot_expected_backorders", sort=False):
-        levels = {base.base_name: int(rows[column].max()) + fleet for base, column in zip(params.bases, columns, strict=True)}
+        levels = {base.base_name: int(rows[column].max()) for base, column in zip(params.bases, columns, strict=True)}
         tables = base_tables(params, float(depot_ebo), levels, raised_precision=raised_precision)
+        steps = {base.base_name: base_step(params, base, float(depot_ebo), tables[base.base_name]) for base in params.bases}
         with localcontext(decimal_context()):
-            down[rows.index] = fleet_systems_down(tables, rows, fleet)
+            down[rows.index] = fleet_systems_down(tables, rows, fleet, steps)
     return down

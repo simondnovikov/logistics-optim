@@ -164,16 +164,17 @@ steps of an allocation by total expected backorders, not every stock.
     no depot-to-base time, and all but VARI-METRIC's upper one (the example
     above, at a fleet of 3) at a fleet of 1. Every
     probability is cut at N - 1, which leaves those entries exact. The bases' tables are computed again for each depot
-    stock in the result, N rows longer, so the cost is N more rows of each
-    base's table and up to N x N products for each base after the first and
-    each row of the result; at raised precision every product is a
-    `Decimal`'s, which is much slower than in doubles (Model 5's example
-    with a fleet of 300: 1.6 s in doubles, 68 s at raised precision). The
-    longer tables are held for one depot solution at a time, every base's
-    at once: memory grows with the number of bases times N, which
-    `table_rows` does not count. With two bases or more the N x N products
-    bound N through `work` long before that matters; with one base, a
-    fleet of millions of systems can pass `work` and take gigabytes.
+    stock in the result and continued N levels past their last row by each
+    pipeline's own step, keeping values, not table rows. With one base this
+    is `EBO(s) - EBO(s + N)`, as in Models 1 and 4, and memory does not grow
+    with N (a fleet of 4 million: 107 MB peak, against 105 MB before the
+    run). With several, each base's probabilities are kept up to its
+    largest stock + N for the convolution, a value per level, and the cost
+    is up to N x N products for each base after the first and each row of
+    the result, which bound N through `work` long before the values held
+    matter; at raised precision every product is a `Decimal`'s, which is
+    much slower than in doubles (Model 5's example with a fleet of 300:
+    1.6 s in doubles, 68 s at raised precision).
   - A backorder at one base may hold down a system based elsewhere in this
     count: the bases' own fleet sizes are not kept after `resolve()`. With
     a fleet per base the systems down would be the bases' own
