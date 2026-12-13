@@ -1,0 +1,329 @@
+# Model 9: readiness on day T under a time-varying flying program
+
+Several types of repairable item ("LRUs") held at a depot and at one base
+that flies a program whose daily flying hours change from day to day, as
+in a surge. Spares are cannibalized: a backorder grounds a system only
+when no other grounded system can give up the part. The result is a
+shopping list: spares bought one at a time, each with the expected
+backorders and the availability at the end of one chosen day, the
+evaluation day. Source: Slay et al., *Optimizing Spares Support: The
+Aircraft Sustainability Model* (1996), Chapters 2-4 and Appendix B; the
+pipeline means are checked against Hillestad and Carrillo, *Models and
+Techniques for Recoverable Item Stockage when Demand and the Repair Process
+are Nonstationary* (1980). This file documents the code in this directory:
+how to use the schemas and what each function computes.
+
+## Final input (`schema.py`)
+
+`DepotSingleBaseMultiLRUFlyingProgramInput`, every time in whole days:
+
+- `items` — at least one `LRUItem`, names unique:
+    - `item_name`, `unit_cost` (the same at the depot and the base);
+    - `failures_per_flying_hour` — expected failures of one installed unit
+      per flying hour, not of one system: a system's are
+      `quantity_per_system` times as many;
+    - `quantity_per_system` — units installed on each system (default 1);
+    - `nrts_share` — share of failures the base cannot repair and sends to
+      the depot, from 0 to 1;
+    - `base_repair_time`, `order_and_ship_time` (from the base's order to
+      the depot's unit arriving at the base) and `depot_repair_time`
+      (including the transport of the defect unit to the depot), each a
+      whole number of days, 0 allowed;
+    - `max_stock_level` — the highest total stock, depot and base together,
+      the item is tabulated up to.
+- `flying_program` — at least one `FlyingPeriod`: from `from_day` until
+  the next period's first day, the whole fleet flies
+  `flying_hours_per_day` every day. The first period starts on day 0 and
+  also covers every day before it (the steady state before the program
+  changes); the last goes on for ever. Days are in increasing order.
+- `evaluation_day` — the day T at whose end everything is computed; day 0
+  is the steady state.
+- `number_of_systems` — the fleet size. Required: availability with
+  cannibalization, and the shopping list, need it.
+- `cost_cap` — the list stops at the first spare taking its cost to this.
+- `approximation` — `vari-metric` (default) or `metric`: the distribution
+  taken for the number of units in the base's pipeline (see `base_table`).
+
+## Raw input (`raw_schema.py`)
+
+`DepotSingleBaseMultiLRUFlyingProgramRawInput` and `resolve()`. As tables
+it is three sheets:
+
+- `items` — one `ItemRawInput` row per item: `item_name`, `unit_cost`,
+  `quantity_per_system`, `nrts_share`, the three times each with its own
+  `_unit` column (`day` by default), and optionally `max_stock_level`. The
+  failure rate per flying hour comes from either of two paths
+  (`INPUT_PATHS`), with the column names Models 1 and 2 use:
+  `mtbr_hours` (flying hours between removals of one installed unit, the
+  rate being its inverse) or `removals_per_1000_hours` (divided by 1,000).
+  Both are per installed unit, not per system: an item installed twice on
+  each system fails twice as often per system flying hour.
+  `path_checks()` records which was used and warns when the other is
+  complete and more than 1% away. A time that is not a whole number of
+  days once converted (36 hours) is refused, since the model counts days,
+  and the message asks for it rounded to whole days; so is a time too
+  large to convert to days (`too_many_days`). `days(name)` gives one of
+  the times in days.
+- `flying_program` — one `FlyingPeriodRawInput` row per period:
+  `from_day` and `flying_hours_per_day`. Rows may come in any order; one
+  must start on day 0, and no two on the same day. One row per day is a
+  period per day.
+- `settings` — one row: `evaluation_day`, `number_of_systems`, `cost_cap`
+  and `approximation` (read in any letter case).
+
+`resolve()` takes the failure rate from the first complete path, the times
+in days and the periods in order of day. An item without
+`max_stock_level` gets Model 1's `default_max_stock_level` of its largest
+pipeline mean on the evaluation day (`largest_pipeline_mean`); without
+`cost_cap`, the cap is every item's `max_stock_level` bought, so the list
+runs until every item is bought out.
+
+## Computation (`compute.py`)
+
+Pipelines on the evaluation day T, for one item, demand on day k being
+failures per flying hour x flying hours of day k x quantity per system:
+
+- `ProgramHours(program)` — the fleet's flying hours on any run of days
+  of one program: called with `first` and `last`, the hours of those days,
+  both included, days before 0 at the day-0 period's rate. It keeps exact
+  running totals (integers in units of 2^-1074, of which every double is
+  a whole multiple), built once over the periods, so each call is a
+  binary search and the result is the exact sum rounded once to a double
+  (inf beyond its range); `units(first, last)` is the exact integer.
+  `flying_hours(program, first, last)` builds one for a single call.
+- `pipeline_means(item, hours, day)` — the mean (equal to the variance)
+  number of units in base repair (the base's repairs of the last BRT
+  days), in order and ship (the depot's demands of the last OST days),
+  and in depot repair on day T - OST (the depot's demands of the DRT days
+  ending there), from the program's `ProgramHours`. Each mean is formed
+  exactly, from the exact hours and the inputs' exact values, and rounded
+  once, so it is a double wherever its value is one, even where the
+  hours alone are not (a tiny failure rate over a huge program); a
+  pipeline no failure goes into (an `nrts_share` of 0 or 1) is 0.
+  `largest_pipeline_mean(item, hours, day)` adds them up: the base's
+  pipeline with no stock at the depot. `item_pipeline_means(params)` is
+  every item's on the evaluation day, by name, from one `ProgramHours`;
+  `item_tables` and `precompute` compute them once.
+- `depot_table(params, item, *, raised_precision=False)` — Model 1's
+  `backorder_table` for the depot repair pipeline on day T - OST, for
+  every depot stock up to `max_stock_level`: its `expected_backorders` and
+  `backorder_variance` are the mean and variance of the depot's backorders
+  that delay the base on day T. All zero when nothing is in depot repair.
+- `base_table(params, item, depot_stock, depot_ebo, depot_vbo,
+  max_stock_level, *, raised_precision=False)` — the base's backorder
+  table at one depot stock: the base's pipeline has mean base repair +
+  order and ship + the depot's expected backorders, and variance base
+  repair + order and ship + the depot's backorder variance, and is taken:
+    - as Poisson under `metric`, and under `vari-metric` when the depot
+      holds no stock: Model 1's `backorder_table`;
+    - as negative binomial under `vari-metric` when the depot holds stock:
+      Model 3's `negative_binomial_table`;
+    - as Poisson again where the variance-to-mean ratio comes out at most
+      1 although the depot holds stock (only rounding produces that, once
+      the depot holds far more than its pipeline);
+    - as empty (Model 3's `empty_pipeline_table`) where the mean is not
+      positive.
+  Its `p` column is the pipeline's distribution; the probability of at
+  most k backorders at base stock s is that of at most s + k units in the
+  pipeline.
+- `item_table(params, item, *, raised_precision=False)` — the item for
+  every total stock 0..`max_stock_level` (index `stock_level`), at the
+  split between the depot and the base with the fewest expected
+  backorders at the base, found by trying every split (of equal ones, the
+  least depot stock). Columns: `item`, `unit_cost`, `depot_stock_level`,
+  `base_stock_level`, `expected_backorders`, `pipeline_mean` and
+  `pipeline_variance` (the base's), `depot_expected_backorders` and
+  `depot_backorder_variance`, and `log_confidence_0` ..
+  `log_confidence_<number_of_systems>`: the natural logarithm of the
+  probability that the item's backorders hold at most D systems down, at
+  most D x `quantity_per_system` backorders (`-inf` where that
+  probability is 0). They are logarithms because the items' probabilities
+  are only ever multiplied together; they are exponentiated only in the
+  shopping list, in its weights, its `expected_systems_down` and its
+  `marginal_value`. Where the item is computed at raised precision every
+  column holds `Decimal`s, the logarithms included. Each is the logarithm
+  of a probability summed from the pipeline's distribution in that
+  arithmetic, so it has that sum's range: `-inf` where the sum underflows
+  to 0 and 0 where it rounds to 1. The distributions come from Models 1
+  and 3, whose recursions are not yet carried in logarithms (issue #74).
+  `log_confidence_columns(n)` names those columns. `item_tables(params,
+  ...)` is every item's, by name.
+- `shopping_list(item_tables, number_of_systems, cost_cap)` — the core
+  algorithm, the source's greedy heuristic for the expected number of
+  systems down. It takes per-item tables in `item_table`'s shape (in
+  doubles or `Decimal`s), not the schema, so it runs on tables computed any other way (simulated ones).
+  From no spares it buys one spare at a time, of the item with the
+  largest benefit per unit cost; the benefit of item j is the sum over D
+  = 0..N of the current probability of at most D systems down times the
+  change in item j's `log_confidence_<D>` from its next spare. The probabilities are recomputed after every spare; of equal
+  ratios, the first item is bought. Before the benefits of a step are
+  formed, every probability weighting them is divided by the step's
+  largest (the probability of at most N systems down): that leaves the
+  ranking of the items unchanged, and keeps the weights representable
+  where the probabilities themselves are below the smallest double (a
+  fleet whose items' pipelines each hold down more than all of it). One
+  row per step (index `step`; step 0 buys nothing):
+    - `item_purchased` and `marginal_value` (its benefit per unit cost:
+      the scaled benefit times the common factor over the unit cost,
+      formed as a sum of logarithms, the factor's being the largest
+      weight's, and exponentiated last, so it is a double wherever its
+      value is one; 0 only where it is smaller in magnitude than the
+      smallest positive double, `inf` where it is beyond the largest);
+    - `scaled_marginal_value` — the same with the divided weights, which
+      the items are ranked by; 0 or below where no item's benefit is
+      positive, and the first item listed is bought; `inf` where a unit
+      cost is so small that the ratio is beyond the largest double, the
+      first such item listed bought and a warning suggesting a larger
+      unit of cost and cost cap;
+    - `cumulative_cost`;
+    - `expected_backorders` — the items' expected backorders at the base,
+      added up;
+    - `availability` — 1 - `expected_systems_down` / `number_of_systems`;
+    - `expected_systems_down` — the expected number of systems down: the
+      sum over D = 0..N of one minus the product of the items'
+      probabilities, exp of the sum of their `log_confidence_<D>`;
+    - per item, `stock_level_<item>` (its total stock) and
+      `depot_stock_<item>` (how many of those are at the depot; the rest
+      are at the base).
+
+  It stops after the spare whose cost reaches `cost_cap`, or when every
+  item has reached the last row of its table (raise its
+  `max_stock_level` for more).
+- `expected_systems_down(log_at_most)` — that sum from the summed
+  `log_confidence_<D>` of the items (ln of the probability of at most D
+  systems down, for each D), as `-expm1` of each so that values near
+  full availability keep their digits.
+- `analytic_shopping_list(params, *, raised_precision=False)` —
+  `shopping_list(item_tables(params), ...)`; this is `SPEC.core_table`.
+- `basket_for_availability_targets(table, availability_targets)` — Model
+  1's lookup on the `availability` column: for each target, the first
+  (cheapest) step whose `availability` reaches it, with
+  `achieved_availability` and `step`. `ValueError` when no step reaches
+  a target.
+- `table_rows(params)` — Model 2's `table_rows`: one row per spare, at
+  most every item's `max_stock_level` and what the cost cap allows.
+- `work(params, *, raised_precision=False)` — an upper bound on the
+  elementary steps `analytic_shopping_list` takes, in Model 1's unit,
+  known without running it. Each item builds a base table for every depot
+  stock 0..s_max (`BASE_TABLE_WORK`, 450 units, each), of s_max - s_0 + N
+  x `quantity_per_system` + 1 rows (`ROW_WORK`, 2, or `DECIMAL_ROW_WORK`,
+  8), tries every split (`SPLIT_WORK`, 0.5) and fills N + 1 logarithms
+  of confidences per total stock (`CONFIDENCE_WORK`, 1, plus
+  `DECIMAL_LOG_WORK`, 30, in decimal: a 50-digit logarithm takes 4 to 80
+  microseconds, by its argument); each step of the list costs
+  `STEP_WORK` (60) plus `BENEFIT_WORK` (0.02) per item and value of D,
+  and where any item is in decimal `DECIMAL_STEP_WORK` (60) plus
+  `DECIMAL_BENEFIT_WORK` (0.2) per item and value of D more, for at most
+  Model 2's `allocation_steps` steps; the flying program's running totals
+  cost `PERIOD_WORK` (2) per period, once. At `tests/test_work.py`'s 2.5
+  microseconds a unit, the bound came to 1.4 to 5 times the measured
+  runs of its 18 shapes: 1.4 for one item in decimal, 100 deep, at 30
+  systems (its logarithms the slowest), 2.2 to 2.5 for long programs, 900
+  items and items of few rows at hundreds or thousands of systems,
+  2.6 to 3.1 for the example and its larger copies, 4.4 for deep items
+  at raised precision, and 4.5 to 5 for one item over
+  10,000 periods. The work grows
+  with the square of the items' `max_stock_level`, with their number
+  times the fleet size, and with the number of periods.
+
+## Range, precision and checks
+
+- Up to an item's largest pipeline mean of 500 (Model 1's
+  `RAISED_PRECISION_ABOVE`), its tables are computed in doubles. At the
+  default `cost_cap` that leaves rounding residue in the last rows:
+  `expected_backorders` can be slightly negative (near `-1e-14`; in the
+  example it comes from the base tables at a stocked depot, Model 3's
+  negative binomial table), and `availability` can go down by about
+  `1e-15` from one step to the next, as a confidence near 1 is a sum of
+  probabilities rounded in doubles.
+- Above 500, or with `raised_precision=True`, the item's tables are
+  computed in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), the
+  logarithms of its confidences included. Where any item is in decimal,
+  the shopping list keeps every item's logarithms in decimal (a double
+  converts exactly): their sum over the items, each step's largest sum
+  and the differences from it, and the logarithm of `marginal_value`. Each
+  is rounded to a double only at the exp that needs its plain value. Each
+  item's change in its logarithms from one spare to the next is formed in
+  decimal and rounded once, so that two close logarithms keep their
+  common digits; the benefits, weighted sums of those changes, are then
+  formed in doubles, as are the expected backorders.
+  `raised_precision_needed(params, item, *, raised_precision=False)` says
+  which. The base's pipeline mean is passed to Model 1's `backorder_table`
+  as a double, so it carries a relative error of about `1e-16` either way.
+- Beyond a mean of about `2.3e18` the probability of an empty pipeline is
+  not representable in that arithmetic either, and a pipeline mean (or
+  the sum of an item's three) beyond the range of a double is not a
+  number at all: `check_computable(params)` raises `ValueError` naming
+  the item, before anything is computed. Flying hours beyond a double do
+  not refuse an item whose means are within it (each mean is formed
+  exactly and rounded once). `item_table` (for its item), `item_tables`,
+  `analytic_shopping_list` and `precompute` refuse the same way.
+- The expected number of systems down sums the probability of more than D
+  systems down up to D = N, so where the items' backorders are likely to
+  exceed what N systems hold it counts more than N, and `availability`
+  falls below 0 (down to -1/N).
+
+`precompute(raw, params, *, raised_precision=False)` records, per item,
+the failure-rate path checks (when `raw` has them), the three pipeline
+means on the evaluation day, and a `warning` if its largest mean is above
+500 (else an `info` check saying doubles, or decimal when asked); then an
+`info` check naming the approximation.
+
+`postcheck(params, table, *, raised_precision=False)` gives a `warning`
+for each of:
+
+- `expected_backorders` below zero or going up from one step to the next,
+  `availability` above 1, or `availability` going down by at most
+  `ROUNDING_FALL` (`1e-12`) at a step: rounding residue, which raised
+  precision removes when the table was computed in doubles;
+- `availability` below 0, where the source's sum counts more than N
+  systems down;
+- `availability` going down by more than `ROUNDING_FALL` at a step: the
+  list ranks spares by a first-order estimate of their benefit, and each
+  item's spares are split to minimize its expected backorders rather than
+  its systems down, so a spare can lower availability. A row before such a
+  step reaches its availability for less;
+- steps where `scaled_marginal_value` is not positive while availability
+  is below 1: no spare raises availability by the source's estimate, and
+  the item bought is the first listed. The items left change no
+  confidence that counts (theirs are already 1 while items at their
+  `max_stock_level` hold the systems down), their next spare's split
+  lowers a confidence, or the probability of at most N systems down is 0
+  in the arithmetic. In doubles it suggests raised precision.
+- steps where `scaled_marginal_value` is `inf`: a unit cost so small
+  that the ratio is beyond the largest double, where the first such item
+  listed is bought. It suggests giving `unit_cost` and `cost_cap` in a
+  larger unit.
+
+When it finds none of these, availability below 0 aside, it starts with
+`logistics_optim.availability.in_range_check`'s `info` check. It adds an
+`info` check for steps where no item's benefit is positive but
+availability is already within `ROUNDING_FALL` of 1 (in doubles, the last
+rows at the default `cost_cap`, where every confidence has rounded to 1;
+the residue warnings above cover those rows), and one where
+`marginal_value` is smaller in magnitude than the smallest positive
+double and stored as 0 although `scaled_marginal_value` is not 0.
+
+## Plots, example, registry
+
+- `plots.py` — `plot_availability_curve` (cost against availability on
+  the evaluation day), Model 1's `plot_efficient_curve` (cost against
+  expected backorders) and Model 2's `plot_stock_levels_by_item` (each
+  item's total stock against cost), both re-exported.
+- `example.py` — `EXAMPLE`, one filled-in raw input (four items, two
+  installed twice per system; a fleet of 24 surging from 48 to 192 flying
+  hours a day on day 1 and settling at 120 on day 8; evaluated on day 10;
+  the 80% target needs spares of every item), the one in
+  `examples/depot_single_base_multi_lru_flying_program.xlsx`; it is
+  `SPEC.example`.
+- `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
+  (`core_table` is `analytic_shopping_list`), with the `items`,
+  `flying_program` and `settings` sheets above.
+
+Not covered here: resupply times that change between peace and war,
+suspended resupply, condemnations, SRUs, several bases, an application
+percentage below 1, items that are not cannibalized, demand driven by
+sorties rather than flying hours, several evaluation days at once, a
+flying factor or NRTS share that changes with the day, and choosing
+spares to reach a confidence of at most D systems down rather than an
+expected number (the source's Section 4.2.1).

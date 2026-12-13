@@ -128,6 +128,19 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
         ("settings", "transport_time_base_to_depot"),
         ("settings", "transport_time_depot_to_base"),
     }
+    assert {(m.sheet, m.target) for m in results["depot_single_base_multi_lru_flying_program"].missing} == {
+        ("items", "item_name"),
+        ("items", "unit_cost"),
+        ("items", "failures_per_flying_hour"),
+        ("items", "nrts_share"),
+        ("items", "base_repair_time"),
+        ("items", "order_and_ship_time"),
+        ("items", "depot_repair_time"),
+        ("flying_program", "from_day"),
+        ("flying_program", "flying_hours_per_day"),
+        ("settings", "evaluation_day"),
+        ("settings", "number_of_systems"),
+    }
     arrival = next(m for m in results["single_base_single_lru"].missing if m.target == "arrival_rate")
     assert arrival.alternatives == (
         ("arrival_rate",),

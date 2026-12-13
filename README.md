@@ -42,7 +42,7 @@ model's README documents them.
 elementary steps computing the core table takes, in one unit for every
 model: a row of Model 1's recursion in double precision. Each model counts
 what its computation can at most do and weighs each count by a constant
-measured on one machine. Models 1 to 4 and 6 to 8 count from the input alone,
+measured on one machine. Models 1 to 4 and 6 to 9 count from the input alone,
 in closed form. Model 5 may compute the first two of its three steps, as its
 `table_rows` does, and only where a bound on them is at most 2,000,000
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
@@ -59,7 +59,9 @@ to about 6 times for Model 2, up to about 15 times for Model 4 (2.3 to 5.6
 on its timing inputs, all with a fleet, 8 on one built to leave residue),
 about 1 to 4.5 times for Model 7 (about 0.6 for large fleets with many base
 channels and few spares), about 0.8 to 24 times for Model 8 (both ends at
-raised precision: the least with many applications at 1 level), and for Model 5 about 2.4 to 6 times on its
+raised precision: the least with many applications at 1 level), about 1.4 to
+5 times for Model 9 (long flying programs, many items and decimal items
+included), and for Model 5 about 2.4 to 6 times on its
 timing inputs, all with a fleet of 36 to 300 (0.55 in that separate
 measurement), where its `work` computes those two steps (usually taking
 under a quarter of the run, at worst about all of it), and 32 to 240
@@ -100,7 +102,7 @@ Whoever shows a table should show the `warning`-level checks with it.
 A model's availability is the expected fraction of systems that are up:
 not waiting for any part. Every model's core table has it as an
 `availability` column, computed by the model's own formula, when the
-input gives `number_of_systems`. Without a fleet size there is no
+input gives `number_of_systems` (Models 7 and 9 require it). Without a fleet size there is no
 availability, and the column is left out rather than filled with NaN, so
 that a NaN in it always means what Model 2's does (below).
 `availability_baskets(table, targets)` reads the column: for each target,
@@ -238,6 +240,27 @@ steps of an allocation by total expected backorders, not every stock.
   fleet is the subtypes' aircraft, always given, so its table always has
   the column. Where an item's backorders at its stock on hand exceed its
   installed units, the model is refused rather than given NaN.
+- **Model 9** has several LRUs on every system and, as its source
+  (Slay et al. 1996) assumes, full cannibalization: parts are moved so
+  that the systems down are the most that any one item holds down, an
+  item with Z_j units per system holding down `ceil(B_j / Z_j)`. Its
+  availability is the source's, `1 - ENMCS / number_of_systems` on the
+  evaluation day, where ENMCS, the expected number of systems down, sums
+  the probability of more than D systems down over D = 0 to N, that
+  probability being one minus the product over the items of
+  Pr(B_j <= D Z_j) (Section 4.1, equations 4-2 to 4-8, and eq. 4-13).
+  `number_of_systems` is required, so the column is always there.
+  - The items' pipelines are taken as independent, as in Model 2, but
+    with cannibalization; without it the same backorders hold down more
+    systems.
+  - The sum counts the probability of more than N systems down, so where
+    the items' backorders are likely to exceed what N systems hold,
+    ENMCS exceeds N and the column falls below 0 (down to `-1 /
+    number_of_systems`); `postcheck` warns there.
+  - The shopping list's steps are the source's greedy heuristic on this
+    measure (Section 4.2.2), so a target's basket is the first step
+    reaching it; a step can lower availability, which `postcheck` also
+    warns about.
 
 ## Filling in a workbook by hand
 
@@ -263,8 +286,8 @@ one per sheet (no file I/O — read and write the frames however you like):
 A `list` field of the raw input becomes a sheet with one row per element
 (Model 2: `items`; Models 3 and 6: `items`, `bases`; Model 4: `items`, `srus`;
 Model 5: `items`, `bases`, `srus`; Model 8: `items`, `subtypes`,
-`applications`); the remaining fields are the columns of
-a single-row sheet (Models 1 and 7: `items`, Models 2 to 6 and 8: `settings`). A sheet that lists the same
+`applications`; Model 9: `items`, `flying_program`); the remaining fields are the columns of
+a single-row sheet (Models 1 and 7: `items`, Models 2 to 6, 8 and 9: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
 schema defaults; sheet and column names are matched ignoring case and

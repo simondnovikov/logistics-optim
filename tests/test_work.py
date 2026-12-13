@@ -10,6 +10,9 @@ from logistics_optim.models.depot_multi_base_single_lru.schema import Base
 from logistics_optim.models.depot_multi_base_single_lru_multi_sru.schema import (
     Base as Model5Base,
 )
+from logistics_optim.models.depot_single_base_multi_lru_flying_program.schema import (
+    FlyingPeriod,
+)
 from logistics_optim.models.single_base_multi_lru.schema import LRUItem
 from logistics_optim.models.single_base_multi_lru_aircraft_availability.schema import (
     Application,
@@ -296,6 +299,91 @@ def model_8(p: BaseModel) -> list[Variant]:
     ]
 
 
+def model_9(p: BaseModel) -> list[Variant]:
+    def items(count: int, scale: int = 1) -> list[BaseModel]:
+        return [
+            p.items[i % 4].model_copy(
+                update={"item_name": f"i{i}", "max_stock_level": p.items[i % 4].max_stock_level * scale}
+            )
+            for i in range(count)
+        ]
+
+    # a surge forty times the example's, its radar's pipeline above 500 units, so in decimal
+    surge = [period.model_copy(update={"flying_hours_per_day": period.flying_hours_per_day * 40}) for period in p.flying_program]
+    cheap = [p.items[0].model_copy(update={"item_name": f"c{i}", "unit_cost": 1.0, "max_stock_level": 20}) for i in range(80)]
+
+    def shallow(count: int, depth: int) -> list[BaseModel]:
+        return [item.model_copy(update={"max_stock_level": depth}) for item in items(count)]
+
+    def daily(count: int) -> list[BaseModel]:
+        return [FlyingPeriod(from_day=d, flying_hours_per_day=48.0 + d % 7) for d in range(count)]
+
+    def long_program(item_count: int, days: int) -> BaseModel:
+        shallow = [item.model_copy(update={"max_stock_level": 2}) for item in items(item_count)]
+        return p.model_copy(
+            update={
+                "items": shallow,
+                "flying_program": daily(days),
+                "evaluation_day": days - 1,
+                "number_of_systems": 1,
+                "cost_cap": 1e12,
+            }
+        )
+    return [
+        ("example", p, False),
+        ("raised precision", p, True),
+        ("400 systems", p.model_copy(update={"number_of_systems": 400}), False),
+        ("40 items", p.model_copy(update={"items": items(40)}), False),
+        ("items 5 times as deep", p.model_copy(update={"items": items(4, 5)}), False),
+        ("deep, raised precision", p.model_copy(update={"items": items(2, 6)}), True),
+        (
+            "decimal, pipeline mean 520",
+            p.model_copy(
+                update={
+                    "flying_program": surge,
+                    "items": [p.items[0].model_copy(update={"max_stock_level": 700})],
+                    "cost_cap": 1e12,
+                }
+            ),
+            False,
+        ),
+        (
+            "40 items, 200 systems, metric",
+            p.model_copy(update={"items": items(40), "number_of_systems": 200, "approximation": "metric"}),
+            False,
+        ),
+        ("80 cheap items, 1,600 steps", p.model_copy(update={"items": cheap, "number_of_systems": 50, "cost_cap": 1e9}), False),
+        ("one item, one system", p.model_copy(update={"items": items(1), "number_of_systems": 1}), False),
+        ("100 items, 800 daily periods", long_program(100, 800), False),
+        ("300 items, 300 daily periods", long_program(300, 300), False),
+        ("one item, 10,000 daily periods", long_program(1, 10_000), False),
+        ("900 items, one period", long_program(900, 1), False),
+        # few rows per item and many values of D: the shopping list's fixed costs per item and D.
+        # These three and the decimal one below set the low end of the range the README states; they
+        # pass the 7 microseconds without the decimal terms too, so they guard the range, not the terms
+        ("one item of no stock, 5,000 systems", p.model_copy(update={"items": shallow(1, 0), "number_of_systems": 5_000}), False),
+        ("60 items of no stock, 300 systems", p.model_copy(update={"items": shallow(60, 0), "number_of_systems": 300}), False),
+        (
+            "20 items 3 deep, 100 systems, raised precision",
+            p.model_copy(update={"items": shallow(20, 3), "number_of_systems": 100, "cost_cap": 1e12}),
+            True,
+        ),
+        # the surge's item in decimal, its shopping list's logarithms with it, at 30 values of D
+        (
+            "decimal, 100 deep, 30 systems",
+            p.model_copy(
+                update={
+                    "flying_program": surge,
+                    "items": [p.items[0].model_copy(update={"max_stock_level": 100})],
+                    "number_of_systems": 30,
+                    "cost_cap": 1e12,
+                }
+            ),
+            False,
+        ),
+    ]
+
+
 def model_6(p: BaseModel) -> list[Variant]:
     def bases(count: int) -> list[Base]:
         return [Base(base_name=f"b{i}", arrival_rate=p.bases[i % 3].arrival_rate) for i in range(count)]
@@ -350,6 +438,7 @@ VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "depot_multi_base_single_lru_lateral": model_6,
     "finite_fleet_repair_channels": model_7,
     MODEL_8: model_8,
+    "depot_single_base_multi_lru_flying_program": model_9,
 }
 
 
@@ -408,6 +497,35 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 "mean_repair_time": spread(-1, 1.5),
                 "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
                 "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+                "approximation": rng.choice(["metric", "vari-metric"]),
+            }
+        )
+    if name == "depot_single_base_multi_lru_flying_program":
+        items = [
+            p.items[0].model_copy(
+                update={
+                    "item_name": f"i{j}",
+                    "unit_cost": spread(0, 4),
+                    "failures_per_flying_hour": spread(-4, -1),
+                    "quantity_per_system": rng.choice([1, 1, 2, 4]),
+                    "nrts_share": rng.random(),
+                    "base_repair_time": rng.randint(0, 10),
+                    "order_and_ship_time": rng.randint(0, 15),
+                    "depot_repair_time": rng.randint(0, 60),
+                    "max_stock_level": rng.randint(0, 60),
+                }
+            )
+            for j in range(rng.randint(1, 8))
+        ]
+        days = sorted(rng.sample(range(1, 40), rng.randint(0, 4)))
+        program = [FlyingPeriod(from_day=day, flying_hours_per_day=spread(0, 3)) for day in [0, *days]]
+        return p.model_copy(
+            update={
+                "items": items,
+                "flying_program": program,
+                "evaluation_day": rng.randint(0, 50),
+                "number_of_systems": rng.randint(1, 100),
+                "cost_cap": spread(1, 6),
                 "approximation": rng.choice(["metric", "vari-metric"]),
             }
         )
@@ -540,7 +658,7 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
     params = spec.resolve(spec.example)
     bounded = name in ("single_base_single_lru", "finite_fleet_repair_channels")
     update = {"max_stock_level": 10**200} if bounded else {"cost_cap": 1e200}
-    if name in ("single_base_multi_lru", MODEL_8):
+    if name in ("single_base_multi_lru", MODEL_8, "depot_single_base_multi_lru_flying_program"):
         update["items"] = [item.model_copy(update={"max_stock_level": 10**200}) for item in params.items]
 
     start = time.perf_counter()
@@ -579,6 +697,7 @@ SHEETS = {
     "single_base_single_lru_multi_sru": ("srus", "sru_name"),
     "depot_multi_base_single_lru_multi_sru": ("srus", "sru_name"),
     MODEL_8: ("items", "item_name"),
+    "depot_single_base_multi_lru_flying_program": ("items", "item_name"),
 }
 
 
@@ -597,6 +716,21 @@ def test_work_of_10000_rows_is_estimated_at_once(name, sheet):
     spec.work(params.model_copy(update={sheet: many}))
 
     assert time.perf_counter() - start < 0.5
+
+
+def test_model_9_with_10000_items_and_10000_periods_is_resolved_and_estimated_at_once():
+    spec = get_model("depot_single_base_multi_lru_flying_program")
+    raw = spec.example
+    items = [raw.items[i % 4].model_copy(update={"item_name": f"x{i}", "max_stock_level": None}) for i in range(10_000)]
+    program = [raw.flying_program[0].model_copy(update={"from_day": d}) for d in range(10_000)]
+    many = raw.model_copy(update={"items": items, "flying_program": program, "evaluation_day": 9_999})
+
+    start = time.perf_counter()
+    params = spec.resolve(many)
+    spec.precompute(many, params)
+    spec.work(params)
+
+    assert time.perf_counter() - start < 5
 
 
 MODEL_5 = "depot_multi_base_single_lru_multi_sru"
@@ -685,6 +819,12 @@ TINY = 1e-300
 ABSURD = {
     "single_base_single_lru": [{"arrival_rate": 1e200, "mean_repair_time": 1e200}, {"max_stock_level": 10**400}],
     "single_base_multi_lru": [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
+    "depot_single_base_multi_lru_flying_program": [
+        {"cost_cap": 1.7e308},
+        {"items": TINY},
+        {"items": 10**400},
+        {"number_of_systems": 10**400},
+    ],
     "depot_multi_base_single_lru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
     "depot_multi_base_single_lru_lateral": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
     "single_base_single_lru_multi_sru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}, {"srus": TINY}],

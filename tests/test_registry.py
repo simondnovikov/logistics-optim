@@ -31,6 +31,9 @@ def test_title_is_the_readme_heading():
     assert SPECS["depot_multi_base_single_lru_multi_sru"].title == (
         "Model 5: a central depot and several bases, one LRU, several SRU"
     )
+    assert SPECS["depot_single_base_multi_lru_flying_program"].title == (
+        "Model 9: readiness on day T under a time-varying flying program"
+    )
     assert SPECS["depot_multi_base_single_lru_lateral"].title == (
         "Model 6: a central depot and several bases, one LRU, lateral supply between bases"
     )
@@ -54,7 +57,7 @@ def test_spec_pointers_run_the_model_end_to_end(name):
     precomputed = spec.precompute(raw, params)
     table = spec.core_table(params)
     assert {"cumulative_cost", "expected_backorders", "availability"} <= set(table.columns)
-    # a model whose computation needs the fleet size (Model 7's) cannot leave it out; Model 8's fleet is
+    # a model whose computation needs the fleet size (Model 7's and Model 9's) cannot leave it out; Model 8's fleet is
     # its subtypes' aircraft, a property that is always given
     fields = spec.final_input.model_fields
     if "number_of_systems" in fields and not fields["number_of_systems"].is_required():
@@ -66,7 +69,8 @@ def test_spec_pointers_run_the_model_end_to_end(name):
 
     raised = spec.core_table(params, raised_precision=True)
     checks = spec.postcheck(params, raised, raised_precision=True)
-    # only Model 6's 1 - EBO / N can fall below 0 (its backorders are unbounded); its example's cheapest row does
+    # Model 6's 1 - EBO / N can fall below 0 (its backorders are unbounded), and its example's cheapest row
+    # does; Model 9's 1 - ENMCS / N can too (down to -1 / N), but its example does not
     below_zero = [check for check in checks if check.finding.startswith("availability is below 0")]
     assert [check.level for check in checks if check not in below_zero] == ["info"]
     assert (len(below_zero) == 1) == (raised["availability"] < 0).any()
