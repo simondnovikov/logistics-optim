@@ -55,20 +55,21 @@ All times in days.
   - `removals_per_1000_hours` of one installed unit, with
     `subtypes.utilization_per_system`, on the same hours.
 
-  `resolve()` sets `demand_per_flying_hour` when any complete path for
-  the item is per flying hour (`mtbr_hours` or `removals_per_1000_hours`,
-  `per_flying_hour()`), whichever path gives the rate: the data then says
-  its demand follows flying hours. An item given only `arrival_rate` or
-  `mtbr_calendar_time` is taken as not driven by flying hours, and its
-  use factors are 1.
+    `resolve()` sets `demand_per_flying_hour` when any complete path for
+    the item is per flying hour (`mtbr_hours` or `removals_per_1000_hours`,
+    `per_flying_hour()`), whichever path gives the rate: the data then says
+    its demand follows flying hours. An item given only `arrival_rate` or
+    `mtbr_calendar_time` is taken as not driven by flying hours, and its
+    use factors are 1.
 
-  The rates are per installed unit, so with `qpa` 1 per system: with one
-  subtype, `qpa` 1 and share 1 these are Model 1's columns of the same
-  names. A path field written `subtypes.utilization_per_system` is a
-  column of another sheet (`logistics_optim.input_paths`): the path is
-  complete when every row of `subtypes` gives it. `max_stock_level`
-  defaults to Model 1's horizon (at least `stock_on_hand`),
-  `stock_on_hand` to 0.
+    The rates are per installed unit, so with `qpa` 1 per system: with one
+    subtype, `qpa` 1 and share 1 these are Model 1's columns of the same
+    names. A path field written `subtypes.utilization_per_system` is a
+    column of another sheet (`logistics_optim.input_paths`): the path is
+    complete when every row of `subtypes` gives it. `max_stock_level`
+    defaults to Model 1's horizon (at least `stock_on_hand`),
+    `stock_on_hand` to 0.
+
 - `subtypes` (`SubtypeRawInput`): `utilization_per_system` with its own
   time unit.
 - `applications` (`ApplicationRawInput`): `qpa` defaults to 1 and

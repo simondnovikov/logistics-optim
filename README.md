@@ -131,8 +131,8 @@ steps of an allocation by total expected backorders, not every stock.
     keeping only the values read (`expected_backorders_beyond`), so that
     its time grows with N and its memory does not. In decimal digits
     where the run is.
-  - Models 3 and 5 have one pipeline per base and one fleet. The total's
-    distribution is the convolution of the bases' backorder distributions
+  - Models 3 and 5 have one pipeline per base and one fleet. With several
+    bases the total's distribution is the convolution of the bases' backorder distributions
     (`backorder_distribution`, `total_backorder_distribution`,
     `fleet_systems_down`): each base's from the distribution the model
     takes for its pipeline at the row's depot stock (Poisson, or negative
@@ -168,8 +168,8 @@ steps of an allocation by total expected backorders, not every stock.
     pipeline's own step, keeping values, not table rows. With one base this
     is `EBO(s) - EBO(s + N)`, as in Models 1 and 4, and memory does not grow
     with N (a fleet of 4 million: 107 MB peak, against 105 MB before the
-    run). With several, each base's probabilities are kept up to its
-    largest stock + N for the convolution, a value per level, and the cost
+    run). With several, each base's probabilities are kept for k up to
+    its largest stock + N - 1 for the convolution, a value per level, and the cost
     is up to N x N products for each base after the first and each row of
     the result, which bound N through `work` long before the values held
     matter; at raised precision every product is a `Decimal`'s, which is

@@ -81,8 +81,8 @@ the code implements are the source's; this file only names them.
     works on this box, so a channel bound above it costs neither time nor
     memory.
   - `check_computable(params)` — raises `ValueError`, naming the item,
-    when the box's arrays cannot exist: the network's `M + max_stock_level
-    + 1` states, or the box's designs, take more than `ARRAY_BYTES_LIMIT`
+    when the box's arrays cannot exist: the network's
+    `M + max_stock_level + 1` states, or the box's designs, take more than `ARRAY_BYTES_LIMIT`
     bytes (8 a value), `sys.maxsize // 2`: numpy refuses an array from a
     little below `sys.maxsize` bytes without naming the item, and half of
     it is far beyond what any machine maps. A large load with the bounds

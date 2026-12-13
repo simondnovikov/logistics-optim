@@ -1,5 +1,6 @@
 import itertools
 import math
+import tracemalloc
 from decimal import Decimal
 
 import pandas as pd
@@ -440,6 +441,24 @@ def test_availability_with_one_base_is_its_expected_share_of_systems_up(fleet):
     for solution, row in table.iterrows():
         down = direct_systems_down(params, stock_of(row, params), fleet)
         assert row["availability"] == pytest.approx(1 - down / fleet, rel=1e-9, abs=1e-12), solution
+
+
+def test_systems_down_with_one_base_holds_no_table_as_long_as_the_fleet():
+    model = small(cost_cap=3.0)
+    params = model.model_copy(update={"bases": model.bases[:1], "number_of_systems": 200_000})
+    table = analytic_efficient_curve(params.model_copy(update={"number_of_systems": None}))
+
+    tracemalloc.start()
+    try:
+        down = systems_down(params, table)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # a base table 200,000 rows longer takes tens of megabytes
+    assert peak < 5_000_000
+    # EBO(s) - EBO(s + N) keeps the continued recursion's rounding residue, which adds up over the N levels
+    assert [float(value) for value in down] == pytest.approx(table["expected_backorders"].tolist(), abs=200_000 * 1e-15)
 
 
 def test_availability_at_raised_precision_agrees_with_doubles():

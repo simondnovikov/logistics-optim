@@ -98,8 +98,8 @@ def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False
 def availability_work(params: DepotMultiBaseSingleLRUInput, *, in_decimal: bool) -> float:
     """`work`'s share for `systems_down`, nothing without
     `number_of_systems`: the depot's table again, and for each of the at
-    most s^max + 1 depot stocks in the curve every base's table again, N
-    rows longer, and for each of its s^max + 1 rows `fleet_systems_down_work`."""
+    most s^max + 1 depot stocks in the curve every base's table again,
+    continued N levels further, and for each of its s^max + 1 rows `fleet_systems_down_work`."""
     if not params.number_of_systems:
         return 0.0
     top = as_work(max_total_stock(params))

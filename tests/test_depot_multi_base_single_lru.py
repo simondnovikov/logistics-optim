@@ -434,7 +434,7 @@ def test_systems_down_with_one_base_holds_no_table_as_long_as_the_fleet():
 
     # a base table 200,000 rows longer takes tens of megabytes
     assert peak < 5_000_000
-    # the continued recursion's rounding residue adds up over the N levels, about 1e-16 of a system each
+    # EBO(s) - EBO(s + N) keeps the continued recursion's rounding residue, which adds up over the N levels
     assert [float(value) for value in down] == pytest.approx(table["expected_backorders"].tolist(), abs=200_000 * 1e-15)
 
 
