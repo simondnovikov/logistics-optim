@@ -1,5 +1,6 @@
 import itertools
 import math
+from decimal import Decimal
 
 import pandas as pd
 import pytest
@@ -29,6 +30,7 @@ from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
     resolve,
     restricted_curves,
     sru_solutions,
+    systems_down,
     table_rows,
     workshop_input,
 )
@@ -394,20 +396,49 @@ def test_availability_baskets_are_the_cheapest_solution_meeting_each_target():
     baskets = basket_for_availability_targets(table, [0.8, 0.9, 0.95])
 
     for target, basket in baskets.iterrows():
-        meeting = table[table["expected_backorders"] <= (1 - target) * 10]
+        meeting = table[table["availability"] >= target]
         assert basket["cumulative_cost"] == meeting["cumulative_cost"].min()
         assert basket["solution"] == meeting.index[0]
         assert basket["achieved_availability"] == table.loc[basket["solution"], "availability"]
 
 
-def test_availability_counts_every_base_backorder_against_the_whole_fleet():
-    params = small(cost_cap=12.0).model_copy(update={"number_of_systems": 3})
+def direct_systems_down(params: DepotMultiBaseSingleLRUMultiSRUInput, stock: Stock, fleet: int, terms: int = 60) -> float:
+    """E[min(B, N)], B the bases' backorders added up, each base's Poisson
+    pipeline with mean (5.3) and the bases independent, by direct summation
+    over every combination of the bases' pipelines up to `terms`."""
+    srus, depot, bases = stock
+    depot_ebo = direct_depot_ebo(params, srus, depot)
+    lam_00 = sum(base.arrival_rate for base in params.bases)
+    means = [base.arrival_rate * (params.transport_time_depot_to_base + depot_ebo / lam_00) for base in params.bases]
+    total = 0.0
+    for xs in itertools.product(range(terms), repeat=len(means)):
+        backorders = sum(max(x - s, 0) for x, s in zip(xs, bases, strict=True))
+        total += min(backorders, fleet) * math.prod(poisson_pmf(m, x) for m, x in zip(means, xs, strict=True))
+    return total
+
+
+def test_availability_is_the_whole_fleets_expected_share_of_systems_up():
+    params = small(cost_cap=12.0).model_copy(update={"number_of_systems": 2})
 
     table = analytic_efficient_curve(params)
 
     for solution, row in table.iterrows():
-        assert row["availability"] == pytest.approx(1 - direct_ebo(params, stock_of(row, params)) / 3, rel=1e-9), solution
+        down = direct_systems_down(params, stock_of(row, params), 2)
+        assert row["availability"] == pytest.approx(1 - down / 2, rel=1e-9, abs=1e-12), solution
+    assert table["availability"].between(0, 1).all()
+    assert (table["availability"] > 1 - table["expected_backorders"] / 2 + 0.05).any()
     assert "availability" not in analytic_efficient_curve(small(cost_cap=12.0)).columns
+
+
+def test_availability_at_raised_precision_agrees_with_doubles():
+    params = small(cost_cap=12.0).model_copy(update={"number_of_systems": 2})
+
+    doubles = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
+
+    assert raised["availability"].dtype == float
+    assert raised["availability"].tolist() == pytest.approx(doubles["availability"].tolist(), abs=1e-13)
+    assert all(isinstance(value, Decimal) for value in systems_down(params, raised, raised_precision=True))
 
 
 def test_raised_precision_agrees_with_doubles():

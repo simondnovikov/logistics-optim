@@ -359,7 +359,6 @@ def test_basket_for_availability_targets(params):
     for availability in targets:
         row = baskets.loc[availability]
         assert row["achieved_availability"] == row["availability"] >= availability
-        assert row["expected_backorders"] <= (1 - availability) * 40
         cheaper = table[table["cumulative_cost"] < row["cumulative_cost"]]
         assert (cheaper["availability"] < availability).all()
     # higher availability targets should never be cheaper
@@ -379,34 +378,64 @@ def test_basket_for_availability_targets_rejects_bad_input(params):
         basket_for_availability_targets(short, availability_targets=[0.99])
 
 
-@pytest.mark.parametrize("number_of_systems", [2, 4, 40])
-def test_availability_is_the_fleet_less_its_expected_backorders(params, number_of_systems):
+def direct_systems_down(lam_t: float, s: int, fleet: int) -> float:
+    """E[min((X - s)+, N)] for X ~ Poisson(lam_t), summed term by term over the pmf."""
+    ks = range(s + 1, s + fleet + 60 + int(14 * math.sqrt(lam_t)))
+    return sum(min(k - s, fleet) * direct_pmf(lam_t, k) for k in ks)
+
+
+@pytest.mark.parametrize("number_of_systems", [1, 2, 4, 40])
+def test_availability_is_the_expected_share_of_systems_up(params, number_of_systems):
     table = backorder_table(params.model_copy(update={"number_of_systems": number_of_systems}))
     lam_t = params.arrival_rate * params.mean_repair_time
 
     assert list(table.columns).index("availability") == list(table.columns).index("expected_backorders") + 1
     for s in table.index:
-        assert table.loc[s, "availability"] == pytest.approx(1 - direct_tail(lam_t, s)[1] / number_of_systems, abs=1e-12)
-    # the infinite-source pipeline: with lambda*T = 3 above two systems, more expected backorders than systems
-    assert (table.loc[0, "availability"] < 0) == (number_of_systems == 2)
+        direct = 1 - direct_systems_down(lam_t, s, number_of_systems) / number_of_systems
+        assert table.loc[s, "availability"] == pytest.approx(direct, abs=1e-12)
+    # one system: down whenever anything is backordered
+    if number_of_systems == 1:
+        assert table["availability"].tolist() == pytest.approx((1 - table["shortage_prob"]).tolist(), abs=1e-12)
+    # with lambda*T = 3 above two systems, more expected backorders than systems, but never more systems down
+    assert table["availability"].between(0, 1).all()
+    assert (table["availability"] >= 1 - table["expected_backorders"] / number_of_systems - 1e-15).all()
+    assert (table.loc[0, "availability"] > 1 - table.loc[0, "expected_backorders"] / number_of_systems + 0.1) == (
+        number_of_systems <= 2
+    )
 
 
-def test_postcheck_warns_where_availability_is_below_zero_and_keeps_the_values(params):
+def test_availability_at_the_table_end_needs_the_recursion_beyond_it(params):
+    short = params.model_copy(update={"number_of_systems": 2, "max_stock_level": 1})
+    lam_t = params.arrival_rate * params.mean_repair_time
+
+    table = backorder_table(short)
+
+    assert len(table) == 2
+    assert table.loc[1, "availability"] == pytest.approx(1 - direct_systems_down(lam_t, 1, 2) / 2, abs=1e-12)
+
+
+def test_postcheck_finds_every_value_in_range_with_more_backorders_than_systems(params):
     fleet = params.model_copy(update={"number_of_systems": 2})
     table = backorder_table(fleet)
 
+    assert table.loc[0, "expected_backorders"] > 2
+    assert [check.finding for check in postcheck(fleet, table)] == ["Every value is within its valid range."]
+
+
+def test_postcheck_warns_where_availability_breaks_its_bounds(params):
+    fleet = params.model_copy(update={"number_of_systems": 2})
+    table = backorder_table(fleet)
+    table.loc[3, "availability"] = 1.2
+    table.loc[5, "availability"] = 1 - table.loc[5, "expected_backorders"] / 2 - 1e-6
+
     checks = postcheck(fleet, table)
 
-    in_range, below = checks
-    assert in_range.level == "info" and in_range.finding == "Every value but availability is within its valid range."
-    assert below.level == "warning" and not below.suggests_raised_precision
-    assert below.finding.startswith("availability is below 0 in 2 of 21 rows, the first at stock_level 0, the lowest -0.5:")
-    assert "finite-fleet model" in below.decision
-    assert table.loc[0, "availability"] == pytest.approx(1 - 3 / 2)
-    roomy = params.model_copy(update={"number_of_systems": 4})
-    assert [check.finding for check in postcheck(roomy, backorder_table(roomy))] == [
-        "Every value is within its valid range."
-    ]
+    assert [check.level for check in checks] == ["warning", "warning"]
+    assert checks[0].finding.startswith("availability is outside its valid range ([0, 1]) in 1 of 21 rows")
+    assert checks[1].finding.startswith(
+        "availability is below 1 - expected_backorders / number_of_systems in 1 of 21 rows, the first at stock_level 5"
+    )
+    assert all(check.suggests_raised_precision for check in checks)
 
 
 def test_availability_is_left_out_without_a_fleet_size(params):
@@ -420,8 +449,10 @@ def test_availability_at_raised_precision_is_kept_in_decimal(params):
     kept = backorder_table(params, raised_precision=True, decimal_values=True)
 
     assert all(isinstance(value, Decimal) for value in kept["availability"])
+    longer = backorder_table(params.model_copy(update={"max_stock_level": 24}), raised_precision=True, decimal_values=True)
     with localcontext(decimal_context()):
-        assert (kept["availability"] == 1 - kept["expected_backorders"] / 4).all()
+        down = longer["expected_backorders"].to_numpy()[:21] - longer["expected_backorders"].to_numpy()[4:]
+        assert (kept["availability"].to_numpy() == 1 - down / 4).all()
     assert kept["availability"].astype(float).tolist() == pytest.approx(doubles["availability"].tolist(), abs=1e-14)
 
 

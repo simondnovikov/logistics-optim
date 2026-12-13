@@ -104,9 +104,15 @@ The bounds and the table:
   beyond the systems there are, so wherever the backorders can exceed the
   systems it understates the share of systems up, and it is below zero
   where the expected backorders exceed `number_of_systems` (at no stock in
-  the example); `postcheck` warns about the latter. Model 3's curve is
-  computed without `number_of_systems`, so it adds no availability of its
-  own bound. The split of the stock at each row is
+  the example); `postcheck` warns about the latter. Unlike Models 1, 3, 4
+  and 5, whose availability is the expected share of systems up, `1 -
+  E[min(B, N)] / N`, from the distribution of the backorders B, this
+  model has only the expected backorders under lateral supply, an
+  interpolation between two bounds, and no distribution of them; the
+  share of systems up would need the interpolation carried over to the
+  systems down, which the source does not do. Model 3's curve is computed
+  without `number_of_systems`, so it adds no availability of its own bound
+  and none of its cost (`work` leaves it out too). The split of the stock at each row is
   Model 3's, chosen without lateral supply, as in the source's cases.
 - `split_expected_backorders(params, depot_stock, base_stocks)` — for one
   given split (`base_stocks` maps each base's name to its stock), a
@@ -118,7 +124,7 @@ The bounds and the table:
   re-exported.
 - `max_total_stock(params)` and `table_rows(params)` — Model 3's.
 - `work(params, *, raised_precision=False)` — Model 3's `work` for the
-  upper bound, plus Model 1's `table_work` for the pooled table, plus
+  upper bound, without `number_of_systems` as it is computed, plus Model 1's `table_work` for the pooled table, plus
   `ROW_WORK` (3) per row for the interpolation and the boundary.
 
 ## Range, precision and checks

@@ -15,10 +15,12 @@ from decimal import Decimal, localcontext
 import pandas as pd
 
 from ...availability import (
-    below_zero_checks,
+    availability_findings,
+    fleet_systems_down,
+    fleet_systems_down_work,
     in_range_check,
     insert_availability,
-    single_lru_availability,
+    share_up_availability,
 )
 from ...checks import Check, out_of_range
 from ..single_base_multi_lru.compute import allocation_work, efficient_solutions
@@ -77,7 +79,7 @@ def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False
     s_0 + 1 rows (Model 1's `table_work`; a negative binomial one is about as
     long) and Model 2's allocation takes at most s^max - s_0 + 2 steps over
     them, each a point of the curve: the square of s^max times the number
-    of bases."""
+    of bases; and `availability_work`."""
     top = as_work(max_total_stock(params))
     bases = len(params.bases)
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
@@ -88,6 +90,25 @@ def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False
         + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
         + allocation_work(base_rows + top + 1, bases, in_decimal=in_decimal)
         + base_rows * POINT_WORK
+        + availability_work(params, in_decimal=in_decimal)
+    )
+
+
+def availability_work(params: DepotMultiBaseSingleLRUInput, *, in_decimal: bool) -> float:
+    """`work`'s share for `systems_down`, nothing without
+    `number_of_systems`: the depot's table again, and for each of the at
+    most s^max + 1 depot stocks in the curve every base's table again, N
+    rows longer, and for each of its s^max + 1 rows `fleet_systems_down_work`."""
+    if not params.number_of_systems:
+        return 0.0
+    top = as_work(max_total_stock(params))
+    bases = len(params.bases)
+    base_rows = (top + 1) * (top + 2) / 2 + (top + 1) * as_work(params.number_of_systems)
+    return (
+        table_work(top + 1, in_decimal=in_decimal)
+        + (top + 1) * bases * BASE_WORK
+        + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
+        + (top + 1) * fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
     )
 
 
@@ -196,10 +217,13 @@ def postcheck(
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
     below zero, a total that goes up, or a depot backorder variance not
-    above its mean where the depot holds stock, with what would remove it;
-    and an availability below zero, which is the model's own
-    (`below_zero_checks`)."""
-    return decide_postcheck(postcheck_findings(params, table), params, table, raised_precision=raised_precision)
+    above its mean where the depot holds stock, and an `availability` that
+    is not what it has to be (`availability_findings`), with what would
+    remove them."""
+    findings = postcheck_findings(params, table)
+    if params.number_of_systems:
+        findings += availability_findings(table, params.number_of_systems)
+    return decide_postcheck(findings, params, table, raised_precision=raised_precision)
 
 
 def postcheck_findings(
@@ -245,23 +269,20 @@ def decide_postcheck(
     findings: list[str], params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
 ) -> list[Check]:
     """The findings as `warning` checks, suggesting raised precision when the
-    table was computed in doubles, or `in_range_check` when there are none;
-    then `below_zero_checks` of the table's availability."""
+    table was computed in doubles, or `in_range_check` when there are none."""
     if not findings:
-        return [in_range_check(table, "all"), *below_zero_checks(table, "all")]
+        return [in_range_check(table, "all")]
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
             "read their values as zero, or lower cost_cap."
         )
-        checks = [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
-        return checks + below_zero_checks(table, "all")
+        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
     decision = (
         "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
         f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
     )
-    checks = [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
-    return checks + below_zero_checks(table, "all")
+    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
 
 
 def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -355,9 +376,11 @@ def base_tables(
     depot_vbo: float,
     *,
     raised_precision: bool = False,
+    levels: int | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Each base's backorder table for base stock 0..s^max - depot_stock,
-    given the depot's EBO_0 and VBO_0 at `depot_stock`. A Poisson pipeline
+    """Each base's backorder table for base stock 0..s^max - depot_stock
+    (0..`levels` if given), given the depot's EBO_0 and VBO_0 at
+    `depot_stock`. A Poisson pipeline
     (3.10) is Model 1's `backorder_table` with T_j = T_db + EBO_0/lambda_0;
     a negative binomial one is `negative_binomial_table`. Where the
     variance-to-mean ratio comes out at most 1 with the depot holding stock,
@@ -367,7 +390,8 @@ def base_tables(
     `empty_pipeline_table`. At raised precision the tables hold
     `Decimal` values, and `depot_ebo`/`depot_vbo` must be `Decimal`s."""
     raised = raised_precision_needed(params, raised_precision=raised_precision)
-    levels = max_total_stock(params) - depot_stock
+    if levels is None:
+        levels = max_total_stock(params) - depot_stock
     tables = {}
     with localcontext(decimal_context()):
         moments = pipeline_moments(params, depot_ebo, depot_vbo)
@@ -513,14 +537,45 @@ def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
 def analytic_efficient_curve(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`efficient_curve(restricted_curves(params))`, at raised precision if
     asked, with `availability` when `number_of_systems` is given
-    (`single_lru_availability` of the bases' expected backorders over the
-    whole fleet); `ValueError` before anything is computed if the input
+    (`share_up_availability` of `systems_down`: the whole fleet's expected
+    systems down); `ValueError` before anything is computed if the input
     cannot be (`check_computable`)."""
     check_computable(params)
     table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
     if params.number_of_systems is None:
         return table
-    return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
+    with localcontext(decimal_context()):
+        down = systems_down(params, table, raised_precision=raised_precision)
+        availability = share_up_availability(down, params.number_of_systems)
+    return insert_availability(table, availability.astype(float))
+
+
+def systems_down(
+    params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
+) -> pd.Series:
+    """E[min(B, N)] at each row of an efficient-curve `table`, B the bases'
+    backorders added up and N = `number_of_systems`, the whole fleet: each
+    base's backorders from the distribution its pipeline is taken as at
+    the row's depot stock (`base_tables`, tabulated N stock levels further
+    than the row's largest base stock), the bases taken as independent
+    (`fleet_systems_down`): this package's assumption, as the approximation
+    gives no joint distribution of the bases; for two
+    positively quadrant dependent bases it understates the share up
+    against the same marginals joined as they are. In the arithmetic of
+    the run (`Decimal`s at raised precision)."""
+    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    fleet = params.number_of_systems
+    depot = depot_table(params, raised_precision=raised)
+    columns = [f"stock_level_{base.base_name}" for base in params.bases]
+    down = pd.Series(None, index=table.index, dtype=object)
+    for depot_stock, rows in table.groupby(DEPOT_STOCK, sort=False):
+        depot_ebo = depot.loc[depot_stock, "expected_backorders"]
+        depot_vbo = depot.loc[depot_stock, "backorder_variance"]
+        levels = int(rows[columns].to_numpy().max()) + fleet
+        tables = base_tables(params, int(depot_stock), depot_ebo, depot_vbo, raised_precision=raised, levels=levels)
+        with localcontext(decimal_context()):
+            down[rows.index] = fleet_systems_down(tables, rows, fleet)
+    return down
 
 
 def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:

@@ -1,6 +1,7 @@
 import itertools
 import math
 import random
+from decimal import Decimal
 from fractions import Fraction
 
 import pandas as pd
@@ -29,6 +30,7 @@ from logistics_optim.models.depot_multi_base_single_lru import (
     precompute,
     resolve,
     restricted_curves,
+    systems_down,
     table_rows,
 )
 from logistics_optim.models.depot_multi_base_single_lru.plots import (
@@ -77,10 +79,10 @@ def small(approximation: str = "vari-metric", cost_cap: float = 7.0) -> DepotMul
     )
 
 
-def direct_base_ebo(params: DepotMultiBaseSingleLRUInput, depot_stock: int, base: Base, stock: int) -> float:
-    """EBO_j(s_0, s_j) from the source's definitions, by direct summation:
-    the depot's backorders, the binomial split of them to the base (3.3)-(3.6),
-    and the base's pipeline distribution."""
+def direct_base_pmf(params: DepotMultiBaseSingleLRUInput, depot_stock: int, base: Base):
+    """The base's pipeline distribution from the source's definitions, by
+    direct summation: the depot's backorders, the binomial split of them to
+    the base (3.3)-(3.6), and the distribution the approximation takes."""
     lam_0 = sum(b.arrival_rate for b in params.bases)
     depot_mean = lam_0 * (params.transport_time_base_to_depot + params.mean_repair_time)
     _, ebo_0, vbo_0 = tail_moments(lambda k: poisson_pmf(depot_mean, k), depot_stock)
@@ -89,8 +91,23 @@ def direct_base_ebo(params: DepotMultiBaseSingleLRUInput, depot_stock: int, base
     mean = in_transit + share * ebo_0
     variance = in_transit + share * (1 - share) * ebo_0 + share**2 * vbo_0
     if params.approximation == "metric" or depot_stock == 0:
-        return tail_moments(lambda k: poisson_pmf(mean, k), stock)[1]
-    return tail_moments(lambda k: negative_binomial_pmf(mean, variance / mean, k), stock)[1]
+        return lambda k: poisson_pmf(mean, k)
+    return lambda k: negative_binomial_pmf(mean, variance / mean, k)
+
+
+def direct_base_ebo(params: DepotMultiBaseSingleLRUInput, depot_stock: int, base: Base, stock: int) -> float:
+    """EBO_j(s_0, s_j) by direct summation over `direct_base_pmf`."""
+    return tail_moments(direct_base_pmf(params, depot_stock, base), stock)[1]
+
+
+def direct_systems_down(pmfs: list, stocks: list[int], fleet: int, terms: int = 80) -> float:
+    """E[min(B, N)], B = sum_j (X_j - s_j)+ over independent X_j, by direct
+    summation over every combination of the X_j up to `terms`."""
+    total = 0.0
+    for xs in itertools.product(range(terms), repeat=len(pmfs)):
+        backorders = sum(max(x - s, 0) for x, s in zip(xs, stocks, strict=True))
+        total += min(backorders, fleet) * math.prod(pmf(x) for pmf, x in zip(pmfs, xs, strict=True))
+    return total
 
 
 def test_depot_table_is_the_poisson_pipeline_of_all_bases():
@@ -371,16 +388,41 @@ def test_availability_baskets_are_the_cheapest_total_stock_meeting_each_target()
 
 
 @pytest.mark.parametrize("approximation", ["metric", "vari-metric"])
-def test_availability_counts_every_base_backorder_against_the_whole_fleet(approximation):
+def test_availability_is_the_whole_fleets_expected_share_of_systems_up(approximation):
     params = small(approximation, cost_cap=12.0).model_copy(update={"number_of_systems": 3})
 
     table = analytic_efficient_curve(params)
 
     for total, row in table.iterrows():
         depot_stock = int(row["stock_level_depot"])
-        bases = sum(direct_base_ebo(params, depot_stock, b, row[f"stock_level_{b.base_name}"]) for b in params.bases)
-        assert row["availability"] == pytest.approx(1 - bases / 3, rel=1e-9, abs=1e-12), total
+        pmfs = [direct_base_pmf(params, depot_stock, base) for base in params.bases]
+        stocks = [int(row[f"stock_level_{base.base_name}"]) for base in params.bases]
+        down = direct_systems_down(pmfs, stocks, 3)
+        assert row["availability"] == pytest.approx(1 - down / 3, rel=1e-9, abs=1e-12), total
+    assert table["availability"].between(0, 1).all()
+    # fewer systems down than backorders where the pipelines can hold more units than the fleet
+    assert table.loc[0, "availability"] > 1 - table.loc[0, "expected_backorders"] / 3 + 0.05
     assert "availability" not in analytic_efficient_curve(small(approximation)).columns
+
+
+def test_availability_at_raised_precision_agrees_with_doubles():
+    params = small(cost_cap=12.0).model_copy(update={"number_of_systems": 3})
+
+    doubles = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
+
+    assert raised["availability"].dtype == float
+    assert raised["availability"].tolist() == pytest.approx(doubles["availability"].tolist(), abs=1e-13)
+
+
+def test_systems_down_is_in_decimals_at_raised_precision():
+    params = small(cost_cap=6.0).model_copy(update={"number_of_systems": 2})
+    table = analytic_efficient_curve(params, raised_precision=True)
+
+    down = systems_down(params, table, raised_precision=True)
+
+    assert all(isinstance(value, Decimal) for value in down)
+    assert [float(value) for value in down] == pytest.approx((2 * (1 - table["availability"])).tolist(), abs=1e-15)
 
 
 def test_raised_precision_agrees_with_doubles():
