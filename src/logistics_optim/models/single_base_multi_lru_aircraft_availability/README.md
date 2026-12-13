@@ -248,7 +248,7 @@ which items' use factors follow flying hours (and their range), and the
 arithmetic of the list. It warns about an item whose availability is 0 at
 its stock on hand (the aircraft availability then starts at 0, and that
 item's first units that give it an availability above 0 are bought first
-whatever they cost) and about an item
+whatever they cost, unless `cost_cap` ends the list first) and about an item
 with no stock to buy (`max_stock_level` equal to `stock_on_hand`). It
 raises Model 1's `ValueError` for an item beyond its range and
 `check_slots`'s.
@@ -263,7 +263,8 @@ where the total stays positive. It also warns, per application in
 doubles, of a share of slots empty below the smallest normal double at
 a stock level the list reaches (its gains lose digits there), and of an
 item with no availability at any stock level up to its
-`max_stock_level` (its backorders rounding to its installed units). It suggests raised precision when the list
+`max_stock_level` (its share of slots empty rounding to 1 on every
+subtype, from its backorders or the input's numbers). It suggests raised precision when the list
 was computed in doubles. An `info` check says when nothing was found, and
 another lists the items bought in groups.
 

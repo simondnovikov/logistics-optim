@@ -41,6 +41,9 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     use_factors,
     work,
 )
+from logistics_optim.models.single_base_multi_lru_aircraft_availability.compute import (
+    _log_mean,
+)
 from logistics_optim.models.single_base_multi_lru_aircraft_availability.plots import (
     plot_availability_curve,
     plot_stock_levels_by_item,
@@ -300,6 +303,15 @@ def test_an_average_over_subtypes_below_the_smallest_double_keeps_its_logarithm(
     columns = ["item_purchased", "units_purchased", "stock_level_a", "stock_level_b"]
     pd.testing.assert_frame_equal(table[columns], raised[columns])
     assert not [c for c in precompute(None, params) if "no availability" in c.finding]
+
+
+def test_the_decimal_average_over_subtypes_keeps_a_logarithm_beyond_decimal_exp():
+    # logs near -5e19, where Decimal exp underflows: the mean of two equal-weight terms is the larger log - ln 2 + ...
+    with localcontext(decimal_context()):
+        half = Decimal("0.5")
+        log_mean = _log_mean(Decimal(0), [half, half], [Decimal("-4.6e19"), Decimal("-5e19")], True)
+        assert log_mean == Decimal("-4.6e19") + half.ln()
+        assert _log_mean(Decimal(0), [half, half], [Decimal("-Infinity"), Decimal("-Infinity")], True) == Decimal("-Infinity")
 
 
 def test_a_gain_that_rounds_to_0_is_reported():

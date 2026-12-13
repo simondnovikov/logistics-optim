@@ -244,13 +244,15 @@ def _log_mean(rest: Any, weights: list, logs: list, in_decimal: bool) -> Any:
     with np.errstate(divide="ignore", invalid="ignore", under="ignore"):
         shortfall = sum(w * np.expm1(log) for w, log in zip(weights, logs, strict=True))
         # near 0, ln of rest + sum w exp(l) as a log-sum-exp, so that a mean below the smallest double keeps its log
-        terms = [np.log(w) + np.asarray(log, dtype=float) for w, log in zip(weights, logs, strict=True)]
+        log_terms = [np.log(w) + np.asarray(log, dtype=float) for w, log in zip(weights, logs, strict=True)]
         if rest > 0:
-            terms.append(np.full(np.shape(terms[0]), math.log(rest)))
-        top = np.maximum.reduce(np.broadcast_arrays(*terms))
-        shift = np.where(np.isneginf(top), 0.0, top)
-        near_0 = np.where(np.isneginf(top), -np.inf, shift + np.log(sum(np.exp(t - shift) for t in terms)))
-        return np.where(shortfall > -0.5, np.log1p(shortfall), near_0)[()]
+            log_terms.append(np.full(np.shape(log_terms[0]), math.log(rest)))
+        log_top = np.maximum.reduce(np.broadcast_arrays(*log_terms))
+        log_shift = np.where(np.isneginf(log_top), 0.0, log_top)
+        log_near_0 = np.where(
+            np.isneginf(log_top), -np.inf, log_shift + np.log(sum(np.exp(t - log_shift) for t in log_terms))
+        )
+        return np.where(shortfall > -0.5, np.log1p(shortfall), log_near_0)[()]
 
 
 def _decimal_log_mean(rest: Decimal, weights: list[Decimal], logs: list) -> Any:
@@ -258,16 +260,17 @@ def _decimal_log_mean(rest: Decimal, weights: list[Decimal], logs: list) -> Any:
     logs = [np.atleast_1d(np.asarray(log, dtype=object)) for log in logs]
     expm1 = np.frompyfunc(decimal_expm1, 1, 1)
     shortfall = sum((w * expm1(log) for w, log in zip(weights, logs, strict=True)), Decimal(0))
-    result = np.frompyfunc(decimal_log1p, 1, 1)(shortfall)
+    log_mean = np.frompyfunc(decimal_log1p, 1, 1)(shortfall)
     # near 0, ln of the mean as a log-sum-exp, as in doubles
+    log_weights = [w.ln() for w in weights] + ([rest.ln()] if rest > 0 else [])
     for i in [i for i, value in enumerate(shortfall) if value <= Decimal("-0.5")]:
-        terms = [w.ln() + log[i] for w, log in zip(weights, logs, strict=True)] + ([rest.ln()] if rest > 0 else [])
-        top = max(terms)
-        if top == Decimal("-Infinity") or top.is_nan():
-            result[i] = top
+        log_terms = [w + log[i] for w, log in zip(log_weights, logs, strict=False)] + log_weights[len(logs) :]
+        log_top = max(log_terms)
+        if log_top == Decimal("-Infinity") or log_top.is_nan():
+            log_mean[i] = log_top
         else:
-            result[i] = top + sum(((t - top).exp() for t in terms), Decimal(0)).ln()
-    return result[0] if scalar else result
+            log_mean[i] = log_top + sum(((t - log_top).exp() for t in log_terms), Decimal(0)).ln()
+    return log_mean[0] if scalar else log_mean
 
 
 def log_availability_rate(log_component_availabilities: Any) -> Any:
@@ -647,7 +650,8 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         Check(
             "precompute",
             item.item_name,
-            f"{item.item_name} has no availability at its stock on hand: every aircraft carrying it is expected to "
+            f"{item.item_name} has no availability at its stock on hand (in the run's arithmetic, where a share of "
+            "slots empty close to 1 can round to 1): every aircraft carrying it is expected to "
             "miss a unit, so the aircraft availability is 0 "
             + ("until it is bought." if item.max_stock_level > item.stock_on_hand else "on every row of the list."),
             "Its first units that give it an availability above 0 have an infinite sort value and are bought "
@@ -755,7 +759,7 @@ def _never_available(
         for item in params.items
         if tables[item.item_name].index[-1] == item.stock_on_hand < item.max_stock_level
     ]
-    tops = log_item_availability(
+    log_tops = log_item_availability(
         params,
         {
             item.item_name: backorder_table(_as_model_1(item), raised_precision=in_decimal, decimal_values=in_decimal)
@@ -772,16 +776,18 @@ def _never_available(
             item.item_name,
             f"{item.item_name} has no availability at any stock level up to its max_stock_level, "
             f"{item.max_stock_level}: the aircraft availability is 0 on every row.",
-            f"Its expected backorders round to its installed units even in {DECIMAL_DIGITS}-digit arithmetic."
+            "Its share of slots empty (use factor times expected backorders over installed units) rounds to 1 on "
+            f"every subtype even in {DECIMAL_DIGITS}-digit arithmetic."
             if in_decimal
-            else "Its expected backorders, or the input's numbers, round so in doubles. Computing this model at "
+            else "Its share of slots empty (use factor times expected backorders over installed units) rounds to 1 on "
+            "every subtype in doubles, from its backorders or the input's numbers. Computing this model at "
             f"raised precision ({DECIMAL_DIGITS} digits) resolves them, or refuses the input where exact arithmetic "
             "finds more backorders than slots.",
             "warning",
             not in_decimal,
         )
         for item in unbought
-        if tops[item.item_name] == -math.inf
+        if log_tops[item.item_name] == -math.inf
     ]
 
 
