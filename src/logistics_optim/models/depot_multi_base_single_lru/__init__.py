@@ -27,6 +27,7 @@ from .compute import (
     raised_precision_needed,
     restricted_curves,
     southwest_boundary,
+    systems_down,
     table_rows,
     work,
 )
@@ -83,6 +84,7 @@ __all__ = [
     "resolve",
     "restricted_curves",
     "southwest_boundary",
+    "systems_down",
     "table_rows",
     "work",
 ]

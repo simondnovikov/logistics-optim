@@ -14,10 +14,12 @@ from typing import Any
 import pandas as pd
 
 from ...availability import (
-    below_zero_checks,
+    availability_findings,
+    expected_backorders_beyond,
     in_range_check,
     insert_availability,
-    single_lru_availability,
+    share_up_availability,
+    systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
 from .schema import SingleBaseSingleLRUInput
@@ -149,11 +151,13 @@ def postcheck(
     params: SingleBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
-    outside their valid range, with what would remove them, and an
-    availability below zero, which is the model's own (`below_zero_checks`)."""
+    outside their valid range, `availability` among them
+    (`availability_findings`), with what would remove them."""
     findings = out_of_range(table, _BOUNDS)
+    if params.number_of_systems:
+        findings += availability_findings(table, params.number_of_systems)
     if not findings:
-        return [in_range_check(table, params.item_name), *below_zero_checks(table, params.item_name)]
+        return [in_range_check(table, params.item_name)]
     lam_t = params.arrival_rate * params.mean_repair_time
     beyond = f"read entries beyond stock level {default_max_stock_level(lam_t)} as zero, or lower max_stock_level"
     if raised_precision_needed(params, raised_precision=raised_precision):
@@ -161,8 +165,7 @@ def postcheck(
             "These entries lie below what the recursion resolves even in "
             f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean; {beyond}."
         )
-        checks = [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
-        return checks + below_zero_checks(table, params.item_name)
+        return [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
     if params.max_stock_level > default_max_stock_level(lam_t):
         decision = (
             "This is rounding residue of the recursion. Computing this model at raised precision "
@@ -173,8 +176,7 @@ def postcheck(
             "This is rounding residue of double-precision arithmetic at stock levels where the true value is "
             f"close to its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
         )
-    checks = [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
-    return checks + below_zero_checks(table, params.item_name)
+    return [Check("postcheck", params.item_name, finding, decision, "warning", True) for finding in findings]
 
 
 def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> int:
@@ -187,6 +189,10 @@ def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = Fal
 # the table around the rows, in that unit, measured on one machine:
 DECIMAL_ROW_WORK = 5.0
 TABLE_WORK = 250.0
+# and, in doubles and in decimals, a row's availability from the systems down,
+# and a stock level the recursion is continued past the table for them
+AVAILABILITY_ROW_WORK = {False: 0.5, True: 2.0}
+CONTINUED_ROW_WORK = {False: 0.25, True: 1.0}
 
 
 def as_work(count: int) -> float:
@@ -209,9 +215,16 @@ def table_work(rows: float, *, in_decimal: bool) -> float:
 def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
     """An estimate of the elementary steps `backorder_table(params,
     raised_precision=raised_precision)` takes, known without running it:
-    its rows, each in the arithmetic it is run in."""
+    its rows, each in the arithmetic it is run in, and with
+    `number_of_systems` N the recursion continued N stock levels
+    (`CONTINUED_ROW_WORK`) and each row's availability
+    (`AVAILABILITY_ROW_WORK`)."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
-    return finite_or_inf(table_work(as_work(table_rows(params)), in_decimal=in_decimal))
+    rows = as_work(table_rows(params))
+    if not params.number_of_systems:
+        return finite_or_inf(table_work(rows, in_decimal=in_decimal))
+    continued = as_work(params.number_of_systems) * CONTINUED_ROW_WORK[in_decimal]
+    return finite_or_inf(table_work(rows, in_decimal=in_decimal) + continued + rows * AVAILABILITY_ROW_WORK[in_decimal])
 
 
 def backorder_table(
@@ -230,26 +243,40 @@ def backorder_table(
     (`precompute` records which); `decimal_values` keeps them as `Decimal`
     instead. Where the starting value is not representable even then,
     `ValueError` (`check_computable`).
+
+    With `number_of_systems` N, the recursion runs on N stock levels past
+    `max_stock_level`, keeping only the EBO it needs
+    (`expected_backorders_beyond`), and `availability`, after
+    `expected_backorders`, is the expected share of systems up,
+    1 - (EBO(s) - EBO(s + N)) / N (`share_up_availability` of
+    `systems_down_from_backorders`), in the recursion's arithmetic.
     """
     check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
+    fleet = params.number_of_systems
     s_max = params.max_stock_level
 
-    if not raised_precision_needed(params, raised_precision=raised_precision):
-        p, r, ebo, vbo = _recursion(lam_t, math.exp(-lam_t), s_max)
-    else:
-        with localcontext(decimal_context()):
-            columns = _recursion(Decimal(lam_t), Decimal(-lam_t).exp(), s_max)
-            fill = [1 - x for x in columns[1]]
-        if not decimal_values:
-            columns = tuple([float(value) for value in column] for column in columns)
-            fill = [float(value) for value in fill]
-        p, r, ebo, vbo = columns
-        return _table(params, p, r, fill, ebo, vbo)
-    return _table(params, p, r, [1 - x for x in r], ebo, vbo)
+    with localcontext(decimal_context()):
+        if raised_precision_needed(params, raised_precision=raised_precision):
+            lam_t = Decimal(lam_t)
+            p, r, ebo, vbo = _recursion(lam_t, (-lam_t).exp(), s_max)
+        else:
+            p, r, ebo, vbo = _recursion(lam_t, math.exp(-lam_t), s_max)
+        fill = [1 - x for x in r]
+        columns = [p, r, fill, ebo, vbo]
+        if fleet:
+            # (1.5) continued past the table, for EBO(s + N)
+            beyond = expected_backorders_beyond(lambda k, p_k: lam_t * p_k / (k + 1), p[-1], r[-1], ebo[-1], s_max, fleet)
+            down = systems_down_from_backorders(ebo, beyond, fleet)
+            columns.append(list(share_up_availability(pd.Series(down), fleet)))
+    if isinstance(p[0], Decimal) and not decimal_values:
+        columns = [[float(value) for value in column] for column in columns]
+    return _table(params, *columns)
 
 
-def _table(params: SingleBaseSingleLRUInput, p: list, r: list, fill: list, ebo: list, vbo: list) -> pd.DataFrame:
+def _table(
+    params: SingleBaseSingleLRUInput, p: list, r: list, fill: list, ebo: list, vbo: list, availability: list | None = None
+) -> pd.DataFrame:
     s_max = params.max_stock_level
     stock_level = pd.RangeIndex(s_max + 1, name="stock_level")
     table = pd.DataFrame(
@@ -265,10 +292,9 @@ def _table(params: SingleBaseSingleLRUInput, p: list, r: list, fill: list, ebo: 
         },
         index=stock_level,
     )
-    if params.number_of_systems is None:
+    if availability is None:
         return table
-    with localcontext(decimal_context()):
-        return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
+    return insert_availability(table, pd.Series(availability, index=stock_level, name="availability"))
 
 
 def optimal_stock_level(table: pd.DataFrame, backorder_cost: float) -> int:

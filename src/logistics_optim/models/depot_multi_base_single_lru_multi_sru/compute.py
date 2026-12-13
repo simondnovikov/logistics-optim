@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterator
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import numpy as np
 import pandas as pd
 
 from ...availability import (
-    below_zero_checks,
+    availability_findings,
+    fleet_systems_down,
+    fleet_systems_down_work,
     in_range_check,
     insert_availability,
-    single_lru_availability,
+    share_up_availability,
 )
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru.compute import (
@@ -37,6 +39,7 @@ from ..single_base_single_lru.compute import (
     DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
     TABLE_WORK,
+    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
@@ -207,17 +210,35 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
     inverse_prices = sum(1 / base.unit_cost for base in params.bases)
     allowance = cost_cap_allowance(params)
     curve = CURVE_WORK + CURVE_SRU_WORK * columns + bases * (CURVE_BASE_WORK + TABLE_WORK + 2 * row_work)
+    curve_again, tables_again, point_again = _availability_terms(params, in_decimal=in_decimal)
+    curve, point = curve + curve_again, point + point_again
     step_3 = 0.0
     for budget in _bases_budgets(params, raised_precision=raised_precision):
         # each base's table holds `base_spares_within` rows past 0 and one more,
         # at most (b + allowance) / c_0j + 2 rows
-        tables = row_work * max(budget + allowance, 0.0) * inverse_prices
+        tables = tables_again * row_work * max(budget + allowance, 0.0) * inverse_prices
         # every step but the last ends within the budget, at least the cheapest
         # base's price a step: as `allocation_steps` with that base's stock unbounded
         steps = allocation_steps([cheapest], [math.inf], max(budget, cheapest))
         step_3 += curve + tables + allocation_work(steps, bases, in_decimal=in_decimal) + (steps + 1) * point
     # the run's own overhead, Model 4's, which the bound without Steps 1 and 2 leaves out
     return finite_or_inf(RUN_WORK + steps_1_2 + step_3)
+
+
+def _availability_terms(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool
+) -> tuple[float, float, float]:
+    """`work`'s share for `systems_down`, for each of Step 3's curves: its
+    work beyond the bases' tables computed again (their `TABLE_WORK` and N
+    more rows each), how many times the tables' rows are computed (twice
+    with `number_of_systems`), and the work of each point
+    (`fleet_systems_down_work`). Nothing more without `number_of_systems`."""
+    if not params.number_of_systems:
+        return 0.0, 1.0, 0.0
+    bases = len(params.bases)
+    row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
+    curve = bases * (TABLE_WORK + (as_work(params.number_of_systems) + 2) * row_work)
+    return curve, 2.0, fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
 
 
 def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:
@@ -233,6 +254,8 @@ def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decima
     point = POINT_WORK + POINT_SRU_WORK * columns
     base_costs = [base.unit_cost for base in params.bases]
     cheapest = min(base_costs)
+    curve_again, tables_again, point_again = _availability_terms(params, in_decimal=in_decimal)
+    point += point_again
     step = allocation_work(1.0, bases, in_decimal=in_decimal) + point
     # one of Step 3's curves at b left: fixed + per_budget * b; a base's table
     # also holds the rows `cost_cap_allowance` adds, at the depot's and SRUs' prices
@@ -240,10 +263,11 @@ def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decima
         CURVE_WORK
         + CURVE_SRU_WORK * columns
         + bases * (CURVE_BASE_WORK + TABLE_WORK + 3 * row_work)
-        + row_work * cost_cap_allowance(params) * sum(1 / cost for cost in base_costs)
+        + curve_again
+        + tables_again * row_work * cost_cap_allowance(params) * sum(1 / cost for cost in base_costs)
         + 3 * step
     )
-    per_budget = row_work * sum(1 / cost for cost in base_costs) + step / cheapest
+    per_budget = tables_again * row_work * sum(1 / cost for cost in base_costs) + step / cheapest
     # a point of Step 2 with its curve, and the sum over a depot table at B left of
     # (fixed + per_budget * b): at most B / c_00 + 2 rows, and b, falling by c_00 a
     # row while not negative, summed over them at most B^2 / (2 c_00) + B
@@ -428,9 +452,9 @@ def postcheck(
     below zero, expected backorders that go up with the base stock on one
     of Step 3's curves (one SRU solution and depot stock) or, with one LRU
     price everywhere, with the total LRU stock on one SRU solution's curve,
-    and the rows where a pipeline was taken as empty, with what would
-    remove them; and an availability below zero, which is the model's own
-    (`below_zero_checks`)."""
+    the rows where a pipeline was taken as empty, and an `availability`
+    that is not what it has to be (`availability_findings`), with what
+    would remove them."""
     findings = out_of_range(
         table,
         {
@@ -474,21 +498,21 @@ def postcheck(
             f"solution {empty.idxmax()}; with no transport time from the depot they were taken as empty there, "
             "although they hold a small positive number of units."
         )
+    if params.number_of_systems:
+        findings += availability_findings(table, params.number_of_systems)
     if not findings:
-        return [in_range_check(table, "all"), *below_zero_checks(table, "all")]
+        return [in_range_check(table, "all")]
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
             "read their values as zero, or lower cost_cap."
         )
-        checks = [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
-        return checks + below_zero_checks(table, "all")
+        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
     decision = (
         "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
         f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
     )
-    checks = [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
-    return checks + below_zero_checks(table, "all")
+    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
 
 
 def _sru_stock(params: DepotMultiBaseSingleLRUMultiSRUInput, row: pd.Series) -> dict[str, int]:
@@ -716,11 +740,38 @@ def analytic_efficient_curve(
 ) -> pd.DataFrame:
     """Step 3's convex hull: Model 4's `efficient_curve(restricted_curves(params))`,
     at raised precision if asked, with `availability` when
-    `number_of_systems` is given (`single_lru_availability` of the bases'
-    expected backorders (5.6) over the whole fleet); `ValueError` before
-    anything is computed if the input cannot be (`check_computable`)."""
+    `number_of_systems` is given (`share_up_availability` of
+    `systems_down`: the whole fleet's expected systems down); `ValueError`
+    before anything is computed if the input cannot be (`check_computable`)."""
     check_computable(params)
     table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
     if params.number_of_systems is None:
         return table
-    return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
+    with localcontext(decimal_context()):
+        down = systems_down(params, table, raised_precision=raised_precision)
+        availability = share_up_availability(down, params.number_of_systems)
+    return insert_availability(table, availability.astype(float))
+
+
+def systems_down(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, table: pd.DataFrame, *, raised_precision: bool = False
+) -> pd.Series:
+    """E[min(B, N)] at each row of a Step 3 `table`, B the bases'
+    backorders added up (5.6) and N = `number_of_systems`, the whole fleet:
+    each base's backorders from its Poisson pipeline given the row's
+    EBO_00 (`base_tables`, tabulated N stock levels further than the row's
+    largest stock at that base), the bases taken as independent
+    (`fleet_systems_down`): this package's assumption, as METRIC gives no
+    joint distribution of the bases; for two
+    positively quadrant dependent bases it understates the share up
+    against the same marginals joined as they are. In the arithmetic of the run
+    (`Decimal`s at raised precision)."""
+    fleet = params.number_of_systems
+    columns = [f"stock_level_{base.base_name}" for base in params.bases]
+    down = pd.Series(None, index=table.index, dtype=object)
+    for depot_ebo, rows in table.groupby("depot_expected_backorders", sort=False):
+        levels = {base.base_name: int(rows[column].max()) + fleet for base, column in zip(params.bases, columns, strict=True)}
+        tables = base_tables(params, float(depot_ebo), levels, raised_precision=raised_precision)
+        with localcontext(decimal_context()):
+            down[rows.index] = fleet_systems_down(tables, rows, fleet)
+    return down

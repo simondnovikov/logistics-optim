@@ -38,6 +38,9 @@ def model_1(p: BaseModel) -> list[Variant]:
         ("100k rows", p.model_copy(update={"max_stock_level": 100_000}), False),
         ("decimal, pipeline mean 600", p.model_copy(update={"max_stock_level": 30_000, "arrival_rate": 60.0}), False),
         ("raised precision", p.model_copy(update={"max_stock_level": 30_000}), True),
+        # the recursion run as many stock levels further as there are systems
+        ("fleet of 100k", p.model_copy(update={"number_of_systems": 100_000}), False),
+        ("raised precision, fleet of 20k", p.model_copy(update={"number_of_systems": 20_000}), True),
     ]
 
 
@@ -82,6 +85,10 @@ def model_3(p: BaseModel) -> list[Variant]:
         ("12 bases, metric", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap / 3, "approximation": "metric"}), False),
         ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap / 5}), False),
         ("raised precision", p.model_copy(update={"cost_cap": p.cost_cap / 2}), True),
+        # the bases' tables again, N rows longer, and N x N pairs convolved a base and row
+        ("fleet of 400", p.model_copy(update={"number_of_systems": 400}), False),
+        ("12 bases, fleet of 200", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap / 3, "number_of_systems": 200}), False),
+        ("raised precision, fleet of 100", p.model_copy(update={"cost_cap": p.cost_cap / 2, "number_of_systems": 100}), True),
     ]
 
 
@@ -95,6 +102,9 @@ def model_4(p: BaseModel) -> list[Variant]:
         ("200 SRUs", p.model_copy(update={"srus": srus(200), "cost_cap": 5e4}), False),
         ("raised precision", p.model_copy(update={"srus": srus(3), "cost_cap": 5e5}), True),
         ("residue", p.model_copy(update={"srus": RESIDUE_SRUS, "cost_cap": 52.0, "unit_cost": 1e3}), False),
+        # each LRU table as many rows longer as there are systems
+        ("fleet of 2000", p.model_copy(update={"number_of_systems": 2000}), False),
+        ("raised precision, fleet of 500", p.model_copy(update={"srus": srus(3), "cost_cap": 5e5, "number_of_systems": 500}), True),
     ]
 
 
@@ -163,6 +173,10 @@ def model_5(p: BaseModel) -> list[Variant]:
         # where Steps 1-2 are computed, and just above it (20,040), where they are not
         ("Step 2 computed", p.model_copy(update={"cost_cap": 3.03e6}), False),
         ("Step 2 not computed", p.model_copy(update={"cost_cap": 3.04e6}), False),
+        # the bases' tables again, N rows longer, and N x N pairs convolved a base and row
+        ("fleet of 300", p.model_copy(update={"number_of_systems": 300}), False),
+        ("12 bases, fleet of 100", variant(7e5, 12, 3, 1.0).model_copy(update={"number_of_systems": 100}), False),
+        ("raised precision, fleet of 60", variant(5e5, 3, 3, 1.0).model_copy(update={"number_of_systems": 60}), True),
     ]
 
 
@@ -386,6 +400,22 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
 
     assert time.perf_counter() - start < 0.1
     assert work >= 1e200 and not math.isnan(work)
+
+
+@pytest.mark.parametrize("name", list(VARIANTS))
+@pytest.mark.parametrize("fleet", [int(1e155), 10**400])
+def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
+    spec = get_model(name)
+    params = spec.resolve(spec.example).model_copy(update={"number_of_systems": fleet})
+
+    start = time.perf_counter()
+    work = spec.work(params)
+
+    assert time.perf_counter() - start < 0.1
+    assert not math.isnan(work)
+    # Models 2 and 6 do not run their tables further for a fleet
+    if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral"):
+        assert work >= 1e154
 
 
 SHEETS = {
