@@ -186,9 +186,10 @@ failures per flying hour x flying hours of day k x quantity per system:
       `depot_stock_<item>` (how many of those are at the depot; the rest
       are at the base).
 
-  It stops after the spare whose cost reaches `cost_cap`, or when every
-  item has reached the last row of its table (raise its
-  `max_stock_level` for more).
+    It stops after the spare whose cost reaches `cost_cap`, or when every
+    item has reached the last row of its table (raise its
+    `max_stock_level` for more).
+
 - `expected_systems_down(log_at_most)` — that sum from the summed
   `log_confidence_<D>` of the items (ln of the probability of at most D
   systems down, for each D), as `-expm1` of each so that values near

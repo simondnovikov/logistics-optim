@@ -10,6 +10,7 @@ from logistics_optim.tabular import TabularLayout
 
 from .compute import (
     analytic_efficient_curve,
+    base_pipelines,
     base_tables,
     basket_for_availability_targets,
     basket_for_target,
@@ -22,6 +23,7 @@ from .compute import (
     negative_binomial_table,
     pipeline_means,
     pipeline_moments,
+    pipeline_step,
     postcheck,
     precompute,
     raised_precision_needed,
@@ -66,6 +68,7 @@ __all__ = [
     "DepotMultiBaseSingleLRURawInput",
     "ItemRawInput",
     "analytic_efficient_curve",
+    "base_pipelines",
     "base_tables",
     "basket_for_availability_targets",
     "basket_for_target",
@@ -78,6 +81,7 @@ __all__ = [
     "negative_binomial_table",
     "pipeline_means",
     "pipeline_moments",
+    "pipeline_step",
     "postcheck",
     "precompute",
     "raised_precision_needed",

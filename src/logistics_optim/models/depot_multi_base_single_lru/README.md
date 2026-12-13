@@ -70,7 +70,7 @@ sum.
   its own curve and `BASE_WORK` (600) per base. With `number_of_systems`
   N, `availability_work(params, *, in_decimal)` adds what `systems_down`
   can at most do: the depot's table again, every base's tables again for
-  each depot stock, N rows longer, and for each of the s^max + 1 rows
+  each depot stock and continued N levels further, and for each of the s^max + 1 rows
   `logistics_optim.availability.fleet_systems_down_work` (up to N x N
   products for each base after the first: the term that dominates at
   raised precision with a large fleet).
@@ -89,11 +89,19 @@ sum.
   negative binomial with this mean and variance-to-mean `ratio`, above 1.
 - `empty_pipeline_table(name, mean, unit_cost, max_stock_level)` — the same
   table for a pipeline that holds nothing: no backorders at any stock.
+- `base_pipelines(params, depot_stock, depot_ebo, depot_vbo)` — which
+  distribution each base's pipeline is taken as at that depot stock:
+  `("empty", mean)`, `("poisson", pipeline_time)` or
+  `("negative binomial", mean, ratio)`. `base_tables` builds its tables
+  from it, and `pipeline_step` continues them.
+- `pipeline_step(arrival_rate, pipeline, table)` — a base's step past the
+  last row of its table, P(X = k + 1) from P(X = k), in the table's
+  arithmetic: (1.5) for a Poisson pipeline, (3.15) for a negative binomial
+  one, zero for an empty one.
 - `base_tables(params, depot_stock, depot_ebo, depot_vbo, *,
   raised_precision=False, levels=None)` — every base's backorder table for
-  each base stock the remaining budget allows (0..`levels` if given:
-  `systems_down` asks for N more). Which distribution a base's pipeline
-  takes:
+  each base stock the remaining budget allows (0..`levels` if given), with
+  the distribution `base_pipelines` takes for each base's pipeline:
     - Poisson under `metric`, and under `vari-metric` when the depot holds no
       stock: Model 1's `backorder_table` with the base's arrival rate and its
       pipeline time.
@@ -149,12 +157,15 @@ sum.
 - `systems_down(params, table, *, raised_precision=False)` — the expected
   systems down at each row of an efficient-curve table: E[min(B, N)] for
   the bases' backorders added up, B, and the fleet N. For each depot stock
-  in the table it computes `base_tables` again with N more rows than the
-  largest base stock there, takes each base's backorder distribution at
-  the row's base stock from its `p` and `shortage_prob`
+  in the table it computes `base_tables` again up to the largest base
+  stock there and continues each table past its last row by its
+  pipeline's own step (`pipeline_step`), keeping values, not table rows.
+  With one base that is EBO(s) - EBO(s + N), as in Models 1 and 4, and
+  memory does not grow with N. With several it takes each base's
+  backorder distribution at the row's base stock
   (`logistics_optim.availability.backorder_distribution`: whichever
   distribution the approximation took, Poisson, negative binomial or
-  empty), and convolves them (`total_backorder_distribution`,
+  empty) and convolves them (`total_backorder_distribution`,
   `fleet_systems_down`). The approximation gives only each base's own
   distribution; taking the bases as independent is this package's
   assumption, made because the share of systems up needs their joint

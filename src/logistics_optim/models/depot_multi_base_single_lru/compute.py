@@ -9,8 +9,9 @@ from __future__ import annotations
 import bisect
 import math
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from decimal import Decimal, localcontext
+from typing import Any
 
 import pandas as pd
 
@@ -97,8 +98,8 @@ def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False
 def availability_work(params: DepotMultiBaseSingleLRUInput, *, in_decimal: bool) -> float:
     """`work`'s share for `systems_down`, nothing without
     `number_of_systems`: the depot's table again, and for each of the at
-    most s^max + 1 depot stocks in the curve every base's table again, N
-    rows longer, and for each of its s^max + 1 rows `fleet_systems_down_work`."""
+    most s^max + 1 depot stocks in the curve every base's table again,
+    continued N levels further, and for each of its s^max + 1 rows `fleet_systems_down_work`."""
     if not params.number_of_systems:
         return 0.0
     top = as_work(max_total_stock(params))
@@ -369,6 +370,30 @@ def empty_pipeline_table(name: str, mean: float, unit_cost: float, max_stock_lev
     )
 
 
+def base_pipelines(
+    params: DepotMultiBaseSingleLRUInput, depot_stock: int, depot_ebo: float, depot_vbo: float
+) -> dict[str, tuple]:
+    """The distribution each base's pipeline is taken as, given the depot's
+    EBO_0 and VBO_0 at `depot_stock` (see `base_tables`): `("empty",
+    mean)`, `("poisson", pipeline_time)` with the time as a double, or
+    `("negative binomial", mean, ratio)`, in the arithmetic of the depot
+    values (within `decimal_context()` for `Decimal`s)."""
+    pipelines = {}
+    with localcontext(decimal_context()):
+        moments = pipeline_moments(params, depot_ebo, depot_vbo)
+        for base in params.bases:
+            mean, variance, pipeline_time = moments.loc[base.base_name, ["mean", "variance", "pipeline_time"]]
+            if mean <= 0:
+                pipelines[base.base_name] = ("empty", mean)
+                continue
+            ratio = variance / mean
+            if params.approximation == "metric" or depot_stock == 0 or ratio <= 1:
+                pipelines[base.base_name] = ("poisson", float(pipeline_time))
+            else:
+                pipelines[base.base_name] = ("negative binomial", mean, ratio)
+    return pipelines
+
+
 def base_tables(
     params: DepotMultiBaseSingleLRUInput,
     depot_stock: int,
@@ -380,7 +405,7 @@ def base_tables(
 ) -> dict[str, pd.DataFrame]:
     """Each base's backorder table for base stock 0..s^max - depot_stock
     (0..`levels` if given), given the depot's EBO_0 and VBO_0 at
-    `depot_stock`. A Poisson pipeline
+    `depot_stock` (`base_pipelines`). A Poisson pipeline
     (3.10) is Model 1's `backorder_table` with T_j = T_db + EBO_0/lambda_0;
     a negative binomial one is `negative_binomial_table`. Where the
     variance-to-mean ratio comes out at most 1 with the depot holding stock,
@@ -392,29 +417,42 @@ def base_tables(
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     if levels is None:
         levels = max_total_stock(params) - depot_stock
+    pipelines = base_pipelines(params, depot_stock, depot_ebo, depot_vbo)
     tables = {}
     with localcontext(decimal_context()):
-        moments = pipeline_moments(params, depot_ebo, depot_vbo)
         for base in params.bases:
-            mean, variance, pipeline_time = moments.loc[base.base_name, ["mean", "variance", "pipeline_time"]]
-            if mean <= 0:
-                tables[base.base_name] = empty_pipeline_table(base.base_name, mean, params.unit_cost, levels)
-                continue
-            ratio = variance / mean
-            if params.approximation == "metric" or depot_stock == 0 or ratio <= 1:
+            kind, *values = pipelines[base.base_name]
+            if kind == "empty":
+                tables[base.base_name] = empty_pipeline_table(base.base_name, values[0], params.unit_cost, levels)
+            elif kind == "poisson":
                 poisson = SingleBaseSingleLRUInput(
                     arrival_rate=base.arrival_rate,
-                    mean_repair_time=float(pipeline_time),
+                    mean_repair_time=values[0],
                     unit_cost=params.unit_cost,
                     max_stock_level=levels,
                     item_name=base.base_name,
                 )
                 tables[base.base_name] = backorder_table(poisson, raised_precision=raised, decimal_values=raised)
             else:
-                tables[base.base_name] = negative_binomial_table(
-                    base.base_name, mean, ratio, params.unit_cost, levels
-                )
+                tables[base.base_name] = negative_binomial_table(base.base_name, *values, params.unit_cost, levels)
     return tables
+
+
+def pipeline_step(arrival_rate: float, pipeline: tuple, table: pd.DataFrame) -> Callable[[int, Any], Any]:
+    """The step of a base's table past its last row, P(X = k + 1) from
+    P(X = k), for its pipeline (`base_pipelines`) and in the table's
+    arithmetic: (1.5) for a Poisson pipeline, (3.15) for a negative
+    binomial one, zero for an empty one."""
+    kind, *values = pipeline
+    if kind == "empty":
+        return lambda k, p_k: p_k * 0
+    if kind == "negative binomial":
+        mean, ratio = values
+        return lambda k, p_k: (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p_k
+    lam_t = arrival_rate * values[0]
+    if isinstance(table["p"].iloc[-1], Decimal):
+        lam_t = Decimal(lam_t)
+    return lambda k, p_k: lam_t * p_k / (k + 1)
 
 
 def _fixed_depot_solutions(
@@ -556,8 +594,8 @@ def systems_down(
     """E[min(B, N)] at each row of an efficient-curve `table`, B the bases'
     backorders added up and N = `number_of_systems`, the whole fleet: each
     base's backorders from the distribution its pipeline is taken as at
-    the row's depot stock (`base_tables`, tabulated N stock levels further
-    than the row's largest base stock), the bases taken as independent
+    the row's depot stock (`base_tables` up to the largest base stock
+    there, continued past it by `pipeline_step`), the bases taken as independent
     (`fleet_systems_down`): this package's assumption, as the approximation
     gives no joint distribution of the bases; for two
     positively quadrant dependent bases it understates the share up
@@ -571,10 +609,15 @@ def systems_down(
     for depot_stock, rows in table.groupby(DEPOT_STOCK, sort=False):
         depot_ebo = depot.loc[depot_stock, "expected_backorders"]
         depot_vbo = depot.loc[depot_stock, "backorder_variance"]
-        levels = int(rows[columns].to_numpy().max()) + fleet
+        levels = int(rows[columns].to_numpy().max())
+        pipelines = base_pipelines(params, int(depot_stock), depot_ebo, depot_vbo)
         tables = base_tables(params, int(depot_stock), depot_ebo, depot_vbo, raised_precision=raised, levels=levels)
+        steps = {
+            base.base_name: pipeline_step(base.arrival_rate, pipelines[base.base_name], tables[base.base_name])
+            for base in params.bases
+        }
         with localcontext(decimal_context()):
-            down[rows.index] = fleet_systems_down(tables, rows, fleet)
+            down[rows.index] = fleet_systems_down(tables, rows, fleet, steps)
     return down
 
 
