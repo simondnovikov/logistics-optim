@@ -39,28 +39,33 @@ def box(params: FiniteFleetRepairChannelsInput) -> tuple[int, int, int]:
     return params.max_stock_level, min(params.max_base_channels, ceiling), min(params.max_depot_channels, ceiling)
 
 
+# numpy refuses an array from a little below sys.maxsize bytes ("array is too
+# big"); half of that is far beyond what any machine maps
+ARRAY_BYTES_LIMIT = sys.maxsize // 2
+
+
 def _count(n: int) -> str:
     return f"{n:.3g}" if n <= sys.float_info.max else f"over {sys.float_info.max:.3g}"
 
 
 def check_computable(params: FiniteFleetRepairChannelsInput) -> None:
     """`ValueError` if the arrays of this input's box cannot exist: more
-    bytes than the address space indexes (8 a value), which numpy refuses
+    than `ARRAY_BYTES_LIMIT` bytes (8 a value), near which numpy refuses them
     without naming the item. A box within that but beyond the machine's
     memory raises `MemoryError` instead; check `table_rows` first."""
     systems = params.number_of_systems
-    if (systems + 1) * 8 > sys.maxsize:
+    if (systems + 1) * 8 > ARRAY_BYTES_LIMIT:
         raise ValueError(
             f"{params.item_name}: number_of_systems ({_count(systems)}) is more than an array of the "
             "network's states can hold"
         )
     stock, base, depot = box(params)
     too_large = []
-    if (systems + stock + 1) * 8 > sys.maxsize:
+    if (systems + stock + 1) * 8 > ARRAY_BYTES_LIMIT:
         too_large.append(
             f"the network's {_count(systems + stock + 1)} states (number_of_systems + max_stock_level + 1)"
         )
-    if (stock + 1) * base * depot * 8 > sys.maxsize:
+    if (stock + 1) * base * depot * 8 > ARRAY_BYTES_LIMIT:
         too_large.append(
             f"the box's {_count((stock + 1) * base * depot)} designs (max_stock_level + 1 times its base and "
             "depot channel bounds, each at most number_of_systems + max_stock_level)"

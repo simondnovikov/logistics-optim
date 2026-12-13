@@ -49,19 +49,22 @@ the code implements are the source's; this file only names them.
     or `utilization_per_system` with `removals_per_1000_hours`). Each
     gives the fleet's rate while every system operates; `failure_rate` is
     that over `number_of_systems`, which is required here;
-  - each repair time has its own `_unit`;
+  - each repair time has its own `_unit`. `resolve()` raises `ValueError`,
+    naming the item and the field, when the failure rate or a repair time
+    is not a positive finite number once in days (`1e308` years
+    overflows, `5e-324` hours underflows);
   - the three bounds may be left out. `default_bounds(raw)` then sets
     `max_stock_level` to Model 1's horizon
     (`default_max_stock_level`, `load + 10 sqrt(load) + 10`) on the repair
     pipeline, and each workshop's channel bound to the same horizon on its
     load, but at most `number_of_systems + max_stock_level`, and 1 for a
-    workshop no LRU reaches (a load of 0); a workshop whose load is
-    infinite in doubles gets `number_of_systems + max_stock_level` (and its
-    `info` check says so). A
-    bound that is given needs no load, so an input with every bound given
-    resolves whatever its loads; one leaving `max_stock_level` out with a
-    pipeline that is not finite raises `ValueError`, naming the bounds to
-    give. A workshop's
+    workshop no LRU is routed to (`share_to_base_repair` 0 for the base,
+    `1 - alpha + alpha beta` 0 for the depot; a load that underflows to 0
+    gets the horizon, 10). A workshop whose load is infinite in doubles
+    gets `number_of_systems + max_stock_level`, and its `info` check says
+    so. A bound that is given needs no load, so an input with every bound
+    given resolves whatever its loads; one leaving `max_stock_level` out
+    with a pipeline that is not finite raises `ValueError`. A workshop's
     load is the mean number of LRUs in repair there with every system
     operating and a channel free for every LRU: base
     `M mu_U alpha / mu_B`, depot `M mu_U (1 - alpha + alpha beta) / mu_D`;
@@ -78,10 +81,13 @@ the code implements are the source's; this file only names them.
     memory.
   - `check_computable(params)` — raises `ValueError`, naming the item,
     when the box's arrays cannot exist: the network's `M + max_stock_level
-    + 1` states, or the box's designs, take more bytes (8 a value) than
-    the address space indexes. A large load with the bounds left out can
-    get there (a workshop load of `1e300` sets `max_stock_level` to about
-    `1e300`); `work` is `inf` for such an input. A box within that but
+    + 1` states, or the box's designs, take more than `ARRAY_BYTES_LIMIT`
+    bytes (8 a value), `sys.maxsize // 2`: numpy refuses an array from a
+    little below `sys.maxsize` bytes without naming the item, and half of
+    it is far beyond what any machine maps. A large load with the bounds
+    left out can get there (a workshop load of `1e300` sets
+    `max_stock_level` to about `1e300`); `work` is `inf` for such an
+    input. A box within that but
     beyond the machine's memory raises `MemoryError` instead, so check
     `table_rows` first. `expectations`, `design_table`,
     `cheapest_designs` and `precompute` call it first.

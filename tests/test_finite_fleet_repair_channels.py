@@ -19,6 +19,7 @@ from logistics_optim.models.finite_fleet_repair_channels import (
     check_computable,
     design_table,
     efficient_designs,
+    expectations,
     log_relative_utilizations,
     postcheck,
     precompute,
@@ -600,6 +601,37 @@ def test_an_infinite_pipeline_cannot_set_the_stock_bound():
         resolve(huge_load(max_base_channels=2, max_depot_channels=2))
 
 
+@pytest.mark.parametrize(
+    "update, name",
+    [
+        ({"share_to_base_repair": 0.0, "base_mean_repair_time": 1e308, "base_mean_repair_time_unit": "year"},
+         "base_mean_repair_time"),
+        ({"depot_mean_repair_time": 5e-324, "depot_mean_repair_time_unit": "hour"}, "depot_mean_repair_time"),
+        ({"arrival_rate": 1e308, "arrival_rate_time_unit": "hour"}, "the failure rate"),
+    ],
+)
+@pytest.mark.parametrize("bounds", [{}, {"max_stock_level": 2, "max_base_channels": 1, "max_depot_channels": 2}])
+def test_a_rate_or_time_out_of_range_in_days_is_refused_naming_it(update, name, bounds):
+    raw = huge_load(**({"arrival_rate": 1.0, "base_mean_repair_time": 1.0} | update | bounds))
+
+    with pytest.raises(ValueError, match=f"pump: {name} is not a positive finite number once converted to days"):
+        resolve(raw)
+    with pytest.raises(ValueError, match=f"pump: {name} is not a positive finite number"):
+        raw.precompute_checks()
+
+
+def test_a_load_that_underflows_is_not_taken_for_a_workshop_no_lru_reaches():
+    raw = huge_load(arrival_rate=1e-200, base_mean_repair_time=1e-200, depot_mean_repair_time=1e-200)
+
+    params = resolve(raw)
+
+    # Model 1's horizon on a load of 0, not the 1 channel of a workshop no LRU is routed to
+    assert params.max_base_channels == params.max_depot_channels == 10
+    decisions = " ".join(check.decision for check in raw.precompute_checks())
+    assert "no failed LRU reaches" not in decisions
+    assert "base repair under the same assumptions (0)" in decisions and "the depot's load (0)" in decisions
+
+
 def test_no_failure_sent_to_base_repair_is_a_valid_raw_input():
     raw = EXAMPLE.model_copy(update={"share_to_base_repair": 0.0})
     field = FiniteFleetRepairChannelsRawInput.model_fields["share_to_base_repair"]
@@ -618,6 +650,7 @@ def test_a_box_no_array_can_hold_is_refused_naming_the_item():
         lambda: precompute(raw, params),
         lambda: analytic_efficient_designs(params),
         lambda: cheapest_designs(params, [0.9]),
+        lambda: expectations(params, {}),
     ):
         with pytest.raises(ValueError, match="pump: the network's 5e\\+299 states .* and the box's over"):
             run()
@@ -634,8 +667,18 @@ def test_a_box_is_refused_for_its_designs_or_its_states_alone():
         check_computable(states)
     with pytest.raises(ValueError, match="number_of_systems \\(4.61e\\+18\\) is more than"):
         check_computable(fleet)
-    # within the address space: refused, if at all, by the machine's memory
+    # within the limit: refused, if at all, by the machine's memory
     check_computable(small(max_stock_level=10**5, max_base_channels=10**5, max_depot_channels=10**5))
+
+
+def test_a_box_is_refused_from_half_the_address_space():
+    # 3 systems + y + 1 states of 8 bytes; numpy itself refuses from just below the whole of it
+    at_limit = 2**59 - 5
+
+    check_computable(small(max_stock_level=at_limit, max_base_channels=1, max_depot_channels=1))
+    for stock in (at_limit + 1, 2**60 - 64):
+        with pytest.raises(ValueError, match="item: the network's .* states"):
+            check_computable(small(max_stock_level=stock, max_base_channels=1, max_depot_channels=1))
 
 
 @pytest.mark.parametrize("dropped", ["share_to_base_repair", "base_mean_repair_time", "base_channel_cost"])
