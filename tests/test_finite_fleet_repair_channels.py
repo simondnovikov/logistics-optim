@@ -16,6 +16,7 @@ from logistics_optim.models.finite_fleet_repair_channels import (
     basket_for_availability_targets,
     box,
     cheapest_designs,
+    check_computable,
     design_table,
     efficient_designs,
     log_relative_utilizations,
@@ -266,6 +267,27 @@ def test_efficient_designs_keep_the_fewest_spares_among_equal_designs():
     efficient = efficient_designs(designs)
 
     assert efficient[["stock_level", "base_channels", "depot_channels"]].values.tolist() == [[0, 1, 2]]
+
+
+def test_efficient_designs_keep_a_design_whose_backorders_are_nan_and_every_dearer_one():
+    designs = pd.DataFrame(
+        {
+            "item": "x",
+            "stock_level": [0, 1, 2, 3],
+            "base_channels": 1,
+            "depot_channels": 1,
+            "cumulative_cost": [1.0, 2.0, 3.0, 4.0],
+            "expected_backorders": [2.0, np.nan, 1.0, 0.5],
+            "availability": [1 / 3, np.nan, 2 / 3, 5 / 6],
+            "prob_all_operating": [0.1, np.nan, 0.2, 0.3],
+        }
+    )
+
+    efficient = efficient_designs(designs)
+
+    assert efficient["stock_level"].tolist() == [0, 1, 2, 3]
+    checks = postcheck(small(), efficient)
+    assert "expected_backorders is NaN in 1 of 4 rows, the first at design 1." in [check.finding for check in checks]
 
 
 def test_cheapest_designs_are_the_cheapest_feasible_by_brute_force():
@@ -532,6 +554,88 @@ def test_a_channel_default_is_capped_at_the_most_lrus_in_repair():
     params = resolve(raw)
 
     assert params.max_base_channels == params.max_depot_channels == 2
+
+
+def huge_load(**update) -> FiniteFleetRepairChannelsRawInput:
+    """Three systems whose base load, failure rate times repair time, is
+    1e200 * 1e200 / 2: infinite in doubles, though each input is finite."""
+    values = {
+        "item_name": "pump",
+        "number_of_systems": 3,
+        "arrival_rate": 1e200,
+        "share_to_base_repair": 0.5,
+        "share_base_repair_to_depot": 0.2,
+        "base_mean_repair_time": 1e200,
+        "depot_mean_repair_time": 2.0,
+        "unit_cost": 1.0,
+        "base_channel_cost": 1.0,
+        "depot_channel_cost": 1.0,
+    }
+    return FiniteFleetRepairChannelsRawInput(**(values | update))
+
+
+def test_an_infinite_load_needs_no_default_when_every_bound_is_given():
+    raw = huge_load(max_stock_level=3, max_base_channels=2, max_depot_channels=2)
+
+    params = resolve(raw)
+
+    assert (params.max_stock_level, params.max_base_channels, params.max_depot_channels) == (3, 2, 2)
+    assert not analytic_efficient_designs(params).empty
+    assert not any("was not given" in check.finding for check in precompute(raw, params))
+
+
+def test_an_infinite_load_sets_its_channels_to_every_lru_in_repair():
+    raw = huge_load(max_stock_level=3)
+
+    params = resolve(raw)
+
+    assert params.max_base_channels == params.max_depot_channels == 3 + 3
+    decisions = [check.decision for check in precompute(raw, params) if "channels was not given" in check.finding]
+    assert "It is set to 6: the base's load" in decisions[0] and "not finite in doubles" in decisions[0]
+    assert "Model 1's horizon on the depot's load" in decisions[1]
+
+
+def test_an_infinite_pipeline_cannot_set_the_stock_bound():
+    with pytest.raises(ValueError, match="pump: .* so max_stock_level cannot be set from it; give it"):
+        resolve(huge_load(max_base_channels=2, max_depot_channels=2))
+
+
+def test_no_failure_sent_to_base_repair_is_a_valid_raw_input():
+    raw = EXAMPLE.model_copy(update={"share_to_base_repair": 0.0})
+    field = FiniteFleetRepairChannelsRawInput.model_fields["share_to_base_repair"]
+
+    assert not analytic_efficient_designs(resolve(raw)).empty
+    assert "above 0" not in field.description
+
+
+def test_a_box_no_array_can_hold_is_refused_naming_the_item():
+    # a workshop load of about 1e300, finite, sets max_stock_level to about that
+    raw = huge_load(arrival_rate=1e150, base_mean_repair_time=1e150)
+    params = resolve(raw)
+
+    assert params.max_stock_level > 10**299 and work(params) == math.inf
+    for run in (
+        lambda: precompute(raw, params),
+        lambda: analytic_efficient_designs(params),
+        lambda: cheapest_designs(params, [0.9]),
+    ):
+        with pytest.raises(ValueError, match="pump: the network's 5e\\+299 states .* and the box's over"):
+            run()
+
+
+def test_a_box_is_refused_for_its_designs_or_its_states_alone():
+    designs = small(max_stock_level=2 * 10**6, max_base_channels=10**9, max_depot_channels=10**9)
+    states = small(max_stock_level=2**62, max_base_channels=1, max_depot_channels=1)
+    fleet = small(number_of_systems=2**62)
+
+    with pytest.raises(ValueError, match="item: the box's 8e\\+18 designs .* are more than"):
+        check_computable(designs)
+    with pytest.raises(ValueError, match="item: the network's 4.61e\\+18 states .* are more than"):
+        check_computable(states)
+    with pytest.raises(ValueError, match="number_of_systems \\(4.61e\\+18\\) is more than"):
+        check_computable(fleet)
+    # within the address space: refused, if at all, by the machine's memory
+    check_computable(small(max_stock_level=10**5, max_base_channels=10**5, max_depot_channels=10**5))
 
 
 @pytest.mark.parametrize("dropped", ["share_to_base_repair", "base_mean_repair_time", "base_channel_cost"])

@@ -83,7 +83,7 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
     share_to_base_repair: float = Field(
         ge=0,
         le=1,
-        description="Share of failed LRUs sent to the base workshop; the rest go straight to the depot. Must be above 0.",
+        description="Share of failed LRUs sent to the base workshop; the rest go straight to the depot.",
     )
     share_base_repair_to_depot: float = Field(
         ge=0, le=1, description="Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot."
@@ -144,6 +144,12 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         for name, workshop in (("max_base_channels", "base"), ("max_depot_channels", "depot")):
             if loads[workshop] == 0:
                 explained[name] = f"no failed LRU reaches the {workshop}, so its channels change nothing"
+            elif math.isinf(loads[workshop]):
+                explained[name] = (
+                    f"the {workshop}'s load, the LRUs in {workshop} repair with every system operating and a free "
+                    "channel for every LRU, is not finite in doubles, so the bound is number_of_systems + "
+                    "max_stock_level, the most LRUs that can be in repair"
+                )
         for name, reason in explained.items():
             if getattr(self, name) is None:
                 checks.append(
@@ -187,12 +193,21 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
     """The bounds of a design: those given, and for those left out Model 1's
     horizon (`default_max_stock_level`) on the repair pipeline, for the
     spares, and on each workshop's load, for its channels, at most the most
-    LRUs that can be in repair; 1 channel for a workshop no LRU reaches."""
+    LRUs that can be in repair (all of them, for an infinite load); 1
+    channel for a workshop no LRU reaches. `ValueError` if a bound left out
+    cannot be set: the pipeline is not finite, or a load is not a number."""
     loads = repair_loads(raw)
-    if not all(math.isfinite(load) for load in loads.values()):
+    unset = []
+    if raw.max_stock_level is None and not math.isfinite(loads["base"] + loads["depot"]):
+        unset.append("max_stock_level")
+    for name, workshop in (("max_base_channels", "base"), ("max_depot_channels", "depot")):
+        if getattr(raw, name) is None and math.isnan(loads[workshop]):
+            unset.append(name)
+    if unset:
         raise ValueError(
             f"{raw.item_name}: the failure rate times the repair times is not a finite number once converted to a "
-            "common time unit"
+            f"common time unit, so {' and '.join(unset)} cannot be set from it; give "
+            f"{'it' if len(unset) == 1 else 'them'}"
         )
     stock = raw.max_stock_level
     if stock is None:
@@ -203,7 +218,9 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
         if given is not None:
             return given
         # a workshop no LRU reaches needs no more than the one channel every design has
-        return 1 if load == 0 else min(default_max_stock_level(load), ceiling)
+        if load == 0:
+            return 1
+        return ceiling if math.isinf(load) else min(default_max_stock_level(load), ceiling)
 
     return {
         "max_stock_level": stock,

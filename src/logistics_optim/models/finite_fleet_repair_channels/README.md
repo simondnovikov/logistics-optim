@@ -55,7 +55,13 @@ the code implements are the source's; this file only names them.
     (`default_max_stock_level`, `load + 10 sqrt(load) + 10`) on the repair
     pipeline, and each workshop's channel bound to the same horizon on its
     load, but at most `number_of_systems + max_stock_level`, and 1 for a
-    workshop no LRU reaches (a load of 0). A workshop's
+    workshop no LRU reaches (a load of 0); a workshop whose load is
+    infinite in doubles gets `number_of_systems + max_stock_level` (and its
+    `info` check says so). A
+    bound that is given needs no load, so an input with every bound given
+    resolves whatever its loads; one leaving `max_stock_level` out with a
+    pipeline that is not finite raises `ValueError`, naming the bounds to
+    give. A workshop's
     load is the mean number of LRUs in repair there with every system
     operating and a channel free for every LRU: base
     `M mu_U alpha / mu_B`, depot `M mu_U (1 - alpha + alpha beta) / mu_D`;
@@ -70,6 +76,15 @@ the code implements are the source's; this file only names them.
     workshop never has more LRUs than that to repair). Every function below
     works on this box, so a channel bound above it costs neither time nor
     memory.
+  - `check_computable(params)` — raises `ValueError`, naming the item,
+    when the box's arrays cannot exist: the network's `M + max_stock_level
+    + 1` states, or the box's designs, take more bytes (8 a value) than
+    the address space indexes. A large load with the bounds left out can
+    get there (a workshop load of `1e300` sets `max_stock_level` to about
+    `1e300`); `work` is `inf` for such an input. A box within that but
+    beyond the machine's memory raises `MemoryError` instead, so check
+    `table_rows` first. `expectations`, `design_table`,
+    `cheapest_designs` and `precompute` call it first.
   - `log_relative_utilizations(params)` — the logarithms of the source's
     `x_U`, `x_B`, `x_D` (its solution of the traffic equations (6), p. 10),
     which weigh the network's states; `-inf` for an x of 0. `x_D` is 0 when
@@ -124,7 +139,10 @@ the code implements are the source's; this file only names them.
     in order of cost, index `design` from 0. Of designs equal in both, the
     one with the fewest spares, then base channels, is kept. It takes a
     table of designs, not the schema, so the same function runs on designs
-    evaluated another way (a simulation).
+    evaluated another way (a simulation). A design whose expected
+    backorders are NaN is kept and is not taken to beat any other, so a
+    failed computation reaches `postcheck`'s NaN warning instead of
+    dropping that design and every dearer one.
   - `analytic_efficient_designs(params, *, raised_precision=False)` —
     `efficient_designs(design_table(params))`.
   - `cheapest_designs(params, targets, *, systems_operating=None,
@@ -159,11 +177,11 @@ the code implements are the source's; this file only names them.
     channels and `CHANNEL_PAIR_WORK` (12) per pair of numbers of base and
     depot channels (each costs a few array operations, however few its
     terms), and `RUN_WORK` (2,000). At 2.5 microseconds a unit the bound
-    was 0.65 to 4.5 times the measured run: below 1 (up to about 3.9
-    microseconds a unit) for large fleets with as many base channels, one
-    or two depot channels and one or two spares, where each base
-    channel's cost does not shrink with the spares; about 4.5 for square
-    boxes without spares.
+    was about 0.6 to 4.5 times the measured run: below 1 (0.61 at worst,
+    a unit taking about 4.1 microseconds) for large fleets with as many
+    base channels, one to three depot channels and up to three spares,
+    where each base channel's cost does not shrink with the spares; about
+    4.5 for square boxes without spares.
   - `precompute(raw, params, *, raised_precision=False)` — the raw input's
     `precompute_checks()` when there is a raw input; the `x` used, and when
     `share_to_base_repair` is 0 why it is not the source's (the base's
@@ -173,8 +191,9 @@ the code implements are the source's; this file only names them.
     above `M + max_stock_level` lowered to it (the extra channels are
     never busy, so the same design with `M + y` costs less: the source's
     bound, p. 14); an `info` check when no LRU reaches the depot; and the
-    arithmetic. Every input is computed, and its own checks are all
-    `info` (only a disagreeing failure-rate path is a warning): the
+    arithmetic. `ValueError` for a box that cannot be held
+    (`check_computable`); every other input is computed, and its own
+    checks are all `info` (only a disagreeing failure-rate path is a warning): the
     log-domain arithmetic has no range to run out of.
   - `postcheck(params, table, *, raised_precision=False)` — `warning`s for:
     a column holding NaN (the computation failed there; nothing to
