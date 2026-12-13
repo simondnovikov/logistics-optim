@@ -10,6 +10,7 @@ availability-target lookups read that column.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -76,9 +77,49 @@ def component_availability(
     a system is not missing a unit of an item that has `installed` units
     over the fleet, `expected_backorders` of them on backorder, when the
     item is installed `qpa` times on `application_share` of the systems.
-    Elementwise over arrays, in the arithmetic of its arguments; no check
-    that the result is a probability."""
-    return (1 - application_share) + application_share * (1 - use_factor * expected_backorders / installed) ** qpa
+    Elementwise over arrays, in the arithmetic of its arguments (`Decimal`s
+    in the active decimal context); no check that the result is a
+    probability.
+
+    The power `(1 - x) ** qpa`, x the share of slots empty, is taken as
+    `exp(qpa * ln(1 - x))`, with `ln(1 - x)` computed without forming
+    `1 - x` where x is small, so that a large `qpa` does not lose x to
+    rounding (`1 - x` is 1 in doubles below about 1e-16)."""
+    empty = use_factor * expected_backorders / installed
+    return (1 - application_share) + application_share * _complement_power(empty, qpa)
+
+
+def _complement_power(x: Any, qpa: int) -> Any:
+    if isinstance(x, Decimal) or (isinstance(x, np.ndarray) and x.dtype == object):
+        return np.frompyfunc(_decimal_complement_power, 2, 1)(x, qpa) if isinstance(x, np.ndarray) else (
+            _decimal_complement_power(x, qpa)
+        )
+    # beyond 1 the formula is not a probability; the callers give those rows NaN or refuse them
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.exp(qpa * np.log1p(-x))
+
+
+def _decimal_complement_power(x: Decimal, qpa: int) -> Decimal:
+    if x >= 1:
+        return (1 - x) ** qpa
+    return (qpa * _decimal_log1m(x)).exp()
+
+
+def _decimal_log1m(x: Decimal) -> Decimal:
+    """ln(1 - x) for x < 1: the series -(x + x^2/2 + ...) where |x| is small,
+    to the context's precision."""
+    if abs(x) > Decimal("0.01"):
+        return (1 - x).ln()
+    total = Decimal(0)
+    power = x
+    k = 1
+    while True:
+        new = total - power / k
+        if new == total:
+            return total
+        total = new
+        power *= x
+        k += 1
 
 
 def aircraft_availability(

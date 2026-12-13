@@ -91,7 +91,10 @@ All times in days.
 
 - `component_availability` is `logistics_optim.availability`'s, equation
   (2.4) ((2.1) with use factor 1); `aircraft_availability` there, which
-  Model 2 uses, is the same function with every item on every system.
+  Model 2 uses, is the same function with every item on every system. It
+  takes the power of `qpa` as `exp(qpa * ln(1 - x))`, `ln(1 - x)` without
+  forming `1 - x` where x, the share of slots empty, is small, so that a
+  large `qpa` does not lose x to rounding.
 - `installed_units(params)` — each item's installed units over the fleet.
 - `use_factors(params)` — the use factor of equation (2.3) per (item,
   subtype) the item is on. For an item with `demand_per_flying_hour`: the

@@ -1,6 +1,7 @@
 import itertools
 import math
 import random
+from decimal import Decimal, localcontext
 from fractions import Fraction
 
 import pandas as pd
@@ -144,6 +145,19 @@ def test_component_availability_counts_aircraft_without_the_item_as_up():
     aircraft = [3] * 6 + [0] * 4
     up = sum((1 - hole) ** units for units in aircraft) / len(aircraft)
     assert component_availability(hole * 18, 18, qpa=3, application_share=0.6) == pytest.approx(up, rel=1e-15)
+
+
+@pytest.mark.parametrize("qpa", [1, 7, 10**15, 10**17, 10**60])
+def test_a_large_qpa_keeps_the_share_of_empty_slots(qpa):
+    # one aircraft carrying qpa units: (1 - EBO / qpa) ** qpa, computed directly in 200 digits
+    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=4)]
+    params = one_subtype(items, 1, [Application(item_name="a", subtype_name="only", qpa=qpa, application_share=1.0)])
+    for raised in (False, True):
+        table = analytic_shopping_list(params, raised_precision=raised)
+        with localcontext() as context:
+            context.prec = 200
+            expected = [float((1 - Decimal(ebo(items[0], level)) / qpa) ** qpa) for level in table["stock_level_a"]]
+        assert list(table["availability"]) == pytest.approx(expected, rel=1e-9)
 
 
 def test_item_availability_with_one_subtype_and_qpa_1_is_one_minus_ebo_over_n():
