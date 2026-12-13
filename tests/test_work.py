@@ -180,6 +180,37 @@ def model_6(p: BaseModel) -> list[Variant]:
     ]
 
 
+def model_7(p: BaseModel) -> list[Variant]:
+    # a symmetric network at M = 30, its box 2M on every variable
+    symmetric = p.model_copy(
+        update={
+            "number_of_systems": 30,
+            "failure_rate": 1.0,
+            "share_to_base_repair": 0.5,
+            "share_base_repair_to_depot": 0.5,
+            "base_mean_repair_time": 0.2,
+            "depot_mean_repair_time": 0.2,
+            "max_stock_level": 60,
+            "max_base_channels": 60,
+            "max_depot_channels": 60,
+        }
+    )
+    return [
+        ("example", p, False),
+        ("symmetric box at M = 30", symmetric, False),
+        ("300 systems", p.model_copy(update={"number_of_systems": 300, "max_stock_level": 60, "max_base_channels": 40, "max_depot_channels": 50}), False),
+        ("many spares, few channels", p.model_copy(update={"max_stock_level": 400, "max_base_channels": 3, "max_depot_channels": 8}), False),
+        ("one channel each", p.model_copy(update={"max_stock_level": 2000, "max_base_channels": 1, "max_depot_channels": 1}), False),
+        # few terms per pair of channel numbers: the pairs' fixed costs dominate
+        ("many depot channels, few spares", p.model_copy(update={"number_of_systems": 29, "max_stock_level": 4, "max_base_channels": 19, "max_depot_channels": 33}), False),
+        # records the shape DEPOT_CHANNEL_WORK is for; it ran under C_MAX before that term too
+        ("one base channel, many depot channels", p.model_copy(update={"number_of_systems": 29, "max_stock_level": 4, "max_base_channels": 1, "max_depot_channels": 33}), False),
+        ("no spares, a square box", p.model_copy(update={"number_of_systems": 30, "max_stock_level": 0, "max_base_channels": 30, "max_depot_channels": 60}), False),
+        ("raised precision", p.model_copy(update={"max_stock_level": 12, "max_base_channels": 6, "max_depot_channels": 12}), True),
+        ("raised precision, 200 systems", p.model_copy(update={"number_of_systems": 200, "max_stock_level": 4, "max_base_channels": 3, "max_depot_channels": 3}), True),
+    ]
+
+
 VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "single_base_single_lru": model_1,
     "single_base_multi_lru": model_2,
@@ -187,6 +218,7 @@ VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "single_base_single_lru_multi_sru": model_4,
     "depot_multi_base_single_lru_multi_sru": model_5,
     "depot_multi_base_single_lru_lateral": model_6,
+    "finite_fleet_repair_channels": model_7,
 }
 
 
@@ -236,6 +268,23 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
                 "transport_time_depot_to_base": spread(-1, 1.5),
                 "lateral_supply_time": rng.choice([0.0, spread(-1, 1)]),
+            }
+        )
+    if name == "finite_fleet_repair_channels":
+        return p.model_copy(
+            update={
+                "number_of_systems": rng.randint(1, 300),
+                "failure_rate": spread(-3, 0),
+                "share_to_base_repair": rng.choice([1.0, rng.uniform(0.01, 1)]),
+                "share_base_repair_to_depot": rng.choice([0.0, 1.0, rng.uniform(0, 1)]),
+                "base_mean_repair_time": spread(-1, 1.5),
+                "depot_mean_repair_time": spread(-1, 2),
+                "unit_cost": spread(0, 4),
+                "base_channel_cost": spread(0, 4),
+                "depot_channel_cost": spread(0, 4),
+                "max_stock_level": rng.randint(0, 100),
+                "max_base_channels": rng.randint(1, 40),
+                "max_depot_channels": rng.randint(1, 40),
             }
         )
     srus = [
@@ -327,7 +376,8 @@ def test_work_bounds_the_run_time(name):
 def test_work_of_a_huge_input_is_estimated_at_once(name):
     spec = get_model(name)
     params = spec.resolve(spec.example)
-    update = {"max_stock_level": 10**200} if name == "single_base_single_lru" else {"cost_cap": 1e200}
+    bounded = name in ("single_base_single_lru", "finite_fleet_repair_channels")
+    update = {"max_stock_level": 10**200} if bounded else {"cost_cap": 1e200}
     if name == "single_base_multi_lru":
         update["items"] = [item.model_copy(update={"max_stock_level": 10**200}) for item in params.items]
 
@@ -459,6 +509,11 @@ ABSURD = {
         {"srus": TINY},
         {"mean_repair_time": 1e300},
         {"srus": 1e200},
+    ],
+    "finite_fleet_repair_channels": [
+        {"max_stock_level": 10**400},
+        {"max_base_channels": 10**400, "max_depot_channels": 10**400},
+        {"number_of_systems": 10**400},
     ],
 }
 

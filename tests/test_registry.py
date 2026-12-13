@@ -34,6 +34,9 @@ def test_title_is_the_readme_heading():
     assert SPECS["depot_multi_base_single_lru_lateral"].title == (
         "Model 6: a central depot and several bases, one LRU, lateral supply between bases"
     )
+    assert SPECS["finite_fleet_repair_channels"].title == (
+        "Model 7: a finite fleet with finite repair channels at the base and the depot"
+    )
 
 
 @pytest.mark.parametrize("name", sorted(SPECS))
@@ -48,7 +51,9 @@ def test_spec_pointers_run_the_model_end_to_end(name):
     precomputed = spec.precompute(raw, params)
     table = spec.core_table(params)
     assert {"cumulative_cost", "expected_backorders", "availability"} <= set(table.columns)
-    assert "availability" not in spec.core_table(params.model_copy(update={"number_of_systems": None})).columns
+    # a model whose computation needs the fleet size (Model 7's) cannot leave it out
+    if not spec.final_input.model_fields["number_of_systems"].is_required():
+        assert "availability" not in spec.core_table(params.model_copy(update={"number_of_systems": None})).columns
     assert len(table) <= spec.table_rows(params)
     assert precomputed and all(check.stage == "precompute" for check in precomputed)
     postchecked = spec.postcheck(params, table)
