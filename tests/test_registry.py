@@ -61,7 +61,7 @@ def test_spec_pointers_run_the_model_end_to_end(name):
 
     raised = spec.core_table(params, raised_precision=True)
     checks = spec.postcheck(params, raised, raised_precision=True)
-    # only Model 6 counts every backorder as a system down (1 - EBO / N), below 0 at its example's cheapest row
+    # only Model 6's 1 - EBO / N can fall below 0 (its backorders are unbounded); its example's cheapest row does
     below_zero = [check for check in checks if check.finding.startswith("availability is below 0")]
     assert [check.level for check in checks if check not in below_zero] == ["info"]
     assert (len(below_zero) == 1) == (raised["availability"] < 0).any()

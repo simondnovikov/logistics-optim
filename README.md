@@ -53,13 +53,18 @@ and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6
-(Model 1 up to about 4 times with a fleet of many thousand systems, for
-its availability), up to about 6 times for Model 2, up to about 15 times
-for Model 4, about 1 to 4.5 times for Model 7 (0.65 for large fleets with
-many base channels and few spares), and for Model 5 about 1.2 to 6 times
-(0.55 in that separate measurement) where its `work` computes those two steps
-(usually taking under a quarter of the run, at worst about all of it),
-and up to about 140 times where it does not. It is `inf` for an input too
+(with a fleet whose availability takes most of the run, about 2.6 times
+for Model 1 at 20,000 to 100,000 systems and 2.2 for Model 3 at 400), up
+to about 6 times for Model 2, up to about 15 times for Model 4 (3.3 to 5.6
+on its timing inputs, all with a fleet, 8 on one built to leave residue),
+about 1 to 4.5 times for Model 7 (0.65 for large fleets with many base
+channels and few spares), and for Model 5 about 2.4 to 6 times on its
+timing inputs, all with a fleet of 36 to 300 (0.55 in that separate
+measurement), where its `work` computes those two steps (usually taking
+under a quarter of the run, at worst about all of it), and up to about
+240 times where it does not (with the example's fleet of 36; about 100
+without a fleet, as the availability's cost is counted at every point
+Step 3 could reach). It is `inf` for an input too
 large to count in a float, never NaN.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
@@ -121,17 +126,26 @@ steps of an allocation by total expected backorders, not every stock.
     base's distribution and says nothing of their joint one; the share of
     systems up needs the joint one, and the source does not define it.
     Taking the bases as independent is this package's own assumption, not
-    the approximation's. Through the depot's backorders the bases are
-    positively correlated, so independence understates the total's spread,
-    and with it `E[(B - N)+]`: compared with the same marginals joined by
-    their correlation, the column understates the share of systems up,
-    most at rows whose backorders come near the fleet. That direction holds
-    only relative to the model's own marginals, which are themselves
-    approximate, so the column is not a bound on the true share: against
-    an exact joint distribution (two bases, depot backorders split
-    binomially, Poisson transit) it was 0.06 below to 0.003 above it under
-    VARI-METRIC and 0.11 below to 0.045 above under METRIC, the values
-    above coming from the marginals' own error in EBO. Every
+    the approximation's. Through the depot's backorders the bases'
+    backorders rise together. For two bases whose joint distribution is
+    positively quadrant dependent, joining the same marginals
+    independently understates the total's spread, and with it
+    `E[(B - N)+]`, so the column understates the share of systems up
+    compared with those marginals joined as they really are; three bases
+    or more need a stronger notion of dependence for the same conclusion.
+    In an exact two-base check (a Poisson depot pipeline, its backorders
+    split binomially between the bases, independent Poisson transit;
+    25,740 rows over fleets of 1 to 12) the exact marginals joined
+    independently never gave a higher share than the exact joint.
+    The direction is relative to the model's own marginals only, which are
+    approximate in their mean and in their shape, so the column is not a
+    bound on the true share and can lie on either side of it. One example
+    from that check, under VARI-METRIC: arrival rates 0.05 and 3, a repair
+    time of 1, depot-to-base time 1, base-to-depot time 0, a fleet of 3,
+    stock 5 at the depot, 0 and 1 at the bases: the column is 0.744, the
+    exact share 0.718. On those rows the column ran from about 0.19 below
+    the exact share to about 0.03 above it under VARI-METRIC, and from
+    about 0.17 below to 0.08 above under METRIC. Every
     probability is cut at N - 1, which leaves those entries exact. The bases' tables are computed again for each depot
     stock in the result, N rows longer, so the cost is N more rows of each
     base's table and up to N x N products for each base after the first and

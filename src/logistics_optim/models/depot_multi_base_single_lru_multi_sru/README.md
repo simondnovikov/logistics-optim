@@ -157,8 +157,9 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       so that sum is quadratic in B, and `sum_over_states` bounds it over
       the SRU solutions. As only some of Step 2's points are efficient,
       this is far above the run: 16 to 18 and 85 to 135 times on the two
-      inputs of `tests/test_work.py` it applies to, depending on the
-      machine's load.
+      inputs of `tests/test_work.py` it applies to without a fleet,
+      depending on the machine's load; with the example's fleet of 36,
+      whose availability is counted at every point, about 240 times.
     - Steps 1 and 2 are computed, at the precision given, only where
       `table_rows` computes them too (Model 4's bound on Step 2's points
       at most `STEP_2_ROWS_COMPUTED`, and `steps_1_2_work` at most
@@ -183,11 +184,13 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       each is a `Decimal`'s, the largest term with a large fleet (the
       example with a fleet of 300: 1.6 s in doubles, 68 s at raised
       precision, `work` 8.2e7).
-    - The bound is then about 1.2 to 4 times the run on the inputs of
-      `tests/test_work.py` (2.2 to 3.6 on the example, and 2.2 to 3.8 just
-      below `STEP_2_ROWS_COMPUTED`, depending on the machine's load), the
-      lowest on its cheap bases, where the bases' tables are most of the
-      run. Measured outside the test on a loaded machine, 30 or 60 such
+    - The bound is then about 2.4 to 6 times the run on the inputs of
+      `tests/test_work.py`, all with a fleet of 36 to 300 (3.7 on the
+      example, 4.1 just below `STEP_2_ROWS_COMPUTED`, 5.8 with a fleet of
+      300; before the availability was counted, 1.2 to 4), the lowest on
+      its cheap bases, where the bases' tables are most of the run, and 32
+      on the input built to leave residue (about 26 of it without the
+      fleet). Measured outside the test on a loaded machine, 30 or 60 such
       bases ran at up to about 4.6e-6 s per unit, the bound about 0.55
       times the run; the constants then rest on the test's `C_MAX`. On 300 random inputs it was 2 times at the median and up to 41
       times, the loosest all runs under half a second.
@@ -297,13 +300,15 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
   `logistics_optim.availability.fleet_systems_down`). METRIC gives only
   each base's own distribution; taking the bases as independent is this
   package's assumption, made because the share of systems up needs their
-  joint distribution and the source does not define it. The bases are
-  positively correlated through the depot's backorders, so independence
-  understates the total's spread, and the column understates the share of
-  systems up compared with the same marginals joined by their
-  correlation. That holds only relative to the model's own marginals, so
-  the column is no bound on the true share: the marginals' own error in
-  EBO can put it above (see the package README's Availability section).
+  joint distribution and the source does not define it. The bases'
+  backorders rise together through the depot's. Where two bases' joint
+  distribution is positively quadrant dependent, joining the same
+  marginals independently understates the share of systems up; three
+  bases or more need a stronger notion of dependence. In an exact
+  two-base check that held on every row. The column is no bound on the
+  true share: the marginals are themselves approximate, in their mean and
+  their shape, and can put it on either side (see the package README's
+  Availability section).
   A `Series` in the
   run's arithmetic: `Decimal`s at raised precision. The bases' own fleet
   sizes are not kept after `resolve()`, so a base's backorder may count

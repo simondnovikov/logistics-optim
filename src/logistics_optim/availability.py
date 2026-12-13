@@ -27,12 +27,12 @@ def single_lru_availability(expected_backorders: pd.Series, number_of_systems: i
     """`1 - expected_backorders / number_of_systems`, in the arithmetic of
     `expected_backorders` (`Decimal`s in the active decimal context): every
     backorder counted as a system down. Model 6 uses it, having only the
-    expected backorders under lateral supply and no distribution of them.
-    It is the share of systems up only when the backorders B never exceed
-    the N systems; a pipeline with no limit on the units in it lets them,
-    and then it is below `share_up_availability`'s `1 - E[min(B, N)] / N`
-    on every row. It falls below zero where the expected backorders exceed
-    `number_of_systems`."""
+    expected backorders under lateral supply and no distribution of them,
+    and Model 7, whose finite fleet keeps the backorders B at most the N
+    systems, so that there it is the share of systems up exactly. Where B
+    can exceed N, as in a pipeline with no limit on the units in it, it is
+    below `1 - E[min(B, N)] / N` wherever P(B > N) > 0, and below zero
+    where the expected backorders exceed `number_of_systems`."""
     return (1 - expected_backorders / number_of_systems).rename("availability")
 
 

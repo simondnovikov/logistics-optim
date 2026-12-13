@@ -559,8 +559,9 @@ def systems_down(
     the row's depot stock (`base_tables`, tabulated N stock levels further
     than the row's largest base stock), the bases taken as independent
     (`fleet_systems_down`): this package's assumption, as the approximation
-    gives no joint distribution of the bases; it understates the share up
-    against the same marginals with their correlation. In the arithmetic of
+    gives no joint distribution of the bases; for two
+    positively quadrant dependent bases it understates the share up
+    against the same marginals joined as they are. In the arithmetic of
     the run (`Decimal`s at raised precision)."""
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     fleet = params.number_of_systems
