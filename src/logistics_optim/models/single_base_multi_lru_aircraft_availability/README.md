@@ -107,8 +107,9 @@ keeps its digits.
   Model 2 uses, sums the same logarithms with every item on every
   system, and `aircraft_availability` exponentiates that sum.
 - `installed_units(params)` — each item's installed units over the fleet,
-  in `Decimal` if `in_decimal`; `ValueError` in doubles where a `qpa` or
-  an item's sum is beyond the largest double (`beyond_largest_double`).
+  in `Decimal` if `in_decimal`; `ValueError` in doubles where the fleet, a
+  subtype's aircraft, a `qpa` or an item's sum is beyond the largest
+  double (`beyond_largest_double`).
 - `use_factors(params)` — the use factor of equation (2.3) per (item,
   subtype) the item is on. For an item with `demand_per_flying_hour`: the
   subtype's `utilization_per_system` over the average utilization of the
@@ -118,8 +119,8 @@ keeps its digits.
   `beyond_doubles` finds (not a normal, finite, positive double).
 - `runs_in_decimal(params, *, raised_precision=False)` — whether the run
   is computed at raised precision: when asked, when a use factor is
-  `beyond_doubles`, or when a `qpa` or an item's installed units are
-  `beyond_largest_double`. `analytic_shopping_list`, `precompute`, `postcheck`
+  `beyond_doubles`, or when the fleet, a subtype's aircraft, a `qpa` or
+  an item's installed units are `beyond_largest_double`. `analytic_shopping_list`, `precompute`, `postcheck`
   and `work` all follow it, and each computes the use factors once.
 - `log_item_availability(params, expected_backorders)` — equation (2.2)
   per item, in logarithms: the subtypes' component availabilities,
@@ -184,7 +185,7 @@ keeps its digits.
   unit on the core table, `precompute` and `postcheck` together (the last
   two compute item tables again), at the precision the run uses
   (`runs_in_decimal`): `RUN_WORK` (1,000), per application
-  `APPLICATION_RUN_WORK` (20, its use factor and slots in all three), per
+  `APPLICATION_RUN_WORK` (30, its use factor, slots and postcheck in all three), per
   item `ITEM_CHECK_WORK` (1,000, its Model 1 postcheck) and Model 1's
   `table_work` three times (up to `max_stock_level` twice, up to
   `stock_on_hand` once), per stock level from the stock on hand
@@ -217,11 +218,12 @@ keeps its digits.
   availability in logarithms does not cover these factors: equation
   (2.4)'s share of slots empty, `U * EBO / T`, is formed from them as a
   plain double.
-- **A qpa or installed units beyond the largest double (mild).** A `qpa`
-  of 2^1024 or more, or an item's installed units summing past about
-  1.8e308, would overflow in doubles: the whole run is computed at raised
-  precision, and `precompute` records it as a `warning` naming the item
-  (and the subtype, for a `qpa`). The logarithms do not cover these
+- **A fleet, qpa or installed units beyond the largest double (mild).** A
+  fleet, a subtype's aircraft or a `qpa` of 2^1024 or more, or an item's
+  installed units summing past about 1.8e308, would overflow in doubles:
+  the whole run is computed at raised precision, and `precompute` records
+  it as a `warning` naming the subtype or the item (and the subtype, for
+  a `qpa`). The logarithms do not cover these
   either: `qpa` multiplies `ln(1 - x)`, and the installed units divide the
   backorders, as plain doubles.
 - **Rounding (mild).** Carried in logarithms, an availability near 1
@@ -242,7 +244,8 @@ input paths (when `raw` has them), Model 1's precision decision per item,
 which items' use factors follow flying hours (and their range), and the
 arithmetic of the list. It warns about an item whose availability is 0 at
 its stock on hand (the aircraft availability then starts at 0, and that
-item's first units are bought first whatever they cost) and about an item
+item's first units that give it an availability above 0 are bought first
+whatever they cost) and about an item
 with no stock to buy (`max_stock_level` equal to `stock_on_hand`). It
 raises Model 1's `ValueError` for an item beyond its range and
 `check_slots`'s.
@@ -253,7 +256,11 @@ or `expected_backorders`, a `sort_value` of exactly 0 at a step that
 buys units (a gain that rounds to 0 as a double), and Model 1's `postcheck` warnings for each
 item's table up to the highest stock level the list reaches (its table is
 computed again for this), so that a negative value on one item is found
-where the total stays positive. It suggests raised precision when the list
+where the total stays positive. It also warns, per application in
+doubles, of a share of slots empty below the smallest normal double at
+a stock level the list reaches (its gains lose digits there), and of an
+item with no availability at any stock level up to its
+`max_stock_level` (its backorders rounding to its installed units). It suggests raised precision when the list
 was computed in doubles. An `info` check says when nothing was found, and
 another lists the items bought in groups.
 

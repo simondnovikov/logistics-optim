@@ -266,7 +266,7 @@ def model_8(p: BaseModel) -> list[Variant]:
         ("2% of the slots empty on 300 subtypes, raised precision", applied(0.02, 300, 30), True),
         ("half the slots empty on a share of 300 subtypes, raised precision", applied(0.5, 300, 10, share=0.5), True),
         ("1% of the slots empty, a share of 200 subtypes, 3 items", applied(0.0098, 200, 20, count=3, share=0.5), True),
-        # the same at 1 or 2 levels, where each application's fixed cost at raised precision weighs most
+        # the same with one unit to buy, where each application's fixed cost at raised precision weighs most
         ("half the slots empty on a share of 1000 subtypes, 1 level, raised precision", applied(0.5, 1000, 1, share=0.5), True),
         ("1 flown item on a share of 300 subtypes, 1 level, raised precision", flown(1, 300, 1, share=0.3), True),
         # many applications per stock level: the use factors and the checks per application

@@ -61,27 +61,36 @@ def _exact_installed(params: AircraftAvailabilityInput) -> dict[str, Decimal]:
 
 
 def beyond_largest_double(params: AircraftAvailabilityInput) -> list[str]:
-    """The qpa and installed units, one text each, that are beyond the
-    largest double: in doubles they would overflow."""
+    """The fleet, the subtypes' aircraft, the qpa and the installed units,
+    one text each, that are beyond the largest double: in doubles they
+    would overflow."""
     found = []
+    if not _fits_a_double(params.number_of_systems):
+        found.append(f"the fleet: {_text(Decimal(params.number_of_systems))} aircraft")
     sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
+    found += [f"{name}: {_text(Decimal(size))} aircraft" for name, size in sizes.items() if not _fits_a_double(size)]
     totals: dict[str, float] = defaultdict(float)
     for a in params.applications:
-        try:
-            qpa = float(a.qpa)
-        except OverflowError:
+        if not _fits_a_double(a.qpa):
             found.append(f"{a.item_name} on {a.subtype_name}: qpa {_text(Decimal(a.qpa))}")
             totals[a.item_name] = math.inf
-            continue
-        try:
-            totals[a.item_name] += qpa * a.application_share * sizes[a.subtype_name]
-        except OverflowError:
-            # a number_of_systems beyond doubles; counted below as the item's installed units
+        elif not _fits_a_double(sizes[a.subtype_name]):
+            # its installed units may still fit; counted exactly below
             totals[a.item_name] = math.inf
+        else:
+            totals[a.item_name] += float(a.qpa) * a.application_share * float(sizes[a.subtype_name])
     # a sum that overflowed as doubles, counted exactly
     exact = _exact_installed(params) if any(math.isinf(total) for total in totals.values()) else {}
     found += [f"{name}: {_text(exact[name])} installed units" for name in exact if not math.isfinite(float(exact[name]))]
     return found
+
+
+def _fits_a_double(value: int) -> bool:
+    try:
+        float(value)
+    except OverflowError:
+        return False
+    return True
 
 
 def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[str, Any]:
@@ -529,7 +538,7 @@ ITEM_CHECK_WORK = 1000.0
 # installed units and its slots, in precompute, the core and postcheck
 # (about 17 to 42 microseconds an application measured, the most for items
 # flown on a share of their subtypes)
-APPLICATION_RUN_WORK = 20.0
+APPLICATION_RUN_WORK = 30.0
 # and, at raised precision, of each subtype at each level: equation (2.4) in
 # logarithms, a Decimal ln(1 - x), and on several subtypes or a share an
 # exponential and a logarithm more (about 10 to 280 microseconds a term
@@ -544,7 +553,9 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     Model 1's `table_work` for each item's table, its levels from the stock
     on hand with their applications, and the steps of the list. It also
     counts the item tables `precompute` (up to the stock on hand) and
-    `postcheck` (up to `max_stock_level` at most) compute again, each
+    `postcheck` (up to `max_stock_level` at most, and for an item it never
+    bought, up to its stock on hand and its `max_stock_level`) compute
+    again, each
     item's Model 1 postcheck, and each application's use factor and slots,
     so that it bounds the three together. At the precision the run uses
     (`runs_in_decimal`)."""
@@ -558,7 +569,7 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
         in_decimal = raised_precision_needed(_as_model_1(item), raised_precision=raised_precision)
         rows = as_work(item.max_stock_level) + 1
         tables += 2 * table_work(rows, in_decimal=in_decimal)
-        tables += table_work(as_work(item.stock_on_hand) + 1, in_decimal=in_decimal)
+        tables += 2 * table_work(as_work(item.stock_on_hand) + 1, in_decimal=in_decimal)
         stock_levels = as_work(item.max_stock_level - item.stock_on_hand + 1)
         levels += stock_levels * (LEVEL_WORK + APPLICATION_WORK * applications[item.item_name])
         if applications[item.item_name]:
@@ -603,7 +614,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     large = beyond_largest_double(params)
     causes = [
         *(["a use factor is beyond the range of doubles"] if beyond else []),
-        *(["a qpa or an item's installed units are beyond the largest double"] if large else []),
+        *(["a fleet, a qpa or an item's installed units are beyond the largest double"] if large else []),
     ]
     if automatic:
         # Model 1 records raised precision as requested; here the input asked for it
@@ -622,10 +633,11 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             f"{item.item_name} has no availability at its stock on hand: every aircraft carrying it is expected to "
             "miss a unit, so the aircraft availability is 0 "
             + ("until it is bought." if item.max_stock_level > item.stock_on_hand else "on every row of the list."),
-            "Its first units have an infinite sort value and are bought first, whatever they cost; the list "
-            "starts from an availability of 0."
+            "Its first units that give it an availability above 0 have an infinite sort value and are bought "
+            "first, whatever they cost; the list starts from an availability of 0 (postcheck says if no stock "
+            "level up to max_stock_level does)."
             if item.max_stock_level > item.stock_on_hand
-            else "It has no stock to buy: raise max_stock_level to let the list buy it.",
+            else "None of it can be bought; its own warning says so.",
             "warning",
         )
         for item in params.items
@@ -711,6 +723,79 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     return [*paths, *items, *edges, use, arithmetic]
 
 
+def _never_available(
+    params: AircraftAvailabilityInput,
+    tables: dict[str, pd.DataFrame],
+    installed: dict[str, Any],
+    factors: dict[tuple[str, str], Any],
+    in_decimal: bool,
+) -> list[Check]:
+    """A warning per item the list never buys, though it has stock to buy,
+    whose availability is 0 at its max_stock_level, so at every stock
+    level up to it."""
+    checks = []
+    for item in params.items:
+        if tables[item.item_name].index[-1] > item.stock_on_hand or item.max_stock_level == item.stock_on_hand:
+            continue
+        ebo = backorder_table(_as_model_1(item), raised_precision=in_decimal, decimal_values=in_decimal).loc[
+            item.max_stock_level, "expected_backorders"
+        ]
+        top = log_item_availability(
+            params, {item.item_name: ebo}, in_decimal=in_decimal, installed=installed, factors=factors
+        )[item.item_name]
+        if top == -math.inf:
+            checks.append(
+                Check(
+                    "postcheck",
+                    item.item_name,
+                    f"{item.item_name} has no availability at any stock level up to its max_stock_level, "
+                    f"{item.max_stock_level}: the aircraft availability is 0 on every row.",
+                    "Its expected backorders fall below its installed units above the stock on hand, but round to "
+                    f"them at every stock level up to max_stock_level even in {DECIMAL_DIGITS}-digit arithmetic."
+                    if in_decimal
+                    else "Its expected backorders fall below its installed units above the stock on hand, but round "
+                    "to them at every stock level up to max_stock_level in doubles. Computing this model at raised "
+                    f"precision ({DECIMAL_DIGITS} digits) resolves them.",
+                    "warning",
+                    not in_decimal,
+                )
+            )
+    return checks
+
+
+def _underflowing_slots(
+    params: AircraftAvailabilityInput,
+    tables: dict[str, pd.DataFrame],
+    installed: dict[str, float],
+    factors: dict[tuple[str, str], float],
+) -> list[Check]:
+    """A warning per application whose share of slots empty is below the
+    smallest normal double at a stock level the list reaches, where its
+    backorders are not 0: its gains there lose digits or round to 0."""
+    checks = []
+    backorders = {name: table["expected_backorders"].to_numpy(dtype=float) for name, table in tables.items()}
+    for a in params.applications:
+        ebo = backorders[a.item_name]
+        with np.errstate(under="ignore"):
+            x = factors[a.item_name, a.subtype_name] * ebo / installed[a.item_name]
+        low = (ebo != 0) & (np.abs(x) < sys.float_info.min)
+        if low.any():
+            checks.append(
+                Check(
+                    "postcheck",
+                    a.item_name,
+                    f"On {a.subtype_name}, {a.item_name}'s share of slots empty is below the smallest normal double "
+                    f"at {int(low.sum())} stock levels, from {int(tables[a.item_name].index[low.argmax()])}: "
+                    f"{_text(installed[a.item_name])} installed units divide its expected backorders.",
+                    "Its gains there lose digits or round to 0 in doubles. Computing this model at raised precision "
+                    f"({DECIMAL_DIGITS} digits) holds them.",
+                    "warning",
+                    True,
+                )
+            )
+    return checks
+
+
 def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed list shows that its reader has to know: an
     availability outside [0, 1] or falling, a negative sort value or
@@ -719,16 +804,18 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
     (Model 1's `postcheck`, its warnings only; the table is computed
     again); and, as a record, the steps that buy a group of units. In the
     arithmetic the run used (`runs_in_decimal`)."""
-    raised_precision = runs_in_decimal(params, raised_precision=raised_precision)
+    raised_precision, installed, factors, _ = _arithmetic(params, raised_precision)
     reached = [_as_model_1(item, int(table[f"stock_level_{item.item_name}"].max())) for item in params.items]
+    tables = {item.item_name: backorder_table(item, raised_precision=raised_precision) for item in reached}
     items = [
         check
         for item in reached
-        for check in _item_postcheck(
-            item, backorder_table(item, raised_precision=raised_precision), raised_precision=raised_precision
-        )
+        for check in _item_postcheck(item, tables[item.item_name], raised_precision=raised_precision)
         if check.level != "info"
     ]
+    items += _never_available(params, tables, installed, factors, raised_precision)
+    if not raised_precision:
+        items += _underflowing_slots(params, tables, installed, factors)
     findings = out_of_range(
         table, {"availability": (0.0, 1.0), "expected_backorders": (0.0, None), "sort_value": (0.0, None)}
     )

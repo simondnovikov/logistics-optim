@@ -227,8 +227,57 @@ def test_a_fleet_beyond_the_largest_double_names_the_installed_units_not_the_qpa
     assert "a: 1e+400 installed units" in warning.finding and "qpa" not in warning.finding.split(":", 1)[1]
 
 
+@pytest.mark.parametrize(
+    ("aircraft", "applications"),
+    [
+        # 1e100 installed units on a fleet past the largest double
+        ({"only": 10**400}, [("only", 1e-300)]),
+        # a subtype past the largest double that the item is not on
+        ({"small": 5, "big": 10**400}, [("small", 1.0)]),
+    ],
+    ids=["small share of a huge fleet", "huge subtype without the item"],
+)
+def test_a_subtype_beyond_the_largest_double_runs_at_raised_precision(aircraft, applications):
+    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=4)]
+    params = AircraftAvailabilityInput(
+        items=items,
+        subtypes=[Subtype(subtype_name=name, number_of_systems=n) for name, n in aircraft.items()],
+        applications=[Application(item_name="a", subtype_name=name, qpa=1, application_share=b) for name, b in applications],
+        cost_cap=1e9,
+    )
+    assert runs_in_decimal(params)
+    (warning,) = [c for c in precompute(None, params) if c.level == "warning"]
+    assert "1e+400 aircraft" in warning.finding and "qpa" not in warning.finding.split(":", 1)[1]
+    pd.testing.assert_frame_equal(analytic_shopping_list(params), analytic_shopping_list(params, raised_precision=True))
+
+
+def test_a_share_of_slots_empty_below_the_smallest_normal_double_is_reported():
+    # at stock level 17 the gain is about 10% off in doubles, though not yet 0
+    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=17)]
+    params = one_subtype(items, 1, [Application(item_name="a", subtype_name="only", qpa=10**308, application_share=1.0)])
+    table = analytic_shopping_list(params)
+    assert not (table["sort_value"].iloc[1:] == 0).any()
+    (warning,) = [c for c in postcheck(params, table) if "smallest normal double" in c.finding]
+    assert warning.level == "warning" and warning.suggests_raised_precision and warning.item == "a"
+    ordinary = one_subtype(items, 1)
+    assert not [c for c in postcheck(ordinary, analytic_shopping_list(ordinary)) if "smallest normal" in c.finding]
+
+
+def test_an_item_whose_availability_rounds_to_0_at_every_stock_level_is_reported():
+    # 1e17 expected backorders on 1e17 slots round to full in doubles at every level; slots fuller than that are refused
+    items = [Item(item_name="a", arrival_rate=1e17, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=3)]
+    params = one_subtype(items, 10**17)
+    table = analytic_shopping_list(params)
+    assert len(table) == 1 and table["availability"].iloc[0] == 0
+    (warning,) = [c for c in postcheck(params, table) if "any stock level" in c.finding]
+    assert warning.level == "warning" and warning.suggests_raised_precision
+    raised = analytic_shopping_list(params, raised_precision=True)
+    assert len(raised) == 4 and raised["availability"].iloc[-1] > 0
+    assert not [c for c in postcheck(params, raised, raised_precision=True) if "any stock level" in c.finding]
+
+
 def test_a_gain_that_rounds_to_0_is_reported():
-    # with 1e308 installed units the share of slots empty underflows in doubles beyond a few units
+    # with 1e308 installed units the share of slots empty underflows in doubles; the gain is exactly 0 from step 18
     items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=30)]
     params = one_subtype(items, 1, [Application(item_name="a", subtype_name="only", qpa=10**308, application_share=1.0)])
     table = analytic_shopping_list(params)
