@@ -44,16 +44,16 @@ All times in days.
 
 - `items` (`ItemRawInput`): the arrival rate in one of four ways
   (`INPUT_PATHS`, the first complete one used):
-  - `arrival_rate` directly.
-  - `mtbr_hours`, flying hours between removals of one installed unit,
-    with `subtypes.utilization_per_system`: the rate is the hours its
-    installed units fly (the sum over its subtypes of `qpa *
-    application_share * number_of_systems * utilization_per_system`) over
-    `mtbr_hours`.
-  - `mtbr_calendar_time` of one installed unit, over the number of
-    installed units.
-  - `removals_per_1000_hours` of one installed unit, with
-    `subtypes.utilization_per_system`, on the same hours.
+    - `arrival_rate` directly.
+    - `mtbr_hours`, flying hours between removals of one installed unit,
+      with `subtypes.utilization_per_system`: the rate is the hours its
+      installed units fly (the sum over its subtypes of `qpa *
+      application_share * number_of_systems * utilization_per_system`) over
+      `mtbr_hours`.
+    - `mtbr_calendar_time` of one installed unit, over the number of
+      installed units.
+    - `removals_per_1000_hours` of one installed unit, with
+      `subtypes.utilization_per_system`, on the same hours.
 
     `resolve()` sets `demand_per_flying_hour` when any complete path for
     the item is per flying hour (`mtbr_hours` or `removals_per_1000_hours`,

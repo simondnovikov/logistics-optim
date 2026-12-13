@@ -164,7 +164,7 @@ steps of an allocation by total expected backorders, not every stock.
     no depot-to-base time, and all but VARI-METRIC's upper one (the example
     above, at a fleet of 3) at a fleet of 1. Every
     probability is cut at N - 1, which leaves those entries exact. The bases' tables are computed again for each depot
-    stock in the result and continued N levels past their last row by each
+    stock in the result and continued up to N levels past their last row by each
     pipeline's own step, keeping values, not table rows. With one base this
     is `EBO(s) - EBO(s + N)`, as in Models 1 and 4, and memory does not grow
     with N (a fleet of 4 million: 107 MB peak, against 105 MB before the
