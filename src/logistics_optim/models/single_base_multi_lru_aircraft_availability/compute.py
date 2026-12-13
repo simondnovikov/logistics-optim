@@ -48,15 +48,53 @@ def _as_model_1(item: Item, max_stock_level: int | None = None) -> SingleBaseSin
     )
 
 
-def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[str, Any]:
-    """Each item's units installed over the fleet: the sum of qpa *
-    application_share * number_of_systems over the subtypes it is on."""
-    number = Decimal if in_decimal else float
+def _exact_installed(params: AircraftAvailabilityInput) -> dict[str, Decimal]:
     sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
-    installed: dict[str, Any] = dict.fromkeys((item.item_name for item in params.items), number(0))
+    installed = dict.fromkeys((item.item_name for item in params.items), Decimal(0))
     with localcontext(decimal_context()):
         for a in params.applications:
-            installed[a.item_name] += a.qpa * number(a.application_share) * sizes[a.subtype_name]
+            installed[a.item_name] = installed.get(a.item_name, Decimal(0)) + (
+                a.qpa * Decimal(a.application_share) * sizes[a.subtype_name]
+            )
+    return installed
+
+
+def beyond_largest_double(params: AircraftAvailabilityInput) -> list[str]:
+    """The qpa and installed units, one text each, that are beyond the
+    largest double: in doubles they would overflow."""
+    found = []
+    sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
+    totals: dict[str, float] = defaultdict(float)
+    for a in params.applications:
+        try:
+            totals[a.item_name] += float(a.qpa) * a.application_share * sizes[a.subtype_name]
+        except OverflowError:
+            found.append(f"{a.item_name} on {a.subtype_name}: qpa {_text(Decimal(a.qpa))}")
+            totals[a.item_name] = math.inf
+    # a sum that overflowed as doubles, counted exactly
+    exact = _exact_installed(params) if any(math.isinf(total) for total in totals.values()) else {}
+    found += [f"{name}: {_text(exact[name])} installed units" for name in exact if not math.isfinite(float(exact[name]))]
+    return found
+
+
+def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[str, Any]:
+    """Each item's units installed over the fleet: the sum of qpa *
+    application_share * number_of_systems over the subtypes it is on, in
+    `Decimal` if `in_decimal`. `ValueError` in doubles where a qpa or a sum
+    is `beyond_largest_double`."""
+    if in_decimal:
+        return _exact_installed(params)
+    beyond = beyond_largest_double(params)
+    if beyond:
+        raise ValueError(
+            "These are beyond the largest double: " + "; ".join(beyond) + ". Compute at raised precision: "
+            "analytic_shopping_list does so by itself (runs_in_decimal), component_tables when given "
+            "item_tables(params, raised_precision=True); call installed_units with in_decimal=True."
+        )
+    sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
+    installed = dict.fromkeys((item.item_name for item in params.items), 0.0)
+    for a in params.applications:
+        installed[a.item_name] += a.qpa * float(a.application_share) * sizes[a.subtype_name]
     return installed
 
 
@@ -116,16 +154,18 @@ def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) 
         raise ValueError(
             "These use factors (equation 2.3) are beyond the range of doubles: "
             + "; ".join(f"{name} on {subtype}: {_text(value)}" for (name, subtype), value in unusable.items())
-            + ". Compute at raised precision: analytic_shopping_list does so by itself (runs_in_decimal); "
-            "component_tables needs item_tables(params, raised_precision=True), and use_factors in_decimal=True."
+            + ". Compute at raised precision: analytic_shopping_list does so by itself (runs_in_decimal), "
+            "component_tables when given item_tables(params, raised_precision=True); call use_factors with "
+            "in_decimal=True."
         )
     return {key: float(value) for key, value in exact.items()}
 
 
 def runs_in_decimal(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> bool:
     """Whether the run is computed at raised precision: when it is asked
-    for, or when a use factor is `beyond_doubles`."""
-    return raised_precision or bool(beyond_doubles(_exact_use_factors(params)))
+    for, when a use factor is `beyond_doubles`, or when a qpa or an item's
+    installed units are `beyond_largest_double`."""
+    return raised_precision or bool(beyond_doubles(_exact_use_factors(params))) or bool(beyond_largest_double(params))
 
 
 def _arithmetic(
@@ -134,7 +174,7 @@ def _arithmetic(
     """Once per call: whether the run is in `Decimal`, the installed units
     and the use factors in that arithmetic, and the exact use factors."""
     exact = _exact_use_factors(params)
-    in_decimal = raised_precision or bool(beyond_doubles(exact))
+    in_decimal = raised_precision or bool(beyond_doubles(exact)) or bool(beyond_largest_double(params))
     factors = exact if in_decimal else {key: float(value) for key, value in exact.items()}
     return in_decimal, installed_units(params, in_decimal=in_decimal), factors, exact
 
@@ -506,9 +546,15 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         for item in params.items
         for check in _item_precompute(None, _as_model_1(item), raised_precision=in_decimal, decimal_values=in_decimal)
     ]
+    beyond = beyond_doubles(exact)
+    large = beyond_largest_double(params)
+    causes = [
+        *(["a use factor is beyond the range of doubles"] if beyond else []),
+        *(["a qpa or an item's installed units are beyond the largest double"] if large else []),
+    ]
     if automatic:
-        # Model 1 records raised precision as requested; here the use factors asked for it
-        reason = "Raised precision is used: a use factor is beyond the range of doubles."
+        # Model 1 records raised precision as requested; here the input asked for it
+        reason = f"Raised precision is used: {' and '.join(causes)}."
         items = [
             replace(check, finding=reason) if check.finding == "Raised precision was requested." else check
             for check in items
@@ -542,7 +588,6 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         for item in params.items
         if item.max_stock_level == item.stock_on_hand
     ]
-    beyond = beyond_doubles(exact)
     if beyond:
         edges.append(
             Check(
@@ -552,6 +597,17 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
                 "infinity): "
                 + "; ".join(f"{name} on {subtype}: {_text(value)}" for (name, subtype), value in beyond.items())
                 + ".",
+                f"The whole run is computed at raised precision ({DECIMAL_DIGITS} digits)"
+                + (", as requested." if raised_precision else ", as if it had been requested."),
+                "warning" if automatic else "info",
+            )
+        )
+    if large:
+        edges.append(
+            Check(
+                "precompute",
+                "all items",
+                "These are beyond the largest double (they would overflow): " + "; ".join(large) + ".",
                 f"The whole run is computed at raised precision ({DECIMAL_DIGITS} digits)"
                 + (", as requested." if raised_precision else ", as if it had been requested."),
                 "warning" if automatic else "info",
@@ -583,7 +639,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         arithmetic = Check(
             "precompute",
             "all items",
-            "Raised precision was requested." if raised_precision else "Raised precision is used for the use factors.",
+            "Raised precision was requested." if raised_precision else f"Raised precision is used: {' and '.join(causes)}.",
             f"The component availabilities, their logarithms, the sort values and the running totals are computed in "
             f"{DECIMAL_DIGITS}-digit arithmetic from the item tables' unrounded values.",
             "info",

@@ -95,7 +95,9 @@ All times in days.
   takes the power of `qpa` as `exp(qpa * ln(1 - x))`, `ln(1 - x)` without
   forming `1 - x` where x, the share of slots empty, is small, so that a
   large `qpa` does not lose x to rounding.
-- `installed_units(params)` — each item's installed units over the fleet.
+- `installed_units(params)` — each item's installed units over the fleet,
+  in `Decimal` if `in_decimal`; `ValueError` in doubles where a `qpa` or
+  an item's sum is beyond the largest double (`beyond_largest_double`).
 - `use_factors(params)` — the use factor of equation (2.3) per (item,
   subtype) the item is on. For an item with `demand_per_flying_hour`: the
   subtype's `utilization_per_system` over the average utilization of the
@@ -104,8 +106,9 @@ All times in days.
   doubles unless `in_decimal`; `ValueError` in doubles for a factor that
   `beyond_doubles` finds (not a normal, finite, positive double).
 - `runs_in_decimal(params, *, raised_precision=False)` — whether the run
-  is computed at raised precision: when asked, or when a use factor is
-  `beyond_doubles`. `analytic_shopping_list`, `precompute`, `postcheck`
+  is computed at raised precision: when asked, when a use factor is
+  `beyond_doubles`, or when a `qpa` or an item's installed units are
+  `beyond_largest_double`. `analytic_shopping_list`, `precompute`, `postcheck`
   and `work` all follow it, and each computes the use factors once.
 - `item_availability(params, expected_backorders)` — equation (2.2) per
   item: the subtypes' `component_availability`, weighted by their
@@ -192,6 +195,11 @@ All times in days.
   records it as a `warning` naming the item and subtype. Only what is
   refused at raised precision too (an item with more expected
   backorders than its slots, above) is refused.
+- **A qpa or installed units beyond the largest double (mild).** A `qpa`
+  of 2^1024 or more, or an item's installed units summing past about
+  1.8e308, would overflow in doubles: the whole run is computed at raised
+  precision, and `precompute` records it as a `warning` naming the item
+  (and the subtype, for a `qpa`).
 - **Rounding (mild).** In doubles, a component availability within about
   `1e-16` of 1 stops improving, and the list goes on buying units with a
   sort value of 0 (or slightly below) until `cost_cap`; an item's

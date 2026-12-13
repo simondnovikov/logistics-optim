@@ -9,6 +9,7 @@ import pytest
 from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
+from logistics_optim.availability import _decimal_log1m
 from logistics_optim.eligibility import check_eligibility
 from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     EXAMPLE,
@@ -44,7 +45,10 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability.plots im
     plot_stock_levels_by_item,
 )
 from logistics_optim.models.single_base_single_lru import SingleBaseSingleLRUInput
-from logistics_optim.models.single_base_single_lru.compute import backorder_table
+from logistics_optim.models.single_base_single_lru.compute import (
+    backorder_table,
+    decimal_context,
+)
 
 
 def one_subtype(items: list[Item], aircraft: int, applications: list[Application] | None = None, **update) -> AircraftAvailabilityInput:
@@ -158,6 +162,32 @@ def test_a_large_qpa_keeps_the_share_of_empty_slots(qpa):
             context.prec = 200
             expected = [float((1 - Decimal(ebo(items[0], level)) / qpa) ** qpa) for level in table["stock_level_a"]]
         assert list(table["availability"]) == pytest.approx(expected, rel=1e-9)
+
+
+def test_a_nan_share_of_empty_slots_is_nan_at_raised_precision_whatever_the_qpa():
+    with localcontext(decimal_context()):
+        assert _decimal_log1m(Decimal("NaN")).is_nan()
+        for qpa in (1, 2, 10**60):
+            assert component_availability(Decimal("NaN"), Decimal(1), qpa, Decimal(1), Decimal(1)).is_nan()
+
+
+@pytest.mark.parametrize(("qpa", "aircraft", "named"), [(10**309, 1, "a on only: qpa 1e+309"), (10**300, 10**9, "a: 1e+309 installed units")])
+def test_a_qpa_or_installed_units_beyond_the_largest_double_run_at_raised_precision(qpa, aircraft, named):
+    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=4)]
+    params = one_subtype(items, aircraft, [Application(item_name="a", subtype_name="only", qpa=qpa, application_share=1.0)])
+    assert runs_in_decimal(params)
+    with pytest.raises(ValueError, match="beyond the largest double"):
+        installed_units(params)
+
+    checks = precompute(None, params)
+    (warning,) = [c for c in checks if c.level == "warning"]
+    assert named in warning.finding and "computed at raised precision" in warning.decision
+    table = analytic_shopping_list(params)
+    pd.testing.assert_frame_equal(table, analytic_shopping_list(params, raised_precision=True))
+    # (1 - EBO / (qpa N)) ** qpa on each of N aircraft: exp(-EBO / N) to far below a double's precision
+    expected = [math.exp(-ebo(items[0], level) / aircraft) for level in table["stock_level_a"]]
+    assert list(table["availability"].astype(float)) == pytest.approx(expected, rel=1e-12)
+    assert work(params) == work(params, raised_precision=True)
 
 
 def test_item_availability_with_one_subtype_and_qpa_1_is_one_minus_ebo_over_n():

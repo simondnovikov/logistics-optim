@@ -108,7 +108,7 @@ def _decimal_complement_power(x: Decimal, qpa: int) -> Decimal:
 def _decimal_log1m(x: Decimal) -> Decimal:
     """ln(1 - x) for x < 1: the series -(x + x^2/2 + ...) where |x| is small,
     to the context's precision."""
-    if abs(x) > Decimal("0.01"):
+    if x.is_nan() or abs(x) > Decimal("0.01"):
         return (1 - x).ln()
     total = Decimal(0)
     power = x
