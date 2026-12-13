@@ -139,9 +139,13 @@ failures per flying hour x flying hours of day k x quantity per system:
   most D x `quantity_per_system` backorders (`-inf` where that
   probability is 0). They are logarithms because the items' probabilities
   are only ever multiplied together; they are exponentiated only in the
-  shopping list's `expected_systems_down` and `marginal_value`. Where the
-  item is computed at raised precision every column holds `Decimal`s,
-  the logarithms included.
+  shopping list, in its weights, its `expected_systems_down` and its
+  `marginal_value`. Where the item is computed at raised precision every
+  column holds `Decimal`s, the logarithms included. Each is the logarithm
+  of a probability summed from the pipeline's distribution in that
+  arithmetic, so it has that sum's range: `-inf` where the sum underflows
+  to 0 and 0 where it rounds to 1. The distributions come from Models 1
+  and 3, whose recursions are not yet carried in logarithms (issue #74).
   `log_confidence_columns(n)` names those columns. `item_tables(params,
   ...)` is every item's, by name.
 - `shopping_list(item_tables, number_of_systems, cost_cap)` — the core
@@ -164,10 +168,13 @@ failures per flying hour x flying hours of day k x quantity per system:
       formed as a sum of logarithms, the factor's being the largest
       weight's, and exponentiated last, so it is a double wherever its
       value is one; 0 only where it is smaller in magnitude than the
-      smallest positive double);
+      smallest positive double, `inf` where it is beyond the largest);
     - `scaled_marginal_value` — the same with the divided weights, which
       the items are ranked by; 0 or below where no item's benefit is
-      positive, and the first item listed is bought;
+      positive, and the first item listed is bought; `inf` where a unit
+      cost is so small that the ratio is beyond the largest double, the
+      first such item listed bought and a warning suggesting a larger
+      unit of cost;
     - `cumulative_cost`;
     - `expected_backorders` — the items' expected backorders at the base,
       added up;
@@ -201,33 +208,45 @@ failures per flying hour x flying hours of day k x quantity per system:
   stock 0..s_max (`BASE_TABLE_WORK`, 450 units, each), of s_max - s_0 + N
   x `quantity_per_system` + 1 rows (`ROW_WORK`, 2, or `DECIMAL_ROW_WORK`,
   8), tries every split (`SPLIT_WORK`, 0.5) and fills N + 1 logarithms
-  of confidences per total stock (`CONFIDENCE_WORK`, 1, plus `DECIMAL_LOG_WORK`, 12, in
-  decimal); each step of the list costs `STEP_WORK` (60) plus
-  `BENEFIT_WORK` (0.02) per item and value of D, for at most Model 2's
-  `allocation_steps` steps; the flying program's running totals cost
-  `PERIOD_WORK` (2) per period, once. At `tests/test_work.py`'s 2.5
-  microseconds a unit, the bound came to 2.1 to 4.8 times the
-  measured runs, long programs and many items included. The work grows
+  of confidences per total stock (`CONFIDENCE_WORK`, 1, plus
+  `DECIMAL_LOG_WORK`, 30, in decimal: a 50-digit logarithm takes 4 to 80
+  microseconds, by its argument); each step of the list costs
+  `STEP_WORK` (60) plus `BENEFIT_WORK` (0.02) per item and value of D,
+  and where any item is in decimal `DECIMAL_STEP_WORK` (60) plus
+  `DECIMAL_BENEFIT_WORK` (0.2) per item and value of D more, for at most
+  Model 2's `allocation_steps` steps; the flying program's running totals
+  cost `PERIOD_WORK` (2) per period, once. At `tests/test_work.py`'s 2.5
+  microseconds a unit, the bound came to 1.4 to 4.5 times the measured
+  runs of its 18 shapes: 1.4 for one item in decimal, 100 deep, at 30
+  systems (its logarithms the slowest), 2.2 to 2.5 for long programs, 900
+  items and items of few rows at hundreds or thousands of systems,
+  2.6 to 3.1 for the example and its larger copies, 4.4 for deep items
+  at raised precision, and 4.5 for one item over
+  10,000 periods. The work grows
   with the square of the items' `max_stock_level`, with their number
   times the fleet size, and with the number of periods.
 
 ## Range, precision and checks
 
 - Up to an item's largest pipeline mean of 500 (Model 1's
-  `RAISED_PRECISION_ABOVE`), its tables are computed in doubles. A
-  confidence near 1 is a sum of probabilities rounded in doubles, so at
-  the default `cost_cap` the last rows' `expected_backorders` can be
-  slightly negative (near `-1e-14`) and `availability` can go down by
-  about `1e-15` from one step to the next.
+  `RAISED_PRECISION_ABOVE`), its tables are computed in doubles. At the
+  default `cost_cap` that leaves rounding residue in the last rows:
+  `expected_backorders` can be slightly negative (near `-1e-14`; in the
+  example it comes from the base tables at a stocked depot, Model 3's
+  negative binomial table), and `availability` can go down by about
+  `1e-15` from one step to the next, as a confidence near 1 is a sum of
+  probabilities rounded in doubles.
 - Above 500, or with `raised_precision=True`, the item's tables are
   computed in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), the
-  logarithms of its confidences included. The shopping list, where items
-  in doubles and in decimal meet, works in doubles: it forms each item's
-  change in its logarithms from one spare to the next in decimal and
-  rounds that once, so that two close logarithms keep their common
-  digits, and rounds the logarithms themselves and the expected
-  backorders to doubles. Their sum over the items is then accurate in
-  doubles too: every term is at most 0, so nothing cancels.
+  logarithms of its confidences included. Where any item is in decimal,
+  the shopping list keeps every item's logarithms in decimal (a double
+  converts exactly): their sum over the items, each step's largest sum
+  and the differences from it, and the logarithm of `marginal_value`. Each
+  is rounded to a double only at the exp that needs its plain value. Each
+  item's change in its logarithms from one spare to the next is formed in
+  decimal and rounded once, so that two close logarithms keep their
+  common digits; the benefits, weighted sums of those changes, are then
+  formed in doubles, as are the expected backorders.
   `raised_precision_needed(params, item, *, raised_precision=False)` says
   which. The base's pipeline mean is passed to Model 1's `backorder_table`
   as a double, so it carries a relative error of about `1e-16` either way.

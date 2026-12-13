@@ -260,7 +260,8 @@ def test_item_tables_match_direct_sums(approximation):
             pmf = direct_pmf(params, item, int(row["depot_stock_level"]))
             for d in range(params.number_of_systems + 1):
                 upto = int(row["base_stock_level"]) + d * item.quantity_per_system
-                assert math.exp(row[f"log_confidence_{d}"]) == pytest.approx(direct_cdf(pmf, upto), abs=1e-12)
+                cdf = direct_cdf(pmf, upto)
+                assert row[f"log_confidence_{d}"] == pytest.approx(math.log(cdf) if cdf > 0 else -math.inf, abs=1e-12)
 
 
 def test_the_split_moves_spares_to_the_depot_where_that_lowers_base_backorders():
@@ -476,8 +477,55 @@ def test_the_change_between_two_decimal_logarithms_is_formed_before_it_is_rounde
     rounded = {"a": close.astype(dict.fromkeys(columns, float)), "b": full}
 
     assert float(close.iloc[0][columns[0]]) == float(close.iloc[1][columns[0]])
-    assert shopping_list({"a": close, "b": full}, 3, params.cost_cap).loc[1, "scaled_marginal_value"] > 0
+    # every weight 1, a's change 1e-20 at each of the 4 values of D, at a unit cost of 2
+    assert shopping_list({"a": close, "b": full}, 3, params.cost_cap).loc[1, "scaled_marginal_value"] == pytest.approx(
+        4e-20 / 2, rel=1e-12
+    )
     assert shopping_list(rounded, 3, params.cost_cap).loc[1, "scaled_marginal_value"] == 0
+
+
+def one_item_table(log_rows: list[list], unit_cost: float = 1.0) -> dict[str, pd.DataFrame]:
+    """A table in `item_table`'s shape holding only what `shopping_list`
+    reads, with these logarithms of confidences per row."""
+    columns = log_confidence_columns(len(log_rows[0]) - 1)
+    table = pd.DataFrame(log_rows, columns=columns, index=pd.RangeIndex(len(log_rows), name="stock_level"))
+    return {"a": table.assign(unit_cost=unit_cost, depot_stock_level=0, expected_backorders=0.0)}
+
+
+def test_at_raised_precision_the_logarithms_stay_decimal_up_to_each_exp():
+    """ln Pr(NMCS <= 0) is 1 below ln Pr(NMCS <= 1), both near -1e20, where
+    a double resolves nothing finer than 16,384: the weights are e^-1 and 1
+    only if their difference is formed before it is rounded (rounded first,
+    both are 1 and the benefit 1). A double in a decimal table converts
+    exactly (the second column)."""
+    huge = Decimal(-(10**20))
+    tables = one_item_table([[huge - 1, -1e20], [huge, -1e20]])
+
+    assert tables["a"]["log_confidence_1"].dtype == float
+    assert shopping_list(tables, 1, 10.0).loc[1, "scaled_marginal_value"] == pytest.approx(math.exp(-1), rel=1e-14)
+
+
+def test_marginal_value_is_formed_in_logarithms_where_the_ranked_ratio_is_beyond_a_double():
+    """B_j / c_j = 2 e^-100 / 1e-310 is a double although the scaled ratio
+    2 / 1e-310, times the normal double e^-100, is not."""
+    params = small()
+    tables = one_item_table([[-100.0, -100.0], [-99.0, -99.0]], unit_cost=1e-310)
+    table = shopping_list(tables, 1, 1.0)
+
+    assert table.loc[1, "scaled_marginal_value"] == math.inf
+    assert table.loc[1, "marginal_value"] == pytest.approx(2 * math.exp(-100) / 1e-310, rel=1e-12)
+    (overflow,) = [check for check in postcheck(params, table) if check.finding.startswith("The best benefit")]
+    assert overflow.level == "warning" and "step 1" in overflow.finding and "larger unit" in overflow.decision
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_a_marginal_value_beyond_a_double_is_infinite(raised_precision):
+    log_rows = [[-1.0, -1.0], [0.0, 0.0]]
+    if raised_precision:
+        log_rows = [[Decimal(value) for value in row] for row in log_rows]
+    table = shopping_list(one_item_table(log_rows, unit_cost=5e-324), 1, 1.0)
+
+    assert table.loc[1, ["marginal_value", "scaled_marginal_value"]].tolist() == [math.inf, math.inf]
 
 
 def test_steps_where_no_benefit_is_positive_are_recorded():

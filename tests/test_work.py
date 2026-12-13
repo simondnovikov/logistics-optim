@@ -182,6 +182,9 @@ def model_9(p: BaseModel) -> list[Variant]:
     surge = [period.model_copy(update={"flying_hours_per_day": period.flying_hours_per_day * 40}) for period in p.flying_program]
     cheap = [p.items[0].model_copy(update={"item_name": f"c{i}", "unit_cost": 1.0, "max_stock_level": 20}) for i in range(80)]
 
+    def shallow(count: int, depth: int) -> list[BaseModel]:
+        return [item.model_copy(update={"max_stock_level": depth}) for item in items(count)]
+
     def daily(count: int) -> list[BaseModel]:
         return [FlyingPeriod(from_day=d, flying_hours_per_day=48.0 + d % 7) for d in range(count)]
 
@@ -225,6 +228,27 @@ def model_9(p: BaseModel) -> list[Variant]:
         ("300 items, 300 daily periods", long_program(300, 300), False),
         ("one item, 10,000 daily periods", long_program(1, 10_000), False),
         ("900 items, one period", long_program(900, 1), False),
+        # few rows per item and many values of D: the shopping list's fixed costs per item and D
+        ("one item of no stock, 5,000 systems", p.model_copy(update={"items": shallow(1, 0), "number_of_systems": 5_000}), False),
+        ("60 items of no stock, 300 systems", p.model_copy(update={"items": shallow(60, 0), "number_of_systems": 300}), False),
+        (
+            "20 items 3 deep, 100 systems, raised precision",
+            p.model_copy(update={"items": shallow(20, 3), "number_of_systems": 100, "cost_cap": 1e12}),
+            True,
+        ),
+        # the surge's item in decimal, its shopping list's logarithms with it, at 30 values of D
+        (
+            "decimal, 100 deep, 30 systems",
+            p.model_copy(
+                update={
+                    "flying_program": surge,
+                    "items": [p.items[0].model_copy(update={"max_stock_level": 100})],
+                    "number_of_systems": 30,
+                    "cost_cap": 1e12,
+                }
+            ),
+            False,
+        ),
     ]
 
 
