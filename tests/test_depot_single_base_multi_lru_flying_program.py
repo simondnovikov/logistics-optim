@@ -480,7 +480,7 @@ def test_the_change_between_two_decimal_logarithms_is_formed_before_it_is_rounde
     assert float(close.iloc[0][columns[0]]) == float(close.iloc[1][columns[0]])
     # every weight 1, a's change 1e-20 at each of the 4 values of D, at a unit cost of 2
     assert shopping_list({"a": close, "b": full}, 3, params.cost_cap).loc[1, "scaled_marginal_value"] == pytest.approx(
-        4e-20 / 2, rel=1e-12
+        4e-20 / 2, rel=1e-12, abs=0
     )
     assert shopping_list(rounded, 3, params.cost_cap).loc[1, "scaled_marginal_value"] == 0
 
@@ -519,6 +519,14 @@ def test_marginal_value_is_formed_in_logarithms_where_the_ranked_ratio_is_beyond
     assert overflow.level == "warning" and "step 1" in overflow.finding and "larger unit" in overflow.decision
 
 
+def test_a_ratio_of_minus_infinity_is_not_reported_as_beyond_a_double():
+    # the next spare's split drops a confidence to 0: a benefit of minus infinity, not a tiny cost
+    table = shopping_list(one_item_table([[-1.0, -0.5], [-math.inf, -math.inf], [-0.5, -0.2]]), 1, 10.0)
+
+    assert table.loc[1, "scaled_marginal_value"] == -math.inf
+    assert not [check for check in postcheck(small(), table) if check.finding.startswith("The best benefit")]
+
+
 def test_marginal_value_at_raised_precision_is_its_decimal_logarithm_exponentiated_once():
     """2 exp(L) with L = -700.123456789012345678901234567: rounding L to a
     double first would be about 9e-14 off."""
@@ -527,7 +535,7 @@ def test_marginal_value_at_raised_precision_is_its_decimal_logarithm_exponentiat
     with localcontext(decimal_context()):
         expected = float(2 * log_largest.exp())
 
-    assert shopping_list(tables, 1, 10.0).loc[1, "marginal_value"] == pytest.approx(expected, rel=1e-15)
+    assert shopping_list(tables, 1, 10.0).loc[1, "marginal_value"] == pytest.approx(expected, rel=1e-15, abs=0)
 
 
 def test_the_shopping_list_does_not_depend_on_the_callers_decimal_context():
