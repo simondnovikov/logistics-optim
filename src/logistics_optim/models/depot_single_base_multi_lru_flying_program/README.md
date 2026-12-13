@@ -140,14 +140,14 @@ failures per flying hour x flying hours of day k x quantity per system:
   probability is 0). They are logarithms because the items' probabilities
   are only ever multiplied together; they are exponentiated only in the
   shopping list's `expected_systems_down` and `marginal_value`. Where the
-  item is computed at raised precision the other columns hold `Decimal`s
-  and the logarithms are taken in decimal and rounded to doubles.
+  item is computed at raised precision every column holds `Decimal`s,
+  the logarithms included.
   `log_confidence_columns(n)` names those columns. `item_tables(params,
   ...)` is every item's, by name.
 - `shopping_list(item_tables, number_of_systems, cost_cap)` — the core
   algorithm, the source's greedy heuristic for the expected number of
-  systems down. It takes per-item tables in `item_table`'s shape, not the
-  schema, so it runs on tables computed any other way (simulated ones).
+  systems down. It takes per-item tables in `item_table`'s shape (in
+  doubles or `Decimal`s), not the schema, so it runs on tables computed any other way (simulated ones).
   From no spares it buys one spare at a time, of the item with the
   largest benefit per unit cost; the benefit of item j is the sum over D
   = 0..N of the current probability of at most D systems down times the
@@ -206,7 +206,7 @@ failures per flying hour x flying hours of day k x quantity per system:
   `BENEFIT_WORK` (0.02) per item and value of D, for at most Model 2's
   `allocation_steps` steps; the flying program's running totals cost
   `PERIOD_WORK` (2) per period, once. At `tests/test_work.py`'s 2.5
-  microseconds a unit, the bound came to 2.3 to 4.6 times the
+  microseconds a unit, the bound came to 2.1 to 4.8 times the
   measured runs, long programs and many items included. The work grows
   with the square of the items' `max_stock_level`, with their number
   times the fleet size, and with the number of periods.
@@ -221,9 +221,13 @@ failures per flying hour x flying hours of day k x quantity per system:
   about `1e-15` from one step to the next.
 - Above 500, or with `raised_precision=True`, the item's tables are
   computed in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), the
-  logarithms of its confidences are taken in decimal and rounded to
-  doubles in its table, and its expected backorders are rounded to
-  doubles for the shopping list, whose sums are of doubles.
+  logarithms of its confidences included. The shopping list, where items
+  in doubles and in decimal meet, works in doubles: it forms each item's
+  change in its logarithms from one spare to the next in decimal and
+  rounds that once, so that two close logarithms keep their common
+  digits, and rounds the logarithms themselves and the expected
+  backorders to doubles. Their sum over the items is then accurate in
+  doubles too: every term is at most 0, so nothing cancels.
   `raised_precision_needed(params, item, *, raised_precision=False)` says
   which. The base's pipeline mean is passed to Model 1's `backorder_table`
   as a double, so it carries a relative error of about `1e-16` either way.

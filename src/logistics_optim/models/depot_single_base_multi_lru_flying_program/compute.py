@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_right
 from decimal import Decimal, localcontext
-from itertools import accumulate
+from itertools import accumulate, pairwise
 
 import numpy as np
 import pandas as pd
@@ -189,12 +189,27 @@ def log_confidence_columns(number_of_systems: int) -> list[str]:
     return [f"log_confidence_{d}" for d in range(number_of_systems + 1)]
 
 
-def _log(value: float) -> float:
-    """ln of a probability, -inf for 0; of a `Decimal`, taken in decimal and
-    then rounded to a double."""
-    if value <= 0:
-        return -math.inf
-    return float(value.ln()) if isinstance(value, Decimal) else math.log(value)
+def _log(value: float | Decimal) -> float | Decimal:
+    """ln of a probability, minus infinity for 0; of a `Decimal`, a
+    `Decimal`."""
+    if isinstance(value, Decimal):
+        return value.ln() if value > 0 else Decimal("-Infinity")
+    return math.log(value) if value > 0 else -math.inf
+
+
+def _log_gains(log_values: np.ndarray) -> np.ndarray:
+    """Each row's change in the logarithms to the next row, as doubles; of
+    `Decimal`s, formed in decimal and rounded once, so that two close
+    logarithms do not lose their common digits to rounding first."""
+    if log_values.dtype != object:
+        with np.errstate(invalid="ignore"):
+            return np.diff(log_values, axis=0)
+    gains = np.empty((max(len(log_values) - 1, 0), log_values.shape[1]))
+    for row, (before, after) in enumerate(pairwise(log_values)):
+        gains[row] = [
+            float(b - a) if a.is_finite() and b.is_finite() else float(b) - float(a) for a, b in zip(before, after)
+        ]
+    return gains
 
 
 def depot_table(params: Params, item: LRUItem, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -299,10 +314,10 @@ def item_table(params: Params, item: LRUItem, *, raised_precision: bool = False)
       D) = ln Pr(BO_l <= D x QPA_l) (4-4), the logarithm of the
       probability that the item's backorders hold at most D systems down
       when spares are cannibalized, kept as a logarithm since the items'
-      confidences are multiplied (4-5); -inf where the probability is 0.
-    The other values are `Decimal`s where the item is computed at raised
-    precision, whose logarithms are taken in decimal and rounded to
-    doubles.
+      confidences are multiplied (4-5); minus infinity where the
+      probability is 0.
+    Every value is a `Decimal` where the item is computed at raised
+    precision, the logarithms included.
     `ValueError` if the item's table cannot be computed."""
     means = pipeline_means(item, ProgramHours(params.flying_program), params.evaluation_day)
     _check_mean(item, _total(means), params.evaluation_day)
@@ -395,7 +410,8 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
 
     Takes per-item tables (`item_table`'s shape: `unit_cost`,
     `depot_stock_level`, `expected_backorders` and `log_confidence_0` ..
-    `log_confidence_<number_of_systems>`, index the item's total stock), not
+    `log_confidence_<number_of_systems>`, index the item's total stock,
+    in doubles or `Decimal`s), not
     the schema, so it runs on tables computed any other way. One row per
     step (index `step`, step 0 buying nothing): `item_purchased`,
     `marginal_value` (its B_j / c_j, formed in logarithms, ln |B_j| being
@@ -417,6 +433,9 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
         raise ValueError("item_tables must not be empty")
     columns = log_confidence_columns(number_of_systems)
     names = list(item_tables)
+    # a Decimal table's logarithms are rounded here, where the items meet; their
+    # differences, which rounding first would cancel, are formed before that
+    gains = [_log_gains(table[columns].to_numpy()) for table in item_tables.values()]
     logs = [table[columns].to_numpy(dtype=float) for table in item_tables.values()]
     ebos = [table["expected_backorders"].to_numpy(dtype=float) for table in item_tables.values()]
     costs = np.array([float(table["unit_cost"].iloc[0]) for table in item_tables.values()])
@@ -429,8 +448,7 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
     log_rows = np.array([log[0] for log in logs])
     # ln Pr(NMCS <= D) for D = 0..NAC
     log_at_most = log_rows.sum(axis=0)
-    with np.errstate(invalid="ignore"):
-        log_gains = np.array([log[1] - log[0] if len(log) > 1 else np.zeros(len(columns)) for log in logs])
+    log_gains = np.array([gain[0] if len(gain) else np.zeros(len(columns)) for gain in gains])
 
     bought, values, scaled_values = [-1], [math.nan], [math.nan]
     total_costs, totals, downs = [0.0], [float(np.sum(current))], [expected_systems_down(log_at_most)]
@@ -453,8 +471,7 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
         log_at_most = log_rows.sum(axis=0)
         current[choice] = ebos[choice][stock[choice]]
         if stock[choice] < tops[choice]:
-            with np.errstate(invalid="ignore"):
-                log_gains[choice] = log[stock[choice] + 1] - log[stock[choice]]
+            log_gains[choice] = gains[choice][stock[choice]]
         total_cost += costs[choice]
 
         bought.append(choice)

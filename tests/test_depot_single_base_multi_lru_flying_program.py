@@ -1,5 +1,6 @@
 import itertools
 import math
+from decimal import Decimal
 
 import pandas as pd
 import pytest
@@ -22,6 +23,7 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program import (
     flying_hours,
     item_table,
     item_tables,
+    log_confidence_columns,
     pipeline_means,
     postcheck,
     precompute,
@@ -449,6 +451,33 @@ def test_marginal_value_is_formed_in_logarithms_and_exponentiated_last():
 
 def with_log_confidences(table: pd.DataFrame, log_value: float) -> pd.DataFrame:
     return table.assign(**dict.fromkeys(table.filter(like="log_confidence_").columns, log_value))
+
+
+def test_at_raised_precision_the_logarithms_are_decimals():
+    params = small()
+    item = params.items[0]
+    columns = log_confidence_columns(params.number_of_systems)
+    raised = item_table(params, item, raised_precision=True)[columns].to_numpy()
+
+    assert all(isinstance(value, Decimal) for value in raised.flat)
+    assert raised.astype(float) == pytest.approx(item_table(params, item)[columns].to_numpy(), abs=1e-12)
+
+
+def test_the_change_between_two_decimal_logarithms_is_formed_before_it_is_rounded():
+    """Two logarithms that round to the same double still differ by 1e-20:
+    the benefit of the spare between them is positive."""
+    params = small()
+    tables = item_tables(params, raised_precision=True)
+    columns = log_confidence_columns(params.number_of_systems)
+    close = tables["a"].iloc[:2].copy()
+    close[columns] = [[Decimal(-1000) - Decimal("1e-20")] * len(columns), [Decimal(-1000)] * len(columns)]
+    full = tables["b"].copy()
+    full[columns] = [[Decimal(0)] * len(columns)] * len(full)
+    rounded = {"a": close.astype(dict.fromkeys(columns, float)), "b": full}
+
+    assert float(close.iloc[0][columns[0]]) == float(close.iloc[1][columns[0]])
+    assert shopping_list({"a": close, "b": full}, 3, params.cost_cap).loc[1, "scaled_marginal_value"] > 0
+    assert shopping_list(rounded, 3, params.cost_cap).loc[1, "scaled_marginal_value"] == 0
 
 
 def test_steps_where_no_benefit_is_positive_are_recorded():
