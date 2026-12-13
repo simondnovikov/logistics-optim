@@ -548,8 +548,8 @@ def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
 
     assert time.perf_counter() - start < 0.1
     assert not math.isnan(work)
-    # Models 2 and 6 do not run their tables further for a fleet
-    if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral"):
+    # Models 2, 6 and 8 do not run their tables further for a fleet (Model 8's is its subtypes' aircraft)
+    if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
         assert work >= 1e154
 
 
