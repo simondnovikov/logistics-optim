@@ -9,6 +9,7 @@ and equations (3)-(6).
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from decimal import Decimal, localcontext
 
@@ -36,6 +37,44 @@ def box(params: FiniteFleetRepairChannelsInput) -> tuple[int, int, int]:
     out (`_valid`)."""
     ceiling = params.number_of_systems + params.max_stock_level
     return params.max_stock_level, min(params.max_base_channels, ceiling), min(params.max_depot_channels, ceiling)
+
+
+# numpy refuses an array from a little below sys.maxsize bytes ("array is too
+# big"); half of that is far beyond what any machine maps
+ARRAY_BYTES_LIMIT = sys.maxsize // 2
+
+
+def _count(n: int) -> str:
+    return f"{n:.3g}" if n <= sys.float_info.max else f"over {sys.float_info.max:.3g}"
+
+
+def check_computable(params: FiniteFleetRepairChannelsInput) -> None:
+    """`ValueError` if the arrays of this input's box cannot exist: more
+    than `ARRAY_BYTES_LIMIT` bytes (8 a value), near which numpy refuses them
+    without naming the item. A box within that but beyond the machine's
+    memory raises `MemoryError` instead; check `table_rows` first."""
+    systems = params.number_of_systems
+    if (systems + 1) * 8 > ARRAY_BYTES_LIMIT:
+        raise ValueError(
+            f"{params.item_name}: number_of_systems ({_count(systems)}) is more than an array of the "
+            "network's states can hold"
+        )
+    stock, base, depot = box(params)
+    too_large = []
+    if (systems + stock + 1) * 8 > ARRAY_BYTES_LIMIT:
+        too_large.append(
+            f"the network's {_count(systems + stock + 1)} states (number_of_systems + max_stock_level + 1)"
+        )
+    if (stock + 1) * base * depot * 8 > ARRAY_BYTES_LIMIT:
+        too_large.append(
+            f"the box's {_count((stock + 1) * base * depot)} designs (max_stock_level + 1 times its base and "
+            "depot channel bounds, each at most number_of_systems + max_stock_level)"
+        )
+    if too_large:
+        raise ValueError(
+            f"{params.item_name}: {' and '.join(too_large)} are more than an array can hold; give lower bounds "
+            "of the design (max_stock_level, max_base_channels, max_depot_channels)"
+        )
 
 
 def log_relative_utilizations(params: FiniteFleetRepairChannelsInput) -> dict[str, float]:
@@ -207,7 +246,9 @@ def expectations(
     + max_stock_level), shape (stock levels, base channels, depot channels);
     NaN for a design left out of the box (`_valid`). The normalizing
     constant G(N) is the sum of the states with n_U below M and those with
-    n_U at least M, so the share of the latter is at most 1 as computed."""
+    n_U at least M, so the share of the latter is at most 1 as computed.
+    `ValueError` if the box cannot be held (`check_computable`)."""
+    check_computable(params)
     systems = params.number_of_systems
     states = np.arange(systems + params.max_stock_level + 1)
     # each distinct weight is summed once: P(n_U >= M) is also half of G
@@ -253,6 +294,7 @@ def design_table(params: FiniteFleetRepairChannelsInput, *, raised_precision: bo
     `availability` 1 - expected backorders / M (the expected share of the
     fleet operating) and `prob_all_operating` P(n_U >= M), the source's
     A1."""
+    check_computable(params)
     values = expectations(params, _core_weights(params), raised_precision=raised_precision)
     valid = _valid(params)
     stock, base, depot = np.nonzero(valid)
@@ -276,6 +318,8 @@ def efficient_designs(designs: pd.DataFrame) -> pd.DataFrame:
     backorders are below those of every design costing no more, in order of
     cost (index `design`, from 0). Of designs equal in cost and expected
     backorders, the one with the fewest spares, then base channels, is kept.
+    A design whose expected backorders are NaN is kept too, and beats no
+    other, so that a failed computation shows in the table (`postcheck`).
 
     Takes a table of designs (`design_table`'s columns), not the schema, so
     the same function runs on designs evaluated any other way."""
@@ -290,8 +334,9 @@ def efficient_designs(designs: pd.DataFrame) -> pd.DataFrame:
     )
     ordered = designs.iloc[order]
     backorders = ordered["expected_backorders"].to_numpy(dtype=float)
-    best_before = np.minimum.accumulate(np.concatenate([[np.inf], backorders[:-1]]))
-    efficient = ordered[backorders < best_before].reset_index(drop=True)
+    # fmin skips NaN, where minimum would carry it on and drop every costlier design
+    best_before = np.fmin.accumulate(np.concatenate([[np.inf], backorders[:-1]]))
+    efficient = ordered[(backorders < best_before) | np.isnan(backorders)].reset_index(drop=True)
     efficient.index.name = "design"
     return efficient
 
@@ -320,6 +365,7 @@ def cheapest_designs(
     operating is returned. Columns: the design, its cost, expected
     backorders and availability, and `prob_at_least_<k>_operating` for
     every k named."""
+    check_computable(params)
     systems = params.number_of_systems
     operating = systems if systems_operating is None else systems_operating
     also_required = dict(also_required or {})
@@ -471,7 +517,9 @@ def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = Fal
 def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's table will be computed, as a record: the raw
     input's paths and defaults, the x weighing the states, the designs left
-    out and the arithmetic. Every input can be computed."""
+    out and the arithmetic. `ValueError` if the box cannot be held
+    (`check_computable`); every other input can be computed."""
+    check_computable(params)
     checks = raw.precompute_checks() if hasattr(raw, "precompute_checks") else []
     log_x = log_relative_utilizations(params)
 

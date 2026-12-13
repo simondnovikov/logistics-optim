@@ -83,7 +83,7 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
     share_to_base_repair: float = Field(
         ge=0,
         le=1,
-        description="Share of failed LRUs sent to the base workshop; the rest go straight to the depot. Must be above 0.",
+        description="Share of failed LRUs sent to the base workshop; the rest go straight to the depot.",
     )
     share_base_repair_to_depot: float = Field(
         ge=0, le=1, description="Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot."
@@ -142,8 +142,14 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
             "number_of_systems + max_stock_level",
         }
         for name, workshop in (("max_base_channels", "base"), ("max_depot_channels", "depot")):
-            if loads[workshop] == 0:
+            if not reaches(self)[workshop]:
                 explained[name] = f"no failed LRU reaches the {workshop}, so its channels change nothing"
+            elif math.isinf(loads[workshop]):
+                explained[name] = (
+                    f"the {workshop}'s load, the LRUs in {workshop} repair with every system operating and a free "
+                    "channel for every LRU, is not finite in doubles, so the bound is number_of_systems + "
+                    "max_stock_level, the most LRUs that can be in repair"
+                )
         for name, reason in explained.items():
             if getattr(self, name) is None:
                 checks.append(
@@ -158,15 +164,38 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         return checks
 
 
-def _days(value: float, unit: TimeUnit) -> float:
-    return convert_duration(value, from_unit=unit, to_unit=_RESOLUTION_TIME_UNIT)
+def _in_days(raw: FiniteFleetRepairChannelsRawInput, name: str, value: float) -> float:
+    # an input finite and positive in its own unit can over- or underflow in days
+    if not 0 < value < math.inf:
+        raise ValueError(f"{raw.item_name}: {name} is not a positive finite number once converted to days ({value:g})")
+    return value
+
+
+def _days(raw: FiniteFleetRepairChannelsRawInput, name: str) -> float:
+    days = convert_duration(getattr(raw, name), from_unit=getattr(raw, f"{name}_unit"), to_unit=_RESOLUTION_TIME_UNIT)
+    return _in_days(raw, name, days)
 
 
 def failure_rate(raw: FiniteFleetRepairChannelsRawInput) -> float:
     """One operating system's failure rate per day: the fleet's rate from
-    the first complete path over `number_of_systems`."""
+    the first complete path over `number_of_systems`. `ValueError` if it is
+    not a positive finite number."""
     model_1 = raw.as_model_1()
-    return arrival_rate_from_path(model_1, complete_path(model_1, "arrival_rate")) / raw.number_of_systems
+    path = complete_path(model_1, "arrival_rate")
+    rate = arrival_rate_from_path(model_1, path) / raw.number_of_systems
+    if not 0 < rate < math.inf:
+        columns = ", ".join(raw.INPUT_PATHS["arrival_rate"][path])
+        raise ValueError(
+            f"{raw.item_name}: the failure rate of one system per day, from {columns} (the {path} path), is not a "
+            f"positive finite number ({rate:g})"
+        )
+    return rate
+
+
+def reaches(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, bool]:
+    """Whether any failed LRU is routed to each workshop."""
+    alpha, beta = raw.share_to_base_repair, raw.share_base_repair_to_depot
+    return {"base": alpha > 0, "depot": 1 - alpha + alpha * beta > 0}
 
 
 def repair_loads(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, float]:
@@ -176,10 +205,8 @@ def repair_loads(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, float]:
     alpha, beta = raw.share_to_base_repair, raw.share_base_repair_to_depot
     fleet_rate = failure_rate(raw) * raw.number_of_systems
     return {
-        "base": fleet_rate * alpha * _days(raw.base_mean_repair_time, raw.base_mean_repair_time_unit),
-        "depot": fleet_rate
-        * (1 - alpha + alpha * beta)
-        * _days(raw.depot_mean_repair_time, raw.depot_mean_repair_time_unit),
+        "base": fleet_rate * alpha * _days(raw, "base_mean_repair_time"),
+        "depot": fleet_rate * (1 - alpha + alpha * beta) * _days(raw, "depot_mean_repair_time"),
     }
 
 
@@ -187,28 +214,33 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
     """The bounds of a design: those given, and for those left out Model 1's
     horizon (`default_max_stock_level`) on the repair pipeline, for the
     spares, and on each workshop's load, for its channels, at most the most
-    LRUs that can be in repair; 1 channel for a workshop no LRU reaches."""
+    LRUs that can be in repair (all of them, for a load infinite in
+    doubles); 1 channel for a workshop no LRU is routed to. `ValueError` if
+    `max_stock_level` is left out and the pipeline is not finite."""
     loads = repair_loads(raw)
-    if not all(math.isfinite(load) for load in loads.values()):
+    if raw.max_stock_level is None and not math.isfinite(loads["base"] + loads["depot"]):
         raise ValueError(
             f"{raw.item_name}: the failure rate times the repair times is not a finite number once converted to a "
-            "common time unit"
+            "common time unit, so max_stock_level cannot be set from it; give it"
         )
     stock = raw.max_stock_level
     if stock is None:
         stock = default_max_stock_level(loads["base"] + loads["depot"])
     ceiling = raw.number_of_systems + stock
 
-    def channels(given: int | None, load: float) -> int:
+    def channels(given: int | None, workshop: str) -> int:
         if given is not None:
             return given
         # a workshop no LRU reaches needs no more than the one channel every design has
-        return 1 if load == 0 else min(default_max_stock_level(load), ceiling)
+        if not reaches(raw)[workshop]:
+            return 1
+        load = loads[workshop]
+        return ceiling if math.isinf(load) else min(default_max_stock_level(load), ceiling)
 
     return {
         "max_stock_level": stock,
-        "max_base_channels": channels(raw.max_base_channels, loads["base"]),
-        "max_depot_channels": channels(raw.max_depot_channels, loads["depot"]),
+        "max_base_channels": channels(raw.max_base_channels, "base"),
+        "max_depot_channels": channels(raw.max_depot_channels, "depot"),
     }
 
 
@@ -221,8 +253,8 @@ def resolve(raw: FiniteFleetRepairChannelsRawInput) -> FiniteFleetRepairChannels
         failure_rate=failure_rate(raw),
         share_to_base_repair=raw.share_to_base_repair,
         share_base_repair_to_depot=raw.share_base_repair_to_depot,
-        base_mean_repair_time=_days(raw.base_mean_repair_time, raw.base_mean_repair_time_unit),
-        depot_mean_repair_time=_days(raw.depot_mean_repair_time, raw.depot_mean_repair_time_unit),
+        base_mean_repair_time=_days(raw, "base_mean_repair_time"),
+        depot_mean_repair_time=_days(raw, "depot_mean_repair_time"),
         unit_cost=raw.unit_cost,
         base_channel_cost=raw.base_channel_cost,
         depot_channel_cost=raw.depot_channel_cost,
