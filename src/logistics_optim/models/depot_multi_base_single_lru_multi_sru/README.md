@@ -156,10 +156,11 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       above the bases'. Summed over a depot table, b falls by c_00 a row,
       so that sum is quadratic in B, and `sum_over_states` bounds it over
       the SRU solutions. As only some of Step 2's points are efficient,
-      this is far above the run: 16 to 18 and 85 to 135 times on the two
-      inputs of `tests/test_work.py` it applies to without a fleet,
-      depending on the machine's load; with the example's fleet of 36,
-      whose availability is counted at every point, about 240 times.
+      this is far above the run. On the two inputs of `tests/test_work.py`
+      it applies to, both with the example's fleet of 36, it was 32 (the
+      input built to leave residue) and 240 (`Step 2 not computed`);
+      without the fleet 29 and 149, the availability's cost being counted
+      at every point Step 3 could reach.
     - Steps 1 and 2 are computed, at the precision given, only where
       `table_rows` computes them too (Model 4's bound on Step 2's points
       at most `STEP_2_ROWS_COMPUTED`, and `steps_1_2_work` at most
@@ -188,9 +189,8 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
       `tests/test_work.py`, all with a fleet of 36 to 300 (3.7 on the
       example, 4.1 just below `STEP_2_ROWS_COMPUTED`, 5.8 with a fleet of
       300; before the availability was counted, 1.2 to 4), the lowest on
-      its cheap bases, where the bases' tables are most of the run, and 32
-      on the input built to leave residue (about 26 of it without the
-      fleet). Measured outside the test on a loaded machine, 30 or 60 such
+      its cheap bases, where the bases' tables are most of the run.
+      Measured outside the test on a loaded machine, 30 or 60 such
       bases ran at up to about 4.6e-6 s per unit, the bound about 0.55
       times the run; the constants then rest on the test's `C_MAX`. On 300 random inputs it was 2 times at the median and up to 41
       times, the loosest all runs under half a second.
@@ -305,7 +305,8 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
   distribution is positively quadrant dependent, joining the same
   marginals independently understates the share of systems up; three
   bases or more need a stronger notion of dependence. In an exact
-  two-base check that held on every row. The column is no bound on the
+  two-base check of Model 3's setup (a Poisson depot pipeline) that held
+  on every row. The column is no bound on the
   true share: the marginals are themselves approximate, in their mean and
   their shape, and can put it on either side (see the package README's
   Availability section).
