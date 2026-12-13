@@ -102,7 +102,7 @@ Whoever shows a table should show the `warning`-level checks with it.
 A model's availability is the expected fraction of systems that are up:
 not waiting for any part. Every model's core table has it as an
 `availability` column, computed by the model's own formula, when the
-input gives `number_of_systems` (Model 9 requires it). Without a fleet size there is no
+input gives `number_of_systems` (Models 7 and 9 require it). Without a fleet size there is no
 availability, and the column is left out rather than filled with NaN, so
 that a NaN in it always means what Model 2's does (below).
 `availability_baskets(table, targets)` reads the column: for each target,
