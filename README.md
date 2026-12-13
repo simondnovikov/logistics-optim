@@ -57,7 +57,7 @@ bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6
 for Model 1 at 20,000 to 100,000 systems and 2.2 for Model 3 at 400), up
 to about 6 times for Model 2, up to about 15 times for Model 4 (2.3 to 5.6
 on its timing inputs, all with a fleet, 8 on one built to leave residue),
-about 1 to 4.5 times for Model 7 (0.65 for large fleets with many base
+about 1 to 4.5 times for Model 7 (about 0.6 for large fleets with many base
 channels and few spares), and for Model 5 about 2.4 to 6 times on its
 timing inputs, all with a fleet of 36 to 300 (0.55 in that separate
 measurement), where its `work` computes those two steps (usually taking
