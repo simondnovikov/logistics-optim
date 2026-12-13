@@ -58,8 +58,8 @@ for Model 1 at 20,000 to 100,000 systems and 2.2 for Model 3 at 400), up
 to about 6 times for Model 2, up to about 15 times for Model 4 (2.3 to 5.6
 on its timing inputs, all with a fleet, 8 on one built to leave residue),
 about 1 to 4.5 times for Model 7 (0.65 for large fleets with many base
-channels and few spares), about 1 to 23 times for Model 8 (the most at
-raised precision), and for Model 5 about 2.4 to 6 times on its
+channels and few spares), about 0.8 to 24 times for Model 8 (both ends at
+raised precision: the least with many applications at 1 level), and for Model 5 about 2.4 to 6 times on its
 timing inputs, all with a fleet of 36 to 300 (0.55 in that separate
 measurement), where its `work` computes those two steps (usually taking
 under a quarter of the run, at worst about all of it), and 32 to 240
@@ -71,7 +71,8 @@ large to count in a float, never NaN.
 Model 8's `work` bounds its `precompute` and `postcheck` as well as its
 core table: they compute the items' tables again, run Model 1's
 `postcheck` on each and compute every application's use factor and
-slots, and the three together took up to about 2.3 microseconds a unit,
+slots, and the three together took up to about 3.2 microseconds a unit
+(at raised precision on 1,000 applications at 1 level),
 inputs of thousands of applications at few stock levels included. It
 counts at raised precision whenever the run is computed there, asked or
 not (`runs_in_decimal`), and there each term's Decimal logarithms (the

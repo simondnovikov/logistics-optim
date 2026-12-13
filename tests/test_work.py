@@ -266,6 +266,9 @@ def model_8(p: BaseModel) -> list[Variant]:
         ("2% of the slots empty on 300 subtypes, raised precision", applied(0.02, 300, 30), True),
         ("half the slots empty on a share of 300 subtypes, raised precision", applied(0.5, 300, 10, share=0.5), True),
         ("1% of the slots empty, a share of 200 subtypes, 3 items", applied(0.0098, 200, 20, count=3, share=0.5), True),
+        # the same at 1 or 2 levels, where each application's fixed cost at raised precision weighs most
+        ("half the slots empty on a share of 1000 subtypes, 1 level, raised precision", applied(0.5, 1000, 1, share=0.5), True),
+        ("1 flown item on a share of 300 subtypes, 1 level, raised precision", flown(1, 300, 1, share=0.3), True),
         # many applications per stock level: the use factors and the checks per application
         ("1 flown item on 3000 subtypes, nothing to buy", flown(1, 3000, 0), False),
         ("2 flown items on 500 subtypes, on a share", flown(2, 500, 0, share=0.3), False),
@@ -541,14 +544,20 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
 @pytest.mark.parametrize("fleet", [int(1e155), 10**400])
 def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
     spec = get_model(name)
-    params = spec.resolve(spec.example).model_copy(update={"number_of_systems": fleet})
+    params = spec.resolve(spec.example)
+    if name == MODEL_8:
+        # Model 8's fleet is its subtypes' aircraft
+        subtypes = [params.subtypes[0].model_copy(update={"number_of_systems": fleet}), *params.subtypes[1:]]
+        params = params.model_copy(update={"subtypes": subtypes})
+    else:
+        params = params.model_copy(update={"number_of_systems": fleet})
 
     start = time.perf_counter()
     work = spec.work(params)
 
     assert time.perf_counter() - start < 0.1
     assert not math.isnan(work)
-    # Models 2, 6 and 8 do not run their tables further for a fleet (Model 8's is its subtypes' aircraft)
+    # Models 2, 6 and 8 do not run their tables further for a fleet
     if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
         assert work >= 1e154
 

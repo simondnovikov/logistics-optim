@@ -68,9 +68,15 @@ def beyond_largest_double(params: AircraftAvailabilityInput) -> list[str]:
     totals: dict[str, float] = defaultdict(float)
     for a in params.applications:
         try:
-            totals[a.item_name] += float(a.qpa) * a.application_share * sizes[a.subtype_name]
+            qpa = float(a.qpa)
         except OverflowError:
             found.append(f"{a.item_name} on {a.subtype_name}: qpa {_text(Decimal(a.qpa))}")
+            totals[a.item_name] = math.inf
+            continue
+        try:
+            totals[a.item_name] += qpa * a.application_share * sizes[a.subtype_name]
+        except OverflowError:
+            # a number_of_systems beyond doubles; counted below as the item's installed units
             totals[a.item_name] = math.inf
     # a sum that overflowed as doubles, counted exactly
     exact = _exact_installed(params) if any(math.isinf(total) for total in totals.values()) else {}
@@ -479,8 +485,9 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
 
 def analytic_shopping_list(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`shopping_list(component_tables(params, item_tables(params)),
-    params.cost_cap)`, at raised precision if asked or if a use factor is
-    beyond the range of doubles (`runs_in_decimal`)."""
+    params.cost_cap)`, at raised precision if asked, or if a use factor is
+    beyond the range of doubles or a qpa or installed units beyond the
+    largest double (`runs_in_decimal`)."""
     in_decimal, _, factors, _ = _arithmetic(params, raised_precision)
     tables = item_tables(params, raised_precision=in_decimal)
     return shopping_list(component_tables(params, tables, factors=factors), params.cost_cap)
@@ -578,7 +585,8 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     input paths, every item's Model 1 decision, the use factors and the
     arithmetic of the list; a warning for an item with no availability at
     its stock on hand or no stock to buy, and for use factors beyond the
-    range of doubles, for which the run is computed at raised precision.
+    range of doubles or a qpa or installed units beyond the largest double,
+    for which the run is computed at raised precision.
     `ValueError` if an item cannot be tabulated (Model 1's range) or
     equation (2.4) is not a probability at its stock on hand
     (`check_slots`)."""
@@ -610,15 +618,18 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     edges = [
         Check(
             "precompute",
-            name,
-            f"{name} has no availability at its stock on hand: every aircraft carrying it is expected to miss a "
-            "unit, so the aircraft availability is 0 until it is bought.",
+            item.item_name,
+            f"{item.item_name} has no availability at its stock on hand: every aircraft carrying it is expected to "
+            "miss a unit, so the aircraft availability is 0 "
+            + ("until it is bought." if item.max_stock_level > item.stock_on_hand else "on every row of the list."),
             "Its first units have an infinite sort value and are bought first, whatever they cost; the list "
-            "starts from an availability of 0.",
+            "starts from an availability of 0."
+            if item.max_stock_level > item.stock_on_hand
+            else "It has no stock to buy: raise max_stock_level to let the list buy it.",
             "warning",
         )
-        for name, log in starting.items()
-        if log == -math.inf
+        for item in params.items
+        if starting.get(item.item_name) == -math.inf
     ]
     edges += [
         Check(
@@ -722,6 +733,12 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
         table, {"availability": (0.0, 1.0), "expected_backorders": (0.0, None), "sort_value": (0.0, None)}
     )
     falls = table["availability"].diff() < 0
+    flat = (table["sort_value"] == 0) & (table["units_purchased"] > 0)
+    if flat.any():
+        findings.append(
+            f"the sort value is exactly 0 at {int(flat.sum())} of {len(table) - 1} steps, the first at step "
+            f"{flat.idxmax()}: the step's gain in availability rounds to 0 as a double."
+        )
     if falls.any():
         findings.append(
             f"availability falls at {int(falls.sum())} of {len(table) - 1} steps, the first at step {falls.idxmax()}: "
@@ -731,15 +748,16 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
         checks = [] if items else [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
     elif raised_precision:
         decision = (
-            f"These steps lie below what the item tables resolve even in {DECIMAL_DIGITS}-digit arithmetic; read "
-            "them as no change, or lower cost_cap or max_stock_level."
+            f"These steps lie below what the item tables resolve even in {DECIMAL_DIGITS}-digit arithmetic, or "
+            "below what the table's doubles hold; read them as no change, or lower cost_cap or max_stock_level."
         )
         checks = [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
     else:
         decision = (
             "This is rounding residue of double-precision arithmetic in the items' backorders and component "
             "availabilities, which the source's sort values are formed from. Computing this model at raised "
-            f"precision ({DECIMAL_DIGITS} digits) removes it up to the items' default max_stock_level."
+            f"precision ({DECIMAL_DIGITS} digits) resolves most of it up to the items' default max_stock_level; "
+            "its postcheck reports what remains."
         )
         checks = [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
     checks = items + checks

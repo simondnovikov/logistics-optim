@@ -233,7 +233,9 @@ keeps its digits.
   expected backorders there can come out slightly negative. `postcheck`
   warns of each and suggests raised precision, which removes nearly all of
   it up to Model 1's default horizon (its own residue is about `1e-50` of
-  the pipeline).
+  the pipeline). Installed units near the largest double make the share
+  of slots empty underflow in doubles, so a unit's gain can round to
+  exactly 0; `postcheck` warns of that too.
 
 `precompute(raw, params, *, raised_precision=False)` records the items'
 input paths (when `raw` has them), Model 1's precision decision per item,
@@ -247,7 +249,8 @@ raises Model 1's `ValueError` for an item beyond its range and
 
 `postcheck(params, table, *, raised_precision=False)` gives a `warning`
 for an `availability` outside [0, 1] or falling, a negative `sort_value`
-or `expected_backorders`, and Model 1's `postcheck` warnings for each
+or `expected_backorders`, a `sort_value` of exactly 0 at a step that
+buys units (a gain that rounds to 0 as a double), and Model 1's `postcheck` warnings for each
 item's table up to the highest stock level the list reaches (its table is
 computed again for this), so that a negative value on one item is found
 where the total stays positive. It suggests raised precision when the list

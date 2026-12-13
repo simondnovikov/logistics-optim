@@ -219,6 +219,27 @@ def test_a_qpa_or_installed_units_beyond_the_largest_double_run_at_raised_precis
     assert work(params) == work(params, raised_precision=True)
 
 
+def test_a_fleet_beyond_the_largest_double_names_the_installed_units_not_the_qpa():
+    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=4)]
+    params = one_subtype(items, 10**400)
+    assert runs_in_decimal(params)
+    (warning,) = [c for c in precompute(None, params) if c.level == "warning"]
+    assert "a: 1e+400 installed units" in warning.finding and "qpa" not in warning.finding.split(":", 1)[1]
+
+
+def test_a_gain_that_rounds_to_0_is_reported():
+    # with 1e308 installed units the share of slots empty underflows in doubles beyond a few units
+    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=30)]
+    params = one_subtype(items, 1, [Application(item_name="a", subtype_name="only", qpa=10**308, application_share=1.0)])
+    table = analytic_shopping_list(params)
+    assert (table["sort_value"].iloc[1:] == 0).any()
+    (warning,) = [c for c in postcheck(params, table) if "exactly 0" in c.finding]
+    assert warning.level == "warning" and warning.suggests_raised_precision
+    raised = analytic_shopping_list(params, raised_precision=True)
+    assert not (raised["sort_value"].iloc[1:] == 0).any()
+    assert not [c for c in postcheck(params, raised, raised_precision=True) if "exactly 0" in c.finding]
+
+
 def test_item_availability_with_one_subtype_and_qpa_1_is_one_minus_ebo_over_n():
     items = [Item(item_name=f"i{k}", arrival_rate=0.5 + k, mean_repair_time=2.0, unit_cost=1.0, max_stock_level=5) for k in range(3)]
     params = one_subtype(items, 25)
@@ -637,6 +658,14 @@ def test_precompute_warns_about_an_item_with_no_stock_to_buy(params):
 
     assert [c.item for c in warnings] == ["pump"] and "no stock to buy" in warnings[0].finding
     assert not [c for c in precompute(None, params) if c.level == "warning"]
+
+
+def test_no_availability_and_no_stock_to_buy_says_nothing_is_bought():
+    items = [Item(item_name="a", arrival_rate=2.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=0)]
+    params = one_subtype(items, 2)
+    (zero,) = [c for c in precompute(None, params) if "no availability" in c.finding]
+    assert "on every row" in zero.finding and "bought first" not in zero.decision
+    assert (analytic_shopping_list(params)["availability"] == 0).all()
 
 
 def test_postcheck_reports_availability_out_of_range_and_falling(params):
