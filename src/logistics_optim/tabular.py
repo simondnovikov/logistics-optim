@@ -259,30 +259,44 @@ class TabularLayout:
         """What the sheets lack: required columns, and for each alternative
         input path (the row model's `INPUT_PATHS`) with no complete path,
         the fewest columns that complete one, each set once
-        (`_worth_offering`). Says nothing about a
+        (`_worth_offering`). A path's `<sheet>.<column>` is given when
+        every row of that sheet gives the column. Says nothing about a
         sheet `from_frames` rejects for a repeated name."""
         frames, duplicates = _normalised(frames)
         ambiguous = {p.sheet for p in self._ambiguities(duplicates)}
         missing: dict[tuple[str, str, tuple[tuple[str, ...], ...]], list[int] | None] = {}
+        read = {
+            sheet: _records(frames.get(sheet, pd.DataFrame()), model, columns)
+            for sheet, (model, columns) in self._sheet_models().items()
+            if sheet not in ambiguous
+        }
+        elsewhere = {
+            f"{sheet}.{column}"
+            for sheet, (records, _) in read.items()
+            if sheet in self.row_models and records
+            for column in self.row_models[sheet].model_fields
+            if all(column in record for record in records)
+        }
         for sheet, (model, columns) in self._sheet_models().items():
             if sheet in ambiguous:
                 continue
             required = [c for c in columns if model.model_fields[c].is_required()]
             paths = getattr(model, "INPUT_PATHS", {})
-            records, positions = _records(frames.get(sheet, pd.DataFrame()), model, columns)
+            records, positions = read[sheet]
             if not records and (required or paths):
                 for column in required:
                     missing[sheet, column, ((column,),)] = None
                 for target, alternatives in paths.items():
                     missing[sheet, target, _worth_offering(list(alternatives.values()))] = None
             for record, position in zip(records, positions):
+                given = record.keys() | elsewhere
                 for column in required:
                     if column not in record:
                         missing.setdefault((sheet, column, ((column,),)), []).append(position)
                 for target, alternatives in paths.items():
-                    if not any(all(c in record for c in path) for path in alternatives.values()):
+                    if not any(all(c in given for c in path) for path in alternatives.values()):
                         still_needed = _worth_offering(
-                            [tuple(c for c in path if c not in record) for path in alternatives.values()]
+                            [tuple(c for c in path if c not in given) for path in alternatives.values()]
                         )
                         missing.setdefault((sheet, target, still_needed), []).append(position)
         return [

@@ -4,13 +4,17 @@ import math
 import random
 from decimal import localcontext
 
+import numpy as np
 import pandas as pd
 import pytest
 from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
 
-from logistics_optim.availability import aircraft_availability
+from logistics_optim.availability import (
+    aircraft_availability,
+    log_aircraft_availability,
+)
 from logistics_optim.checks import out_of_range
 from logistics_optim.models.single_base_multi_lru import (
     LRUItem,
@@ -323,6 +327,19 @@ def test_aircraft_availability_takes_each_item_to_its_quantity_per_system():
     assert availability.name == "availability"
     with pytest.raises(ValueError, match="no column for"):
         aircraft_availability(backorders, 2, {"c": 2})
+
+
+def test_the_product_over_items_is_carried_as_a_sum_of_logarithms():
+    backorders = pd.DataFrame({"a": [1.0, 1e-30, 5.0], "b": [0.5, 1e-30, 0.0]})
+
+    log = log_aircraft_availability(backorders, 2, {"a": 2})
+
+    assert log.iloc[0] == pytest.approx(2 * math.log1p(-1.0 / 4) + math.log1p(-0.5 / 2), rel=1e-15)
+    # far below what 1 - x holds in doubles
+    assert log.iloc[1] == pytest.approx(-2 * 1e-30 / 4 - 1e-30 / 2, rel=1e-15)
+    assert math.isnan(log.iloc[2])
+    assert log.name == "log_availability"
+    assert (aircraft_availability(backorders, 2, {"a": 2}).iloc[:2] == np.exp(log.iloc[:2])).all()
 
 
 def test_rejects_duplicate_item_names():

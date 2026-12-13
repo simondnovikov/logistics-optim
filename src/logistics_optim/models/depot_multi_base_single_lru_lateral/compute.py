@@ -15,7 +15,11 @@ from decimal import Decimal
 
 import pandas as pd
 
-from ...availability import insert_availability, single_lru_availability
+from ...availability import (
+    below_zero_checks,
+    insert_availability,
+    single_lru_availability,
+)
 from ...checks import Check, out_of_range
 from ..depot_multi_base_single_lru import compute as model_3
 from ..depot_multi_base_single_lru.compute import (  # noqa: F401 - re-exported, generic over table shape
@@ -134,12 +138,14 @@ def raised_precision_needed(params: DepotMultiBaseSingleLRULateralInput, *, rais
 def work(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> float:
     """An upper bound, up to measured constants, on the elementary steps
     `analytic_lateral_curve` takes: Model 3's `work` for the bound without
-    laterals, Model 1's `table_work` for the pooled table, and `ROW_WORK`
-    for each row."""
+    laterals (computed without a fleet size, so with no availability of its
+    own), Model 1's `table_work` for the pooled table, and `ROW_WORK` for
+    each row."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     rows = as_work(max_total_stock(params)) + 1
+    model = params.as_model_3().model_copy(update={"number_of_systems": None})
     return finite_or_inf(
-        model_3.work(params.as_model_3(), raised_precision=in_decimal)
+        model_3.work(model, raised_precision=in_decimal)
         + table_work(rows, in_decimal=in_decimal)
         + rows * ROW_WORK
     )
@@ -405,7 +411,7 @@ def postcheck(
                 f"{column} goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
                 f"the first at {rises.idxmax()}."
             )
-    checks = model_3.decide_postcheck(findings, model, table, raised_precision=raised)
+    checks = model_3.decide_postcheck(findings, model, table, raised_precision=raised) + below_zero_checks(table, "all")
     upper = table["expected_backorders_without_laterals"].astype(float)
     lower = table["expected_backorders_pooled"].astype(float)
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)
