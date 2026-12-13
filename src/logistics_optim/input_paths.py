@@ -11,31 +11,51 @@ same one: at least one path per target has all of its fields. The first
 complete one, in `INPUT_PATHS` order, is used (`complete_path`); a model
 records the others as a check (`complete_paths`). Fields of a path that is
 not complete are ignored.
+
+A field written `<sheet>.<column>` is a column of another sheet of the same
+raw input, given when every row of that sheet gives it. A row validated on
+its own cannot see that sheet and counts such a field as given; the input
+holding both sheets passes them as `sheets` (sheet name: its rows) to judge
+it, and validates the rows again with them.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 from pydantic import BaseModel
 from pydantic_core import PydanticCustomError
 
+Sheets = Mapping[str, Sequence[BaseModel]]
 
-def check_input_paths(model: BaseModel) -> None:
+
+def _given(model: BaseModel, field: str, sheets: Sheets | None) -> bool:
+    if "." in field:
+        if sheets is None:
+            return True
+        sheet, column = field.split(".", 1)
+        rows = sheets.get(sheet, ())
+        return bool(rows) and all(getattr(row, column) is not None for row in rows)
+    return getattr(model, field) is not None
+
+
+def check_input_paths(model: BaseModel, sheets: Sheets | None = None) -> None:
     for paths in type(model).INPUT_PATHS.values():
-        if not any(all(getattr(model, field) is not None for field in path) for path in paths.values()):
+        if not any(all(_given(model, field, sheets) for field in path) for path in paths.values()):
             ways = ", or ".join(" + ".join(path) for path in paths.values())
             raise PydanticCustomError("missing_input_path", "give {ways}", {"ways": ways})
 
 
-def complete_paths(model: BaseModel, target: str) -> list[str]:
+def complete_paths(model: BaseModel, target: str, sheets: Sheets | None = None) -> list[str]:
     """The names of the paths that can supply `target`, in `INPUT_PATHS` order."""
     return [
         name
         for name, path in type(model).INPUT_PATHS[target].items()
-        if all(getattr(model, field) is not None for field in path)
+        if all(_given(model, field, sheets) for field in path)
     ]
 
 
-def complete_path(model: BaseModel, target: str) -> str:
+def complete_path(model: BaseModel, target: str, sheets: Sheets | None = None) -> str:
     """The name of the path that supplies `target`: the first complete one;
     `check_input_paths` has made sure there is one."""
-    return complete_paths(model, target)[0]
+    return complete_paths(model, target, sheets)[0]

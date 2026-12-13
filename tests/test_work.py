@@ -11,6 +11,11 @@ from logistics_optim.models.depot_multi_base_single_lru_multi_sru.schema import 
     Base as Model5Base,
 )
 from logistics_optim.models.single_base_multi_lru.schema import LRUItem
+from logistics_optim.models.single_base_multi_lru_aircraft_availability.schema import (
+    Application,
+    Item,
+    Subtype,
+)
 from logistics_optim.models.single_base_single_lru_multi_sru.schema import SRU
 from logistics_optim.registry import get_model, list_models
 
@@ -180,6 +185,117 @@ def model_5(p: BaseModel) -> list[Variant]:
     ]
 
 
+MODEL_8 = "single_base_multi_lru_aircraft_availability"
+
+
+def model_8(p: BaseModel) -> list[Variant]:
+    def scaled(count: int, scale: int, subtypes: int = 2, qpa: int = 1, share: float = 1.0, rate: float = 1.0) -> BaseModel:
+        items = [
+            Item(
+                item_name=f"i{i}",
+                arrival_rate=p.items[i % 4].arrival_rate * rate,
+                mean_repair_time=p.items[i % 4].mean_repair_time,
+                unit_cost=p.items[i % 4].unit_cost,
+                max_stock_level=p.items[i % 4].max_stock_level * scale,
+            )
+            for i in range(count)
+        ]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=40 // subtypes + 1, utilization_per_system=1.0 + k % 3) for k in range(subtypes)]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=qpa, application_share=share)
+            for item in items
+            for kind in kinds
+        ]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications})
+
+    # many cheap items whose availability is lost in rounding long before the cap
+    cheap = [Item(item_name=f"c{i}", arrival_rate=0.01, mean_repair_time=1.0, unit_cost=0.001, max_stock_level=60) for i in range(30)]
+    dear = Item(item_name="dear", arrival_rate=3.0, mean_repair_time=10.0, unit_cost=1000.0, max_stock_level=10)
+    residue_subtype = Subtype(subtype_name="s", number_of_systems=40)
+    residue = p.model_copy(
+        update={
+            "items": [*cheap, dear],
+            "subtypes": [residue_subtype],
+            "applications": [Application(item_name=i.item_name, subtype_name="s", qpa=1, application_share=1.0) for i in [*cheap, dear]],
+            "cost_cap": 1e4 + 30 * 60 * 0.001,
+        }
+    )
+    stocked = [
+        Item(item_name=f"h{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=5, stock_on_hand=5)
+        for i in range(200)
+    ]
+    held = p.model_copy(
+        update={
+            "items": stocked,
+            "subtypes": [residue_subtype],
+            "applications": [Application(item_name=i.item_name, subtype_name="s", qpa=1, application_share=1.0) for i in stocked],
+        }
+    )
+    def flown(count: int, subtypes: int, max_stock_level: int, share: float = 1.0) -> BaseModel:
+        items = [
+            Item(item_name=f"f{i}", arrival_rate=0.001, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=max_stock_level, demand_per_flying_hour=True)
+            for i in range(count)
+        ]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=1, utilization_per_system=1.0 + k) for k in range(subtypes)]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=1, application_share=share)
+            for item in items
+            for kind in kinds
+        ]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": 1e9})
+
+    def unused(count: int, subtypes: int, cost_cap: float) -> BaseModel:
+        items = [Item(item_name=f"u{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=3) for i in range(count)]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=2) for k in range(subtypes)]
+        applications = [Application(item_name=item.item_name, subtype_name="s0", qpa=1, application_share=1.0) for item in items]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": cost_cap})
+
+    def applied(empty: float, subtypes: int, max_stock_level: int, count: int = 1, share: float = 1.0) -> BaseModel:
+        # one aircraft per subtype, every item once on each, a share `empty` of its slots empty at stock 0
+        items = [
+            Item(item_name=f"q{i}", arrival_rate=empty * share * subtypes / 10.0, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=max_stock_level)
+            for i in range(count)
+        ]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=1) for k in range(subtypes)]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=1, application_share=share)
+            for item in items
+            for kind in kinds
+        ]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": 1e9})
+
+    return [
+        ("example", p, False),
+        # many applications at raised precision, x above 0.01: a Decimal logarithm per term, and on a share an
+        # exponential and a logarithm more
+        ("half the slots empty on 600 subtypes, raised precision", applied(0.5, 600, 10), True),
+        ("2% of the slots empty on 300 subtypes, raised precision", applied(0.02, 300, 30), True),
+        ("half the slots empty on a share of 300 subtypes, raised precision", applied(0.5, 300, 10, share=0.5), True),
+        ("1% of the slots empty, a share of 200 subtypes, 3 items", applied(0.0098, 200, 20, count=3, share=0.5), True),
+        # the same with one unit to buy, where each application's fixed cost at raised precision weighs most
+        ("half the slots empty on a share of 1000 subtypes, 1 level, raised precision", applied(0.5, 1000, 1, share=0.5), True),
+        ("1 flown item on a share of 300 subtypes, 1 level, raised precision", flown(1, 300, 1, share=0.3), True),
+        # many applications per stock level: the use factors and the checks per application
+        ("1 flown item on 3000 subtypes, nothing to buy", flown(1, 3000, 0), False),
+        ("2 flown items on 500 subtypes, on a share", flown(2, 500, 0, share=0.3), False),
+        ("30 flown items on 30 subtypes, 1 level", flown(30, 30, 1), True),
+        # many subtypes no item is on: the passes over the subtypes, and postcheck's check of items never bought
+        ("1 item, 20000 subtypes without it", unused(1, 20_000, 1e9), False),
+        ("300 items never bought, 5000 subtypes without them", unused(300, 5_000, 0.5), False),
+        ("300 items never bought, 5000 subtypes without them, raised precision", unused(300, 5_000, 0.5), True),
+        ("4 items", scaled(4, 50).model_copy(update={"cost_cap": 3e8}), False),
+        ("40 items", scaled(40, 10).model_copy(update={"cost_cap": 5e7}), False),
+        ("raised precision", scaled(4, 20).model_copy(update={"cost_cap": 3e7}), True),
+        ("residue", residue, False),
+        # pipelines near the installed units, on half the aircraft: units bought in groups
+        ("groups", scaled(8, 5, subtypes=1, qpa=4, share=0.5, rate=7.0).model_copy(update={"cost_cap": 1e8}), False),
+        ("30 subtypes", scaled(8, 5, subtypes=30).model_copy(update={"cost_cap": 1e8}), False),
+        ("example's items x 150", scaled(150, 1).model_copy(update={"cost_cap": 3e6}), False),
+        # the checks' fixed cost per item, with nothing to buy
+        ("200 items held", held, True),
+    ]
+
+
 def model_6(p: BaseModel) -> list[Variant]:
     def bases(count: int) -> list[Base]:
         return [Base(base_name=f"b{i}", arrival_rate=p.bases[i % 3].arrival_rate) for i in range(count)]
@@ -233,6 +349,7 @@ VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "depot_multi_base_single_lru_multi_sru": model_5,
     "depot_multi_base_single_lru_lateral": model_6,
     "finite_fleet_repair_channels": model_7,
+    MODEL_8: model_8,
 }
 
 
@@ -258,6 +375,29 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             for j in range(rng.randint(2, 40))
         ]
         return p.model_copy(update={"items": items, "cost_cap": spread(1, 6)})
+    if name == MODEL_8:
+        subtypes = [
+            Subtype(subtype_name=f"s{k}", number_of_systems=rng.randint(1, 40), utilization_per_system=spread(-1, 1))
+            for k in range(rng.randint(1, 4))
+        ]
+        items = [
+            Item(
+                item_name=f"i{j}",
+                arrival_rate=spread(-2, 1),
+                mean_repair_time=spread(-1, 2),
+                unit_cost=spread(0, 4),
+                max_stock_level=(level := rng.randint(1, 2000)),
+                stock_on_hand=rng.choice([0, 0, rng.randint(0, min(level, 30))]),
+            )
+            for j in range(rng.randint(1, 30))
+        ]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=rng.randint(1, 4), application_share=rng.choice([1.0, spread(-1, 0)]))
+            for item in items
+            for kind in subtypes
+            if kind is subtypes[0] or rng.random() < 0.5
+        ]
+        return p.model_copy(update={"items": items, "subtypes": subtypes, "applications": applications, "cost_cap": spread(1, 6)})
     if name == "depot_multi_base_single_lru":
         bases = [Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7)) for j in range(rng.randint(1, 12))]
         return p.model_copy(
@@ -353,12 +493,20 @@ def random_variants(name: str, p: BaseModel) -> list[Variant]:
     return variants
 
 
+# models whose `work` bounds their precompute and postcheck too, not only the core table
+CHECKS_IN_WORK = {MODEL_8}
+
+
 def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
     spec = get_model(name)
     timings = []
     for _ in range(3):
         start = time.perf_counter()
-        spec.core_table(params, raised_precision=raised)
+        if name in CHECKS_IN_WORK:
+            spec.precompute(None, params, raised_precision=raised)
+        table = spec.core_table(params, raised_precision=raised)
+        if name in CHECKS_IN_WORK:
+            spec.postcheck(params, table, raised_precision=raised)
         timings.append(time.perf_counter() - start)
     return min(timings)
 
@@ -392,7 +540,7 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
     params = spec.resolve(spec.example)
     bounded = name in ("single_base_single_lru", "finite_fleet_repair_channels")
     update = {"max_stock_level": 10**200} if bounded else {"cost_cap": 1e200}
-    if name == "single_base_multi_lru":
+    if name in ("single_base_multi_lru", MODEL_8):
         update["items"] = [item.model_copy(update={"max_stock_level": 10**200}) for item in params.items]
 
     start = time.perf_counter()
@@ -406,15 +554,21 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
 @pytest.mark.parametrize("fleet", [int(1e155), 10**400])
 def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
     spec = get_model(name)
-    params = spec.resolve(spec.example).model_copy(update={"number_of_systems": fleet})
+    params = spec.resolve(spec.example)
+    if name == MODEL_8:
+        # Model 8's fleet is its subtypes' aircraft
+        subtypes = [params.subtypes[0].model_copy(update={"number_of_systems": fleet}), *params.subtypes[1:]]
+        params = params.model_copy(update={"subtypes": subtypes})
+    else:
+        params = params.model_copy(update={"number_of_systems": fleet})
 
     start = time.perf_counter()
     work = spec.work(params)
 
     assert time.perf_counter() - start < 0.1
     assert not math.isnan(work)
-    # Models 2 and 6 do not run their tables further for a fleet
-    if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral"):
+    # Models 2, 6 and 8 do not run their tables further for a fleet
+    if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
         assert work >= 1e154
 
 
@@ -424,6 +578,7 @@ SHEETS = {
     "depot_multi_base_single_lru_lateral": ("bases", "base_name"),
     "single_base_single_lru_multi_sru": ("srus", "sru_name"),
     "depot_multi_base_single_lru_multi_sru": ("srus", "sru_name"),
+    MODEL_8: ("items", "item_name"),
 }
 
 
@@ -533,6 +688,7 @@ ABSURD = {
     "depot_multi_base_single_lru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
     "depot_multi_base_single_lru_lateral": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
     "single_base_single_lru_multi_sru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}, {"srus": TINY}],
+    MODEL_8: [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
     "depot_multi_base_single_lru_multi_sru": [
         {"cost_cap": 1.7e308},
         {"depot_unit_cost": TINY},

@@ -42,7 +42,7 @@ model's README documents them.
 elementary steps computing the core table takes, in one unit for every
 model: a row of Model 1's recursion in double precision. Each model counts
 what its computation can at most do and weighs each count by a constant
-measured on one machine. Models 1 to 4, 6 and 7 count from the input alone,
+measured on one machine. Models 1 to 4 and 6 to 8 count from the input alone,
 in closed form. Model 5 may compute the first two of its three steps, as its
 `table_rows` does, and only where a bound on them is at most 2,000,000
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
@@ -58,7 +58,8 @@ for Model 1 at 20,000 to 100,000 systems and 2.2 for Model 3 at 400), up
 to about 6 times for Model 2, up to about 15 times for Model 4 (2.3 to 5.6
 on its timing inputs, all with a fleet, 8 on one built to leave residue),
 about 1 to 4.5 times for Model 7 (about 0.6 for large fleets with many base
-channels and few spares), and for Model 5 about 2.4 to 6 times on its
+channels and few spares), about 0.8 to 24 times for Model 8 (both ends at
+raised precision: the least with many applications at 1 level), and for Model 5 about 2.4 to 6 times on its
 timing inputs, all with a fleet of 36 to 300 (0.55 in that separate
 measurement), where its `work` computes those two steps (usually taking
 under a quarter of the run, at worst about all of it), and 32 to 240
@@ -66,6 +67,17 @@ times on the two timing inputs where it does not, both with a fleet of
 36 (29 and 149 without one: the availability's cost is counted at every
 point Step 3 could reach). It is `inf` for an input too
 large to count in a float, never NaN.
+
+Model 8's `work` bounds its `precompute` and `postcheck` as well as its
+core table: they compute the items' tables again, run Model 1's
+`postcheck` on each and compute every application's use factor and
+slots, and the three together took up to about 3.2 microseconds a unit
+(at raised precision on 1,000 applications at 1 level),
+inputs of thousands of applications at few stock levels included. It
+counts at raised precision whenever the run is computed there, asked or
+not (`runs_in_decimal`), and there each term's Decimal logarithms (the
+availability is carried in logarithms), up to about 280 microseconds a
+term. The other models' checks are not counted.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
 (stage, item, finding, decision, level):
@@ -194,7 +206,9 @@ steps of an allocation by total expected backorders, not every stock.
   `prod_j (1 - EBO_j(s_j) / (N * Z_j)) ** Z_j` over the items j, with
   `N = number_of_systems` and `Z_j = 1`, one unit of every item on every
   system (`logistics_optim.availability.aircraft_availability`, which
-  takes other `Z_j` too).
+  takes other `Z_j` too). The product is carried as a sum of logarithms,
+  `sum_j Z_j * ln(1 - EBO_j / (N * Z_j))` (`log_aircraft_availability`),
+  exponentiated once per row.
   - It assumes each item's backorders are spread at random over the
     systems, independently of the other items' (the items' pipelines are
     independent), and that no part is moved from one system to another
@@ -214,6 +228,16 @@ steps of an allocation by total expected backorders, not every stock.
   always has the column. It is `1 - expected_backorders / number_of_systems`,
   as in Model 6, and there it is exactly the expected share of systems operating:
   the fleet is finite, so the backorders never exceed the systems.
+- **Model 8** is the Aircraft Availability Model itself: its availability
+  is the same product as Model 2's, carried in logarithms
+  (`logistics_optim.availability.log_component_availability`,
+  of which `log_aircraft_availability` is the case of every item on every
+  system), over subtypes, quantities per aircraft and application shares,
+  and its shopping list buys by that availability per dollar, so a
+  target's basket is the cheapest of the list's steps reaching it. Its
+  fleet is the subtypes' aircraft, always given, so its table always has
+  the column. Where an item's backorders at its stock on hand exceed its
+  installed units, the model is refused rather than given NaN.
 
 ## Filling in a workbook by hand
 
@@ -238,8 +262,9 @@ one per sheet (no file I/O — read and write the frames however you like):
 
 A `list` field of the raw input becomes a sheet with one row per element
 (Model 2: `items`; Models 3 and 6: `items`, `bases`; Model 4: `items`, `srus`;
-Model 5: `items`, `bases`, `srus`); the remaining fields are the columns of
-a single-row sheet (Models 1 and 7: `items`, Models 2 to 6: `settings`). A sheet that lists the same
+Model 5: `items`, `bases`, `srus`; Model 8: `items`, `subtypes`,
+`applications`); the remaining fields are the columns of
+a single-row sheet (Models 1 and 7: `items`, Models 2 to 6 and 8: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
 schema defaults; sheet and column names are matched ignoring case and
