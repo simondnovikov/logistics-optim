@@ -293,9 +293,18 @@ LRU) over `cost_cap` is within it (`cost_cap_allowance(params)`).
   computes `base_tables` again with N more rows than the largest stock at
   each base there, takes each base's backorder distribution at the row's
   stock from the Poisson table's `p` and `shortage_prob`, and convolves
-  them, the bases taken as independent, as METRIC takes their pipelines
-  (Model 3's `systems_down`, with
-  `logistics_optim.availability.fleet_systems_down`). A `Series` in the
+  them (Model 3's `systems_down`, with
+  `logistics_optim.availability.fleet_systems_down`). METRIC gives only
+  each base's own distribution; taking the bases as independent is this
+  package's assumption, made because the share of systems up needs their
+  joint distribution and the source does not define it. The bases are
+  positively correlated through the depot's backorders, so independence
+  understates the total's spread, and the column understates the share of
+  systems up compared with the same marginals joined by their
+  correlation. That holds only relative to the model's own marginals, so
+  the column is no bound on the true share: the marginals' own error in
+  EBO can put it above (see the package README's Availability section).
+  A `Series` in the
   run's arithmetic: `Decimal`s at raised precision. The bases' own fleet
   sizes are not kept after `resolve()`, so a base's backorder may count
   against a system of another base; per base the share of systems up

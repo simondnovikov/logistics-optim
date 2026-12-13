@@ -154,8 +154,17 @@ sum.
   the row's base stock from its `p` and `shortage_prob`
   (`logistics_optim.availability.backorder_distribution`: whichever
   distribution the approximation took, Poisson, negative binomial or
-  empty), and convolves them, the bases taken as independent
-  (`total_backorder_distribution`, `fleet_systems_down`). A `Series` in
+  empty), and convolves them (`total_backorder_distribution`,
+  `fleet_systems_down`). The approximation gives only each base's own
+  distribution; taking the bases as independent is this package's
+  assumption, made because the share of systems up needs their joint
+  distribution and the source does not define it. The bases are
+  positively correlated through the depot's backorders, so independence
+  understates the total's spread, and the column understates the share of
+  systems up compared with the same marginals joined by their correlation.
+  That holds only relative to the model's own marginals, so the column is
+  no bound on the true share: the marginals' own error in EBO can put it
+  above (see the package README's Availability section). A `Series` in
   the run's arithmetic: `Decimal`s at raised precision. The bases' own
   fleet sizes are not kept after `resolve()`, so a base's backorder may
   count against a system of another base; per base the share of systems

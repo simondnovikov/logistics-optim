@@ -760,9 +760,11 @@ def systems_down(
     backorders added up (5.6) and N = `number_of_systems`, the whole fleet:
     each base's backorders from its Poisson pipeline given the row's
     EBO_00 (`base_tables`, tabulated N stock levels further than the row's
-    largest stock at that base), the bases taken as independent, as METRIC
-    takes their pipelines (`fleet_systems_down`). In the arithmetic of the
-    run (`Decimal`s at raised precision)."""
+    largest stock at that base), the bases taken as independent
+    (`fleet_systems_down`): this package's assumption, as METRIC gives no
+    joint distribution of the bases; it understates the share up against
+    the same marginals with their correlation. In the arithmetic of the run
+    (`Decimal`s at raised precision)."""
     fleet = params.number_of_systems
     columns = [f"stock_level_{base.base_name}" for base in params.bases]
     down = pd.Series(None, index=table.index, dtype=object)

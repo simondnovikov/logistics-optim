@@ -117,11 +117,20 @@ steps of an allocation by total expected backorders, not every stock.
     `fleet_systems_down`): each base's from the distribution the model
     takes for its pipeline at the row's depot stock (Poisson, or negative
     binomial under Model 3's VARI-METRIC). The approximation gives each
-    base's distribution and nothing of their joint one, so the bases are
-    taken as independent, as METRIC takes their pipelines. Through the
-    depot's backorders they are in fact positively correlated, so the
-    total's spread, and with it `E[(B - N)+]`, is understated where it
-    matters: at rows whose backorders come near the fleet. Every
+    base's distribution and says nothing of their joint one; the share of
+    systems up needs the joint one, and the source does not define it.
+    Taking the bases as independent is this package's own assumption, not
+    the approximation's. Through the depot's backorders the bases are
+    positively correlated, so independence understates the total's spread,
+    and with it `E[(B - N)+]`: compared with the same marginals joined by
+    their correlation, the column understates the share of systems up,
+    most at rows whose backorders come near the fleet. That direction holds
+    only relative to the model's own marginals, which are themselves
+    approximate, so the column is not a bound on the true share: against
+    an exact joint distribution (two bases, depot backorders split
+    binomially, Poisson transit) it was 0.06 below to 0.003 above it under
+    VARI-METRIC and 0.11 below to 0.045 above under METRIC, the values
+    above coming from the marginals' own error in EBO. Every
     probability is cut at N - 1, which leaves those entries exact. The bases' tables are computed again for each depot
     stock in the result, N rows longer, so the cost is N more rows of each
     base's table and up to N x N products for each base after the first and
