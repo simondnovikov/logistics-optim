@@ -463,21 +463,25 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
     names = list(item_tables)
     values = [table[columns].to_numpy() for table in item_tables.values()]
     gains = [_log_gains(value) for value in values]
-    # where any item is in decimal, the logarithms stay decimal up to each exp; a
-    # double item's convert exactly
+    # where any item is in decimal, the logarithms stay decimal up to each exp: a double
+    # item's table stays in doubles, and only its current row is converted (exactly)
     in_decimal = any(value.dtype == object for value in values)
-    logs = [_decimals(value) if in_decimal else value.astype(float) for value in values]
+    logs = [value if value.dtype == object else value.astype(float) for value in values]
+
+    def row(log: np.ndarray, level: int) -> np.ndarray:
+        return _decimals(log[level : level + 1])[0] if in_decimal else log[level]
+
     ebos = [table["expected_backorders"].to_numpy(dtype=float) for table in item_tables.values()]
     costs = np.array([float(table["unit_cost"].iloc[0]) for table in item_tables.values()])
-    log_costs = [Decimal(cost).ln() if in_decimal else math.log(cost) for cost in costs]
     tops = np.array([len(table) - 1 for table in item_tables.values()])
 
     with localcontext(decimal_context()):
+        log_costs = [Decimal(cost).ln() if in_decimal else math.log(cost) for cost in costs]
         stock = np.zeros(len(names), dtype=int)
         current = np.array([ebo[0] for ebo in ebos])
         # each item's logarithms at its current stock, summed afresh at every step: a
         # running sum would keep the rounding of its largest terms long after they are gone
-        log_rows = np.array([log[0] for log in logs])
+        log_rows = np.array([row(log, 0) for log in logs])
         # ln Pr(NMCS <= D) for D = 0..NAC
         log_at_most = log_rows.sum(axis=0)
         log_gains = np.array([gain[0] if len(gain) else np.zeros(len(columns)) for gain in gains])
@@ -503,7 +507,7 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
 
             log = logs[choice]
             stock[choice] += 1
-            log_rows[choice] = log[stock[choice]]
+            log_rows[choice] = row(log, stock[choice])
             log_at_most = log_rows.sum(axis=0)
             current[choice] = ebos[choice][stock[choice]]
             if stock[choice] < tops[choice]:
@@ -664,8 +668,8 @@ def _item_checks(params: Params, item: LRUItem, means: dict[str, float], *, rais
     )
     mean = _total(means)
     in_decimal = (
-        f"Its tables are computed in {DECIMAL_DIGITS}-digit decimal arithmetic; the expected backorders and "
-        "the logarithms of its confidences are rounded to doubles for the shopping list."
+        f"Its tables are computed in {DECIMAL_DIGITS}-digit decimal arithmetic. The shopping list keeps the "
+        "logarithms of its confidences in decimal up to each exp, and rounds its expected backorders to doubles."
     )
     if mean > RAISED_PRECISION_ABOVE:
         precision = Check(
@@ -807,7 +811,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 "info",
             )
         )
-    overflow = np.isinf(scaled.astype(float))
+    overflow = np.isposinf(scaled.astype(float))
     if overflow.any():
         checks.append(
             Check(
@@ -817,8 +821,8 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 f"{len(table) - 1} steps, the first at step {overflow.idxmax()}: a unit cost is that much smaller "
                 "than the benefit of its spare.",
                 "Those items' ratios are all infinite there, so the list buys the first of them listed, whichever "
-                "is best. Give unit_cost in a larger unit (thousands, say): every ratio is divided by the same "
-                "factor, so the ranking is the source's and the ratios are representable.",
+                "is best. Give unit_cost and cost_cap in a larger unit (thousands, say): every ratio is divided "
+                "by the same factor, so the ranking is the source's and the ratios are representable.",
                 "warning",
             )
         )

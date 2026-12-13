@@ -228,7 +228,9 @@ def model_9(p: BaseModel) -> list[Variant]:
         ("300 items, 300 daily periods", long_program(300, 300), False),
         ("one item, 10,000 daily periods", long_program(1, 10_000), False),
         ("900 items, one period", long_program(900, 1), False),
-        # few rows per item and many values of D: the shopping list's fixed costs per item and D
+        # few rows per item and many values of D: the shopping list's fixed costs per item and D.
+        # These four and the decimal one below set the low end of the range the README states; they
+        # pass the 7 microseconds without the decimal terms too, so they guard the range, not the terms
         ("one item of no stock, 5,000 systems", p.model_copy(update={"items": shallow(1, 0), "number_of_systems": 5_000}), False),
         ("60 items of no stock, 300 systems", p.model_copy(update={"items": shallow(60, 0), "number_of_systems": 300}), False),
         (

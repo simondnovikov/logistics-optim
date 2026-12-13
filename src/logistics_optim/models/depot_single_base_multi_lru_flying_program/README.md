@@ -174,7 +174,7 @@ failures per flying hour x flying hours of day k x quantity per system:
       positive, and the first item listed is bought; `inf` where a unit
       cost is so small that the ratio is beyond the largest double, the
       first such item listed bought and a warning suggesting a larger
-      unit of cost;
+      unit of cost and cost cap;
     - `cumulative_cost`;
     - `expected_backorders` — the items' expected backorders at the base,
       added up;
@@ -216,12 +216,12 @@ failures per flying hour x flying hours of day k x quantity per system:
   `DECIMAL_BENEFIT_WORK` (0.2) per item and value of D more, for at most
   Model 2's `allocation_steps` steps; the flying program's running totals
   cost `PERIOD_WORK` (2) per period, once. At `tests/test_work.py`'s 2.5
-  microseconds a unit, the bound came to 1.4 to 4.5 times the measured
+  microseconds a unit, the bound came to 1.4 to 4.9 times the measured
   runs of its 18 shapes: 1.4 for one item in decimal, 100 deep, at 30
   systems (its logarithms the slowest), 2.2 to 2.5 for long programs, 900
   items and items of few rows at hundreds or thousands of systems,
   2.6 to 3.1 for the example and its larger copies, 4.4 for deep items
-  at raised precision, and 4.5 for one item over
+  at raised precision, and 4.5 to 4.9 for one item over
   10,000 periods. The work grows
   with the square of the items' `max_stock_level`, with their number
   times the fleet size, and with the number of periods.
@@ -290,6 +290,10 @@ for each of:
   `max_stock_level` hold the systems down), their next spare's split
   lowers a confidence, or the probability of at most N systems down is 0
   in the arithmetic. In doubles it suggests raised precision.
+- steps where `scaled_marginal_value` is `inf`: a unit cost so small
+  that the ratio is beyond the largest double, where the first such item
+  listed is bought. It suggests giving `unit_cost` and `cost_cap` in a
+  larger unit.
 
 When it finds none of these, availability below 0 aside, it starts with
 `logistics_optim.availability.in_range_check`'s `info` check. It adds an

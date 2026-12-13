@@ -1,6 +1,6 @@
 import itertools
 import math
-from decimal import Decimal
+from decimal import Context, Decimal, Inexact, localcontext
 
 import pandas as pd
 import pytest
@@ -38,6 +38,7 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program.plots imp
     plot_efficient_curve,
     plot_stock_levels_by_item,
 )
+from logistics_optim.models.single_base_single_lru.compute import decimal_context
 from logistics_optim.registry import get_model
 from logistics_optim.tabular import TabularInputError
 
@@ -516,6 +517,28 @@ def test_marginal_value_is_formed_in_logarithms_where_the_ranked_ratio_is_beyond
     assert table.loc[1, "marginal_value"] == pytest.approx(2 * math.exp(-100) / 1e-310, rel=1e-12)
     (overflow,) = [check for check in postcheck(params, table) if check.finding.startswith("The best benefit")]
     assert overflow.level == "warning" and "step 1" in overflow.finding and "larger unit" in overflow.decision
+
+
+def test_marginal_value_at_raised_precision_is_its_decimal_logarithm_exponentiated_once():
+    """2 exp(L) with L = -700.123456789012345678901234567: rounding L to a
+    double first would be about 9e-14 off."""
+    log_largest = Decimal("-700.123456789012345678901234567")
+    tables = one_item_table([[log_largest] * 2, [log_largest + 1] * 2])
+    with localcontext(decimal_context()):
+        expected = float(2 * log_largest.exp())
+
+    assert shopping_list(tables, 1, 10.0).loc[1, "marginal_value"] == pytest.approx(expected, rel=1e-15)
+
+
+def test_the_shopping_list_does_not_depend_on_the_callers_decimal_context():
+    params = small()
+    tables = item_tables(params, raised_precision=True)
+    tables["a"] = tables["a"].assign(unit_cost=3.7)
+    expected = shopping_list(tables, params.number_of_systems, params.cost_cap)
+    with localcontext(Context(prec=3, traps=[Inexact])):
+        table = shopping_list(tables, params.number_of_systems, params.cost_cap)
+
+    pd.testing.assert_frame_equal(table, expected)
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])

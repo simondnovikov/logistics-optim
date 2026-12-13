@@ -56,7 +56,7 @@ bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6, up
 to about 6 times for Model 2, up to about 15 times for Model 4, and for
 Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
-and up to about 140 times where it does not; for Model 9 about 2 to 5 times, long flying programs and many items included. It is `inf` for an input too
+and up to about 140 times where it does not; for Model 9 about 1.4 to 5 times, long flying programs, many items and decimal items included. It is `inf` for an input too
 large to count in a float, never NaN.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
