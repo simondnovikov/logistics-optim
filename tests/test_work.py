@@ -244,6 +244,12 @@ def model_8(p: BaseModel) -> list[Variant]:
         ]
         return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": 1e9})
 
+    def unused(count: int, subtypes: int, cost_cap: float) -> BaseModel:
+        items = [Item(item_name=f"u{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=3) for i in range(count)]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=2) for k in range(subtypes)]
+        applications = [Application(item_name=item.item_name, subtype_name="s0", qpa=1, application_share=1.0) for item in items]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": cost_cap})
+
     def applied(empty: float, subtypes: int, max_stock_level: int, count: int = 1, share: float = 1.0) -> BaseModel:
         # one aircraft per subtype, every item once on each, a share `empty` of its slots empty at stock 0
         items = [
@@ -273,6 +279,10 @@ def model_8(p: BaseModel) -> list[Variant]:
         ("1 flown item on 3000 subtypes, nothing to buy", flown(1, 3000, 0), False),
         ("2 flown items on 500 subtypes, on a share", flown(2, 500, 0, share=0.3), False),
         ("30 flown items on 30 subtypes, 1 level", flown(30, 30, 1), True),
+        # many subtypes no item is on: the passes over the subtypes, and postcheck's check of items never bought
+        ("1 item, 20000 subtypes without it", unused(1, 20_000, 1e9), False),
+        ("300 items never bought, 5000 subtypes without them", unused(300, 5_000, 0.5), False),
+        ("300 items never bought, 5000 subtypes without them, raised precision", unused(300, 5_000, 0.5), True),
         ("4 items", scaled(4, 50).model_copy(update={"cost_cap": 3e8}), False),
         ("40 items", scaled(40, 10).model_copy(update={"cost_cap": 5e7}), False),
         ("raised precision", scaled(4, 20).model_copy(update={"cost_cap": 3e7}), True),

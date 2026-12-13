@@ -128,8 +128,9 @@ keeps its digits.
   installed on. An item on every aircraft of one subtype keeps its
   component's logarithm. Otherwise the mean is `1 + s`, s the weighted
   sum of `exp(l) - 1` over its subtypes' logarithms l, taken as `ln(1 +
-  s)` while s > -1/2 and as the logarithm of the weighted sum of `exp(l)`
-  below, so that it keeps its digits near 1 and near 0.
+  s)` while s > -1/2 and below as the logarithm of the weighted sum of
+  `exp(l)`, a log-sum-exp, so that it keeps its digits near 1 and near 0
+  and its value where that sum is below the smallest double.
 - `log_availability_rate(log_component_availabilities)` — equation
   (2.5) in logarithms: their sum.
 - `item_tables(params, *, raised_precision=False)` — Model 1's
@@ -185,10 +186,12 @@ keeps its digits.
   unit on the core table, `precompute` and `postcheck` together (the last
   two compute item tables again), at the precision the run uses
   (`runs_in_decimal`): `RUN_WORK` (1,000), per application
-  `APPLICATION_RUN_WORK` (30, its use factor, slots and postcheck in all three), per
+  `APPLICATION_RUN_WORK` (30, its use factor, slots and postcheck in all
+  three), per subtype `SUBTYPE_WORK` (3, the passes over the subtypes), per
   item `ITEM_CHECK_WORK` (1,000, its Model 1 postcheck) and Model 1's
-  `table_work` three times (up to `max_stock_level` twice, up to
-  `stock_on_hand` once), per stock level from the stock on hand
+  `table_work` four times (up to `max_stock_level` twice, up to
+  `stock_on_hand` twice: precompute's, and postcheck's for an item it
+  never bought), per stock level from the stock on hand
   `LEVEL_WORK` (3) plus `APPLICATION_WORK`
   (0.5) per subtype the item is on (`DECIMAL_TIMES`, 30, times that at
   raised precision, and there `DECIMAL_LOG_WORK`, 100, more per subtype:

@@ -276,6 +276,32 @@ def test_an_item_whose_availability_rounds_to_0_at_every_stock_level_is_reported
     assert not [c for c in postcheck(params, raised, raised_precision=True) if "any stock level" in c.finding]
 
 
+def test_an_average_over_subtypes_below_the_smallest_double_keeps_its_logarithm():
+    # 90% of a's slots empty on both subtypes, qpa 330 and 2000: ln q is about -761, past what exp holds in doubles
+    items = [
+        Item(item_name="a", arrival_rate=0.9 * 11650, mean_repair_time=1.0, unit_cost=1000.0, max_stock_level=120),
+        Item(item_name="b", arrival_rate=5.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=20),
+    ]
+    params = AircraftAvailabilityInput(
+        items=items,
+        subtypes=[Subtype(subtype_name="A", number_of_systems=5), Subtype(subtype_name="B", number_of_systems=5)],
+        applications=[
+            Application(item_name="a", subtype_name="A", qpa=330, application_share=1.0),
+            Application(item_name="a", subtype_name="B", qpa=2000, application_share=1.0),
+            Application(item_name="b", subtype_name="A", qpa=1, application_share=1.0),
+            Application(item_name="b", subtype_name="B", qpa=1, application_share=1.0),
+        ],
+        cost_cap=30_000,
+    )
+    table = analytic_shopping_list(params)
+    raised = analytic_shopping_list(params, raised_precision=True)
+    assert table["log_availability"].iloc[0] == pytest.approx(float(raised["log_availability"].iloc[0]), rel=1e-12)
+    assert table["log_availability"].iloc[0] < -745
+    columns = ["item_purchased", "units_purchased", "stock_level_a", "stock_level_b"]
+    pd.testing.assert_frame_equal(table[columns], raised[columns])
+    assert not [c for c in precompute(None, params) if "no availability" in c.finding]
+
+
 def test_a_gain_that_rounds_to_0_is_reported():
     # with 1e308 installed units the share of slots empty underflows in doubles; the gain is exactly 0 from step 18
     items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=30)]
