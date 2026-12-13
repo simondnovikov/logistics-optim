@@ -53,8 +53,8 @@ and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6, up
-to about 6 times for Model 2, up to about 15 times for Model 4, about 1.2
-to 2.4 times for Model 7, and for Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
+to about 6 times for Model 2, up to about 15 times for Model 4, about 0.9
+to 4.5 times for Model 7, and for Model 5 about 1.2 to 4 times (0.55 in that separate measurement) where its `work` computes those two steps
 (usually taking under a quarter of the run, at worst about all of it),
 and up to about 140 times where it does not. It is `inf` for an input too
 large to count in a float, never NaN.

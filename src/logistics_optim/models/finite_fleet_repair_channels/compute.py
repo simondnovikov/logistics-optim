@@ -74,6 +74,18 @@ def _log_factors(log_x: float, channels: int, log_factorial: np.ndarray) -> np.n
     return powers - log_a
 
 
+def _log_base_factors(log_x: float, first: int, last: int, log_factorial: np.ndarray) -> np.ndarray:
+    """`_log_factors` for every number of channels from `first` to `last`
+    at once, one row each: the same values in a few array operations."""
+    channels = np.arange(first, last + 1)[:, None]
+    n = np.arange(len(log_factorial))[None, :]
+    log_channels = np.array([math.log(c) for c in range(first, last + 1)])[:, None]
+    log_a = np.where(n < channels, log_factorial[n], log_factorial[channels] + (n - channels) * log_channels)
+    with np.errstate(invalid="ignore"):
+        powers = np.where(n == 0, 0.0, n * log_x)
+    return powers - log_a
+
+
 def _decimal_factors(x: Decimal, channels: int, n_max: int) -> list[Decimal]:
     """x^n / A(n) for n = 0..n_max, A from equation (5): A(n) / A(n - 1) is
     n up to the number of channels and the number of channels above."""
@@ -140,7 +152,7 @@ def _log_sums(
             per_block = max(1, BLOCK_SIZE // ((n_max + 1) * (last - first)))
             for low in range(0, base_channels, per_block):
                 high = min(low + per_block, base_channels)
-                log_base = np.stack([_log_factors(log_x["B"], c, log_factorial) for c in range(low + 1, high + 1)])
+                log_base = _log_base_factors(log_x["B"], low + 1, high, log_factorial)
                 for key in log_weights:
                     terms = log_base[:, :, None] + up_depot[key][index][None, :, :]
                     sums[key][first:last, low:high, depot_channel - 1] = _logsumexp(terms, axis=1).T
@@ -416,7 +428,9 @@ def table_rows(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool
 LOG_TERM_WORK = 0.012
 DECIMAL_TERM_WORK = 0.2
 DESIGN_WORK = 0.5
-# each pair of channel numbers costs a few numpy calls, whatever its terms
+# each number of depot channels, and each pair of numbers of base and depot
+# channels, costs a few array operations, however few its terms
+DEPOT_CHANNEL_WORK = 160.0
 CHANNEL_PAIR_WORK = 12.0
 RUN_WORK = 2000.0
 
@@ -438,14 +452,19 @@ def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = Fal
     elementary steps `analytic_efficient_designs(params,
     raised_precision=raised_precision)` takes, known without running it:
     `sum_terms` at `LOG_TERM_WORK`, or at `DECIMAL_TERM_WORK` at raised
-    precision, `DESIGN_WORK` per design of the box, and
-    `CHANNEL_PAIR_WORK` per pair of numbers of base and depot channels."""
+    precision, `DESIGN_WORK` per design of the box, `DEPOT_CHANNEL_WORK`
+    per number of depot channels and `CHANNEL_PAIR_WORK` per pair of
+    numbers of base and depot channels."""
     per_term = DECIMAL_TERM_WORK if raised_precision else LOG_TERM_WORK
     designs = as_work(table_rows(params))
     _, base_max, depot_max = box(params)
     pairs = as_work(base_max) * as_work(depot_max)
     return finite_or_inf(
-        RUN_WORK + per_term * sum_terms(params) + DESIGN_WORK * designs + CHANNEL_PAIR_WORK * pairs
+        RUN_WORK
+        + per_term * sum_terms(params)
+        + DESIGN_WORK * designs
+        + DEPOT_CHANNEL_WORK * as_work(depot_max)
+        + CHANNEL_PAIR_WORK * pairs
     )
 
 

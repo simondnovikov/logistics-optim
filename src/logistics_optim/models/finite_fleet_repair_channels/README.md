@@ -155,10 +155,13 @@ the code implements are the source's; this file only names them.
     `box`: three distinct sums per design, the two halves of the
     normalizing constant and the backorders) at `LOG_TERM_WORK`
     (0.012), or `DECIMAL_TERM_WORK` (0.2) at raised precision, plus `DESIGN_WORK`
-    (0.5) per design, `CHANNEL_PAIR_WORK` (12) per pair of numbers of base
-    and depot channels (each costs a few array operations, however few its
-    terms) and `RUN_WORK` (2,000). Measured runs took 1.2 to 2.4 times less
-    than it allows.
+    (0.5) per design, `DEPOT_CHANNEL_WORK` (160) per number of depot
+    channels and `CHANNEL_PAIR_WORK` (12) per pair of numbers of base and
+    depot channels (each costs a few array operations, however few its
+    terms), and `RUN_WORK` (2,000). At 2.5 microseconds a unit, measured
+    runs took 0.9 to 4.5 times less than it allows: the least where there
+    are many base channels, one depot channel and few spares, the most
+    for square boxes without spares.
   - `precompute(raw, params, *, raised_precision=False)` — the raw input's
     `precompute_checks()` when there is a raw input; the `x` used, and when
     `share_to_base_repair` is 0 why it is not the source's (the base's
