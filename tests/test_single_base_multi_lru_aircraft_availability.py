@@ -32,6 +32,7 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability import (
     postcheck,
     precompute,
     resolve,
+    runs_in_decimal,
     table_rows,
     use_factors,
     work,
@@ -265,18 +266,47 @@ def test_use_factors_of_hours_beyond_the_range_of_doubles_are_computed(sizes_and
         assert row["availability"] == pytest.approx(product_formula(params, stock_of(row)), rel=1e-12)
 
 
-def test_a_use_factor_below_the_range_of_doubles_is_refused_in_doubles_only():
-    # 2e-400 on the subtype that barely flies
-    params = two_subtypes((1, 1e-200), (1, 1e200), arrival_rate=0.01)
+def beyond_double_range() -> list[AircraftAvailabilityInput]:
+    # a factor of 2e-400 on the subtype that barely flies, and one of 1e309 on an aircraft that carries
+    # the item on a 5e-324 share of it
+    below = two_subtypes((1, 1e-200), (1, 1e200), arrival_rate=0.01)
+    above = AircraftAvailabilityInput(
+        items=[
+            Item(item_name="a", arrival_rate=1e-150, mean_repair_time=1e-150, unit_cost=1.0, max_stock_level=3, demand_per_flying_hour=True),
+            Item(item_name="b", arrival_rate=1.0, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=20),
+        ],
+        subtypes=[
+            Subtype(subtype_name="s", number_of_systems=1, utilization_per_system=1e308),
+            Subtype(subtype_name="t", number_of_systems=10**12, utilization_per_system=0.1),
+        ],
+        applications=[
+            Application(item_name="a", subtype_name="s", qpa=1, application_share=5e-324),
+            Application(item_name="a", subtype_name="t", qpa=1, application_share=1.0),
+            Application(item_name="b", subtype_name="t", qpa=1, application_share=1.0),
+        ],
+        cost_cap=10.0,
+    )
+    return [below, above]
 
-    with pytest.raises(ValueError, match="a on s: 0"):
-        precompute(None, params)
-    with pytest.raises(ValueError, match="use factors"):
-        analytic_shopping_list(params)
-    assert use_factors(params, in_decimal=True)["a", "s"] > 0
-    table = analytic_shopping_list(params, raised_precision=True)
-    assert table["availability"].iloc[-1] > table["availability"].iloc[0] > 0
 
+@pytest.mark.parametrize("params", beyond_double_range(), ids=["2e-400", "1e309"])
+def test_use_factors_beyond_the_range_of_doubles_run_at_raised_precision(params):
+    exact = use_factors(params, in_decimal=True)
+    with pytest.raises(ValueError, match="beyond the range of doubles"):
+        use_factors(params)
+    assert runs_in_decimal(params)
+
+    checks = precompute(None, params)
+    (warning,) = [c for c in checks if c.level == "warning"]
+    assert "a on s" in warning.finding and "computed at raised precision" in warning.decision
+    assert "Raised precision was requested." not in [c.finding for c in checks]
+    table = analytic_shopping_list(params)
+    pd.testing.assert_frame_equal(table, analytic_shopping_list(params, raised_precision=True))
+    assert not [c for c in postcheck(params, table) if c.level == "warning"]
+    assert work(params) == work(params, raised_precision=True)
+    # the record states the factors as computed, not rounded to doubles
+    (use,) = [c for c in checks if "use factors, equation 2.3" in c.decision]
+    assert f"to {max(exact.values()).normalize():.6g}" in use.decision
 
 def test_an_item_with_any_flying_hour_path_has_use_factors_whichever_path_gives_its_rate():
     flown = resolve(EXAMPLE)

@@ -217,8 +217,25 @@ def model_8(p: BaseModel) -> list[Variant]:
             "applications": [Application(item_name=i.item_name, subtype_name="s", qpa=1, application_share=1.0) for i in stocked],
         }
     )
+    def flown(count: int, subtypes: int, max_stock_level: int, share: float = 1.0) -> BaseModel:
+        items = [
+            Item(item_name=f"f{i}", arrival_rate=0.001, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=max_stock_level, demand_per_flying_hour=True)
+            for i in range(count)
+        ]
+        kinds = [Subtype(subtype_name=f"s{k}", number_of_systems=1, utilization_per_system=1.0 + k) for k in range(subtypes)]
+        applications = [
+            Application(item_name=item.item_name, subtype_name=kind.subtype_name, qpa=1, application_share=share)
+            for item in items
+            for kind in kinds
+        ]
+        return p.model_copy(update={"items": items, "subtypes": kinds, "applications": applications, "cost_cap": 1e9})
+
     return [
         ("example", p, False),
+        # many applications per stock level: the use factors and the checks per application
+        ("1 flown item on 3000 subtypes, nothing to buy", flown(1, 3000, 0), False),
+        ("2 flown items on 500 subtypes, on a share", flown(2, 500, 0, share=0.3), False),
+        ("30 flown items on 30 subtypes, 1 level", flown(30, 30, 1), True),
         ("4 items", scaled(4, 50).model_copy(update={"cost_cap": 3e8}), False),
         ("40 items", scaled(40, 10).model_copy(update={"cost_cap": 5e7}), False),
         ("raised precision", scaled(4, 20).model_copy(update={"cost_cap": 3e7}), True),

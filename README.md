@@ -61,9 +61,12 @@ and up to about 140 times where it does not. It is `inf` for an input too
 large to count in a float, never NaN.
 
 Model 8's `work` bounds its `precompute` and `postcheck` as well as its
-core table: they compute the items' tables again and run Model 1's
-`postcheck` on each, and the three together took up to about 2.5
-microseconds a unit. The other models' checks are not counted.
+core table: they compute the items' tables again, run Model 1's
+`postcheck` on each and compute every application's use factor and
+slots, and the three together took up to about 2.3 microseconds a unit,
+inputs of thousands of applications at few stock levels included. It
+counts at raised precision whenever the run is computed there, asked or
+not (`runs_in_decimal`). The other models' checks are not counted.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
 (stage, item, finding, decision, level):

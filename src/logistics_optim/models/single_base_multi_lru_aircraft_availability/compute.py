@@ -8,7 +8,9 @@ from __future__ import annotations
 import heapq
 import itertools
 import math
+import sys
 from collections import defaultdict
+from dataclasses import replace
 from decimal import Decimal, localcontext
 from typing import Any
 
@@ -58,21 +60,9 @@ def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = Fal
     return installed
 
 
-def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[tuple[str, str], Any]:
-    """The use factor of equation (2.3) per (item, subtype) the item is
-    installed on. For an item with `demand_per_flying_hour`: the subtype's
-    `utilization_per_system` over the average utilization of the item's
-    installed units (weighted by how many are installed on each subtype),
-    so that the installed units' factors average 1. For any other item, 1:
-    its removals do not follow flying hours (equation (2.1)).
-
-    Computed in `Decimal`, where the sums of hours cannot overflow, and
-    rounded to doubles unless `in_decimal`. `ValueError` for a factor that
-    is not a finite positive double."""
+def _exact_use_factors(params: AircraftAvailabilityInput) -> dict[tuple[str, str], Decimal]:
     flown = {item.item_name for item in params.items if item.demand_per_flying_hour}
-    factors: dict[tuple[str, str], Any] = {
-        (a.item_name, a.subtype_name): Decimal(1) if in_decimal else 1.0 for a in params.applications
-    }
+    factors = {(a.item_name, a.subtype_name): Decimal(1) for a in params.applications}
     if not flown:
         return factors
     subtypes = {subtype.subtype_name: subtype for subtype in params.subtypes}
@@ -87,30 +77,80 @@ def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) 
                 hours[a.item_name] += units * Decimal(subtype.utilization_per_system)
         for a in params.applications:
             if a.item_name in flown:
-                exact = Decimal(subtypes[a.subtype_name].utilization_per_system) * installed[a.item_name] / hours[a.item_name]
-                factors[a.item_name, a.subtype_name] = exact if in_decimal else float(exact)
-    # in Decimal a ratio of positive hours is always finite and positive
-    unusable = [] if in_decimal else [(k, v) for k, v in factors.items() if not (math.isfinite(v) and v > 0)]
-    if unusable:
-        raise ValueError(
-            "The use factors (equation 2.3) must be finite and positive, and in double precision they are not for: "
-            + "; ".join(f"{name} on {subtype}: {value:g}" for (name, subtype), value in unusable)
-            + ". The subtypes' utilization_per_system differ too much to be represented as doubles; computing at "
-            "raised precision keeps them, or check utilization_per_system."
-        )
+                factors[a.item_name, a.subtype_name] = (
+                    Decimal(subtypes[a.subtype_name].utilization_per_system) * installed[a.item_name] / hours[a.item_name]
+                )
     return factors
 
 
+def _text(value: Any) -> str:
+    """`value` to 6 significant digits, a `Decimal` beyond the range of doubles included."""
+    return f"{value.normalize(decimal_context()):.6g}" if isinstance(value, Decimal) else f"{value:.6g}"
+
+
+def beyond_doubles(factors: dict[tuple[str, str], Decimal]) -> dict[tuple[str, str], Decimal]:
+    """The use factors that do not round to a normal, finite, positive double."""
+    return {key: value for key, value in factors.items() if not sys.float_info.min <= float(value) <= sys.float_info.max}
+
+
+def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[tuple[str, str], Any]:
+    """The use factor of equation (2.3) per (item, subtype) the item is
+    installed on. For an item with `demand_per_flying_hour`: the subtype's
+    `utilization_per_system` over the average utilization of the item's
+    installed units (weighted by how many are installed on each subtype),
+    so that the installed units' factors average 1. For any other item, 1:
+    its removals do not follow flying hours (equation (2.1)).
+
+    Computed in `Decimal`, where the sums of hours cannot overflow, and
+    rounded to doubles unless `in_decimal`. `ValueError` for doubles when
+    a factor is `beyond_doubles`: the model's own functions then compute
+    the run at raised precision (`runs_in_decimal`)."""
+    exact = _exact_use_factors(params)
+    if in_decimal:
+        return exact
+    unusable = beyond_doubles(exact)
+    if unusable:
+        raise ValueError(
+            "These use factors (equation 2.3) are beyond the range of doubles: "
+            + "; ".join(f"{name} on {subtype}: {_text(value)}" for (name, subtype), value in unusable.items())
+            + ". Take them with in_decimal=True."
+        )
+    return {key: float(value) for key, value in exact.items()}
+
+
+def runs_in_decimal(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> bool:
+    """Whether the run is computed at raised precision: when it is asked
+    for, or when a use factor is `beyond_doubles`."""
+    return raised_precision or bool(beyond_doubles(_exact_use_factors(params)))
+
+
+def _arithmetic(
+    params: AircraftAvailabilityInput, raised_precision: bool
+) -> tuple[bool, dict[str, Any], dict[tuple[str, str], Any], dict[tuple[str, str], Decimal]]:
+    """Once per call: whether the run is in `Decimal`, the installed units
+    and the use factors in that arithmetic, and the exact use factors."""
+    exact = _exact_use_factors(params)
+    in_decimal = raised_precision or bool(beyond_doubles(exact))
+    factors = exact if in_decimal else {key: float(value) for key, value in exact.items()}
+    return in_decimal, installed_units(params, in_decimal=in_decimal), factors, exact
+
+
 def item_availability(
-    params: AircraftAvailabilityInput, expected_backorders: dict[str, Any], *, in_decimal: bool = False
+    params: AircraftAvailabilityInput,
+    expected_backorders: dict[str, Any],
+    *,
+    in_decimal: bool = False,
+    installed: dict[str, Any] | None = None,
+    factors: dict[tuple[str, str], Any] | None = None,
 ) -> dict[str, Any]:
     """Equation (2.2) for each item in `expected_backorders` (a value or an
     array of values per item): the subtypes' `component_availability`
     (equation (2.4)) averaged with their number of aircraft as weights; 1
-    on a subtype the item is not installed on."""
+    on a subtype the item is not installed on. `installed` and `factors`
+    are computed when not given."""
     number = Decimal if in_decimal else float
-    installed = installed_units(params, in_decimal=in_decimal)
-    factors = use_factors(params, in_decimal=in_decimal)
+    installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
+    factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
     sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
     fleet = params.number_of_systems
     by_item = defaultdict(list)
@@ -145,14 +185,20 @@ def starting_backorders(params: AircraftAvailabilityInput, *, raised_precision: 
     }
 
 
-def check_slots(params: AircraftAvailabilityInput, backorders: dict[str, Any]) -> None:
+def check_slots(
+    params: AircraftAvailabilityInput,
+    backorders: dict[str, Any],
+    *,
+    installed: dict[str, Any] | None = None,
+    factors: dict[tuple[str, str], Any] | None = None,
+) -> None:
     """`ValueError` where equation (2.4) is not a probability: an item
     whose use factor times expected backorders over installed units is
     above 1 on some subtype at its stock on hand (`backorders`). Buying
     stock only lowers it."""
     in_decimal = isinstance(next(iter(backorders.values())), Decimal)
-    installed = installed_units(params, in_decimal=in_decimal)
-    factors = use_factors(params, in_decimal=in_decimal)
+    installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
+    factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
     stock = {item.item_name: item.stock_on_hand for item in params.items}
     problems = []
     with localcontext(decimal_context()):
@@ -161,9 +207,9 @@ def check_slots(params: AircraftAvailabilityInput, backorders: dict[str, Any]) -
             share = factors[name, a.subtype_name] * backorders[name] / installed[name]
             if share > 1:
                 problems.append(
-                    f"{name} on {a.subtype_name}: at stock level {stock[name]}, U * EBO / T = {float(share):.6g} "
-                    f"(use factor {float(factors[name, a.subtype_name]):.6g}, {float(backorders[name]):.6g} expected "
-                    f"backorders, {float(installed[name]):.6g} installed units)"
+                    f"{name} on {a.subtype_name}: at stock level {stock[name]}, U * EBO / T = {_text(share)} "
+                    f"(use factor {_text(factors[name, a.subtype_name])}, {_text(backorders[name])} expected "
+                    f"backorders, {_text(installed[name])} installed units)"
                 )
     if problems:
         raise ValueError(
@@ -189,21 +235,34 @@ def item_tables(params: AircraftAvailabilityInput, *, raised_precision: bool = F
     }
 
 
-def component_tables(params: AircraftAvailabilityInput, item_tables: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+def component_tables(
+    params: AircraftAvailabilityInput,
+    item_tables: dict[str, pd.DataFrame],
+    *,
+    factors: dict[tuple[str, str], Any] | None = None,
+) -> dict[str, pd.DataFrame]:
     """Per item, from its stock on hand up: `expected_backorders` and
     `component_availability` (the item's availability, equation (2.2)) at each stock
-    level, and `unit_cost`, in the arithmetic of `item_tables`' values.
+    level, and `unit_cost`, in the arithmetic of `item_tables`' values
+    (`factors`, the use factors, in the same; computed when not given).
     `ValueError` (`check_slots`) before any is computed if one is not a
     probability."""
     first = next(iter(item_tables.values()))
     in_decimal = isinstance(first["expected_backorders"].iloc[0], Decimal)
+    installed = installed_units(params, in_decimal=in_decimal)
+    factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
     start = {item.item_name: item.stock_on_hand for item in params.items}
-    check_slots(params, {name: table.loc[start[name], "expected_backorders"] for name, table in item_tables.items()})
+    check_slots(
+        params,
+        {name: table.loc[start[name], "expected_backorders"] for name, table in item_tables.items()},
+        installed=installed,
+        factors=factors,
+    )
     backorders = {
         name: table["expected_backorders"].loc[start[name] :].to_numpy(dtype=object if in_decimal else float)
         for name, table in item_tables.items()
     }
-    availability = item_availability(params, backorders, in_decimal=in_decimal)
+    availability = item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
     return {
         name: pd.DataFrame(
             {
@@ -343,9 +402,11 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
 
 def analytic_shopping_list(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`shopping_list(component_tables(params, item_tables(params)),
-    params.cost_cap)`, at raised precision if asked."""
-    tables = item_tables(params, raised_precision=raised_precision)
-    return shopping_list(component_tables(params, tables), params.cost_cap)
+    params.cost_cap)`, at raised precision if asked or if a use factor is
+    beyond the range of doubles (`runs_in_decimal`)."""
+    in_decimal, _, factors, _ = _arithmetic(params, raised_precision)
+    tables = item_tables(params, raised_precision=in_decimal)
+    return shopping_list(component_tables(params, tables, factors=factors), params.cost_cap)
 
 
 def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
@@ -380,6 +441,11 @@ STOCK_WORK = 1.0
 # fixed cost, about 1.7 ms measured, whatever the table's size)
 RUN_WORK = 1000.0
 ITEM_CHECK_WORK = 1000.0
+# and of each application, whatever the stock levels: its use factor, its
+# installed units and its slots, in precompute, the core and postcheck
+# (about 17 to 42 microseconds an application measured, the most for items
+# flown on a share of their subtypes)
+APPLICATION_RUN_WORK = 20.0
 
 
 def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> float:
@@ -389,11 +455,14 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     Model 1's `table_work` for each item's table, its levels from the stock
     on hand with their applications, and the steps of the list. It also
     counts the item tables `precompute` (up to the stock on hand) and
-    `postcheck` (up to `max_stock_level` at most) compute again, and each
-    item's Model 1 postcheck, so that it bounds the three together."""
+    `postcheck` (up to `max_stock_level` at most) compute again, each
+    item's Model 1 postcheck, and each application's use factor and slots,
+    so that it bounds the three together. At the precision the run uses
+    (`runs_in_decimal`)."""
     applications: dict[str, int] = defaultdict(int)
     for a in params.applications:
         applications[a.item_name] += 1
+    raised_precision = runs_in_decimal(params, raised_precision=raised_precision)
     times = DECIMAL_TIMES if raised_precision else 1.0
     tables = levels = 0.0
     for item in params.items:
@@ -409,7 +478,7 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
         [as_work(item.max_stock_level - item.stock_on_hand) for item in params.items],
         params.cost_cap,
     )
-    checks = ITEM_CHECK_WORK * len(params.items)
+    checks = ITEM_CHECK_WORK * len(params.items) + APPLICATION_RUN_WORK * len(params.applications)
     return finite_or_inf(
         RUN_WORK + checks + tables + times * levels + steps * (STEP_WORK + STOCK_WORK * len(params.items))
     )
@@ -419,22 +488,30 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     """How this input's result will be computed, as a record: the items'
     input paths, every item's Model 1 decision, the use factors and the
     arithmetic of the list; a warning for an item with no availability at
-    its stock on hand or no stock to buy. `ValueError` if an item cannot be
-    tabulated (Model 1's range), a use factor is not a finite positive
-    double (`use_factors`), or equation (2.4) is not a probability at its
-    stock on hand (`check_slots`)."""
+    its stock on hand or no stock to buy, and for use factors beyond the
+    range of doubles, for which the run is computed at raised precision.
+    `ValueError` if an item cannot be tabulated (Model 1's range) or
+    equation (2.4) is not a probability at its stock on hand
+    (`check_slots`)."""
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
+    in_decimal, installed, factors, exact = _arithmetic(params, raised_precision)
+    automatic = in_decimal and not raised_precision
     items = [
         check
         for item in params.items
-        for check in _item_precompute(
-            None, _as_model_1(item), raised_precision=raised_precision, decimal_values=raised_precision
-        )
+        for check in _item_precompute(None, _as_model_1(item), raised_precision=in_decimal, decimal_values=in_decimal)
     ]
-    backorders = starting_backorders(params, raised_precision=raised_precision)
-    check_slots(params, backorders)
-    starting = item_availability(params, backorders, in_decimal=raised_precision)
+    if automatic:
+        # Model 1 records raised precision as requested; here the use factors asked for it
+        reason = "Raised precision is used: a use factor is beyond the range of doubles."
+        items = [
+            replace(check, finding=reason) if check.finding == "Raised precision was requested." else check
+            for check in items
+        ]
+    backorders = starting_backorders(params, raised_precision=in_decimal)
+    check_slots(params, backorders, installed=installed, factors=factors)
+    starting = item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
     edges = [
         Check(
             "precompute",
@@ -461,7 +538,21 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         for item in params.items
         if item.max_stock_level == item.stock_on_hand
     ]
-    factors = use_factors(params, in_decimal=raised_precision)
+    beyond = beyond_doubles(exact)
+    if beyond:
+        edges.append(
+            Check(
+                "precompute",
+                "all items",
+                "These use factors are beyond the range of doubles (they would round to 0, a subnormal or "
+                "infinity): "
+                + "; ".join(f"{name} on {subtype}: {_text(value)}" for (name, subtype), value in beyond.items())
+                + ".",
+                f"The whole run is computed at raised precision ({DECIMAL_DIGITS} digits)"
+                + (", as requested." if raised_precision else ", as if it had been requested."),
+                "warning" if automatic else "info",
+            )
+        )
     flown = [item.item_name for item in params.items if item.demand_per_flying_hour]
     if not flown:
         use = Check(
@@ -473,22 +564,22 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "info",
         )
     else:
-        hourly = [float(value) for (name, _), value in factors.items() if name in flown]
+        hourly = [value for (name, _), value in exact.items() if name in flown]
         use = Check(
             "precompute",
             "all items",
             f"The arrival rates of {', '.join(flown)} are treated as per flying hour: a complete input path gives "
             "them so.",
             "Their backorders fall on their installed units in proportion to the hours they fly (use factors, "
-            f"equation 2.3), from {min(hourly):.6g} to {max(hourly):.6g}; every other item's use factor is 1 "
+            f"equation 2.3), from {_text(min(hourly))} to {_text(max(hourly))}; every other item's use factor is 1 "
             "(equation 2.1).",
             "info",
         )
-    if raised_precision:
+    if in_decimal:
         arithmetic = Check(
             "precompute",
             "all items",
-            "Raised precision was requested.",
+            "Raised precision was requested." if raised_precision else "Raised precision is used for the use factors.",
             f"The component availabilities, their logarithms, the sort values and the running totals are computed in "
             f"{DECIMAL_DIGITS}-digit arithmetic from the item tables' unrounded values.",
             "info",
@@ -510,7 +601,9 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
     backorders, with what would remove them, in the list and in each
     item's Model 1 table up to the highest stock level the list reaches
     (Model 1's `postcheck`, its warnings only; the table is computed
-    again); and, as a record, the steps that buy a group of units."""
+    again); and, as a record, the steps that buy a group of units. In the
+    arithmetic the run used (`runs_in_decimal`)."""
+    raised_precision = runs_in_decimal(params, raised_precision=raised_precision)
     reached = [_as_model_1(item, int(table[f"stock_level_{item.item_name}"].max())) for item in params.items]
     items = [
         check

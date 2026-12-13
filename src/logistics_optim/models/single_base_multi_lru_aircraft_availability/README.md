@@ -98,8 +98,12 @@ All times in days.
   subtype's `utilization_per_system` over the average utilization of the
   item's installed units, so that they average 1. Otherwise 1. Computed
   in `Decimal`, so that the sums of hours cannot overflow, and rounded to
-  doubles unless `in_decimal`; `ValueError` for a factor that is then not
-  a finite positive double.
+  doubles unless `in_decimal`; `ValueError` in doubles for a factor that
+  `beyond_doubles` finds (not a normal, finite, positive double).
+- `runs_in_decimal(params, *, raised_precision=False)` — whether the run
+  is computed at raised precision: when asked, or when a use factor is
+  `beyond_doubles`. `analytic_shopping_list`, `precompute`, `postcheck`
+  and `work` all follow it, and each computes the use factors once.
 - `item_availability(params, expected_backorders)` — equation (2.2) per
   item: the subtypes' `component_availability`, weighted by their
   aircraft, 1 on the subtypes the item is not installed on.
@@ -151,8 +155,10 @@ All times in days.
   `cost_cap` (a step buys at least one unit), plus step 0.
 - `work(params, *, raised_precision=False)` — an upper bound in Model 1's
   unit on the core table, `precompute` and `postcheck` together (the last
-  two compute item tables again): `RUN_WORK` (1,000), per item
-  `ITEM_CHECK_WORK` (1,000, its Model 1 postcheck) and Model 1's
+  two compute item tables again), at the precision the run uses
+  (`runs_in_decimal`): `RUN_WORK` (1,000), per application
+  `APPLICATION_RUN_WORK` (20, its use factor and slots in all three), per
+  item `ITEM_CHECK_WORK` (1,000, its Model 1 postcheck) and Model 1's
   `table_work` three times (up to `max_stock_level` twice, up to
   `stock_on_hand` once), per stock level from the stock on hand
   `LEVEL_WORK` (3) plus `APPLICATION_WORK`
@@ -171,12 +177,14 @@ All times in days.
   subtype flying more than the average). A `stock_on_hand` that brings
   it down lets the model run. Model 1's own range applies to each item's
   table.
-- **Use factors out of the range of doubles (serious in doubles).** The
-  use factors are computed in `Decimal`; where one rounds to a double
-  that is not finite and positive (subtypes' utilizations tens of orders
-  of magnitude apart), `use_factors`, and so `precompute` and
-  `analytic_shopping_list`, raise `ValueError` naming the item and
-  subtype. At raised precision the factors stay `Decimal`.
+- **Use factors out of the range of doubles (mild).** The use factors
+  are computed in `Decimal`. Where one would round to 0, a subnormal or
+  infinity as a double (subtypes' utilizations or application shares
+  hundreds of orders of magnitude apart), the whole run is computed at
+  raised precision, as Model 1 does above its threshold, and `precompute`
+  records it as a `warning` naming the item and subtype. Only what is
+  refused at raised precision too (an item with more expected
+  backorders than its slots, above) is refused.
 - **Rounding (mild).** In doubles, a component availability within about
   `1e-16` of 1 stops improving, and the list goes on buying units with a
   sort value of 0 (or slightly below) until `cost_cap`; an item's
