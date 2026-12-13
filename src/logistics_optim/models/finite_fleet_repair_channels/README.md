@@ -158,10 +158,12 @@ the code implements are the source's; this file only names them.
     (0.5) per design, `DEPOT_CHANNEL_WORK` (160) per number of depot
     channels and `CHANNEL_PAIR_WORK` (12) per pair of numbers of base and
     depot channels (each costs a few array operations, however few its
-    terms), and `RUN_WORK` (2,000). At 2.5 microseconds a unit, measured
-    runs took 0.9 to 4.5 times less than it allows: the least where there
-    are many base channels, one depot channel and few spares, the most
-    for square boxes without spares.
+    terms), and `RUN_WORK` (2,000). At 2.5 microseconds a unit the bound
+    was 0.65 to 4.5 times the measured run: below 1 (up to about 3.9
+    microseconds a unit) for large fleets with as many base channels, one
+    or two depot channels and one or two spares, where each base
+    channel's cost does not shrink with the spares; about 4.5 for square
+    boxes without spares.
   - `precompute(raw, params, *, raised_precision=False)` — the raw input's
     `precompute_checks()` when there is a raw input; the `x` used, and when
     `share_to_base_repair` is 0 why it is not the source's (the base's

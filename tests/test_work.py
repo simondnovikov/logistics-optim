@@ -203,6 +203,7 @@ def model_7(p: BaseModel) -> list[Variant]:
         ("one channel each", p.model_copy(update={"max_stock_level": 2000, "max_base_channels": 1, "max_depot_channels": 1}), False),
         # few terms per pair of channel numbers: the pairs' fixed costs dominate
         ("many depot channels, few spares", p.model_copy(update={"number_of_systems": 29, "max_stock_level": 4, "max_base_channels": 19, "max_depot_channels": 33}), False),
+        # records the shape DEPOT_CHANNEL_WORK is for; it ran under C_MAX before that term too
         ("one base channel, many depot channels", p.model_copy(update={"number_of_systems": 29, "max_stock_level": 4, "max_base_channels": 1, "max_depot_channels": 33}), False),
         ("no spares, a square box", p.model_copy(update={"number_of_systems": 30, "max_stock_level": 0, "max_base_channels": 30, "max_depot_channels": 60}), False),
         ("raised precision", p.model_copy(update={"max_stock_level": 12, "max_base_channels": 6, "max_depot_channels": 12}), True),
