@@ -39,6 +39,7 @@ from ..single_base_single_lru.compute import (
     DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
     TABLE_WORK,
+    as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     decimal_context,
@@ -232,13 +233,12 @@ def _availability_terms(
     more rows each), how many times the tables' rows are computed (twice
     with `number_of_systems`), and the work of each point
     (`fleet_systems_down_work`). Nothing more without `number_of_systems`."""
-    fleet = params.number_of_systems
-    if not fleet:
+    if not params.number_of_systems:
         return 0.0, 1.0, 0.0
     bases = len(params.bases)
     row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
-    curve = bases * (TABLE_WORK + (fleet + 2) * row_work)
-    return curve, 2.0, fleet_systems_down_work(bases, fleet, in_decimal=in_decimal)
+    curve = bases * (TABLE_WORK + (as_work(params.number_of_systems) + 2) * row_work)
+    return curve, 2.0, fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
 
 
 def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:

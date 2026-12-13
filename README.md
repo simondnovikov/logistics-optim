@@ -107,8 +107,10 @@ steps of an allocation by total expected backorders, not every stock.
   - Models 1 and 4 have one pipeline per row:
     `E[min(B(s), N)] = EBO(s) - EBO(s + N)`
     (`logistics_optim.availability.systems_down_from_backorders`), from the
-    same recursion run N stock levels beyond the table's last row. In
-    decimal digits where the run is.
+    same recursion continued N stock levels past the table's last row,
+    keeping only the values read (`expected_backorders_beyond`), so that
+    its time grows with N and its memory does not. In decimal digits
+    where the run is.
   - Models 3 and 5 have one pipeline per base and one fleet. The total's
     distribution is the convolution of the bases' backorder distributions
     (`backorder_distribution`, `total_backorder_distribution`,
@@ -125,7 +127,12 @@ steps of an allocation by total expected backorders, not every stock.
     base's table and up to N x N products for each base after the first and
     each row of the result; at raised precision every product is a
     `Decimal`'s, which is much slower than in doubles (Model 5's example
-    with a fleet of 300: 1.6 s in doubles, 68 s at raised precision).
+    with a fleet of 300: 1.6 s in doubles, 68 s at raised precision). The
+    longer tables are held for one depot solution at a time, every base's
+    at once: memory grows with the number of bases times N, which
+    `table_rows` does not count. With two bases or more the N x N products
+    bound N through `work` long before that matters; with one base, a
+    fleet of millions of systems can pass `work` and take gigabytes.
   - A backorder at one base may hold down a system based elsewhere in this
     count: the bases' own fleet sizes are not kept after `resolve()`. With
     a fleet per base the systems down would be the bases' own

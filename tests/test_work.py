@@ -352,6 +352,22 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
     assert work >= 1e200 and not math.isnan(work)
 
 
+@pytest.mark.parametrize("name", list(VARIANTS))
+@pytest.mark.parametrize("fleet", [int(1e155), 10**400])
+def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
+    spec = get_model(name)
+    params = spec.resolve(spec.example).model_copy(update={"number_of_systems": fleet})
+
+    start = time.perf_counter()
+    work = spec.work(params)
+
+    assert time.perf_counter() - start < 0.1
+    assert not math.isnan(work)
+    # Models 2 and 6 do not run their tables further for a fleet
+    if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral"):
+        assert work >= 1e154
+
+
 SHEETS = {
     "single_base_multi_lru": ("items", "item_name"),
     "depot_multi_base_single_lru": ("bases", "base_name"),

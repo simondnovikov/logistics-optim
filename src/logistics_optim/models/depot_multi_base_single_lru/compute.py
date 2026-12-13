@@ -99,17 +99,16 @@ def availability_work(params: DepotMultiBaseSingleLRUInput, *, in_decimal: bool)
     `number_of_systems`: the depot's table again, and for each of the at
     most s^max + 1 depot stocks in the curve every base's table again, N
     rows longer, and for each of its s^max + 1 rows `fleet_systems_down_work`."""
-    fleet = params.number_of_systems
-    if not fleet:
+    if not params.number_of_systems:
         return 0.0
     top = as_work(max_total_stock(params))
     bases = len(params.bases)
-    base_rows = (top + 1) * (top + 2) / 2 + (top + 1) * fleet
+    base_rows = (top + 1) * (top + 2) / 2 + (top + 1) * as_work(params.number_of_systems)
     return (
         table_work(top + 1, in_decimal=in_decimal)
         + (top + 1) * bases * BASE_WORK
         + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
-        + (top + 1) * fleet_systems_down_work(bases, fleet, in_decimal=in_decimal)
+        + (top + 1) * fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
     )
 
 

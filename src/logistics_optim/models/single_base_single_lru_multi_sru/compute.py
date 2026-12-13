@@ -16,7 +16,9 @@ import pandas as pd
 
 from ...availability import (
     availability_findings,
+    expected_backorders_beyond,
     in_range_check,
+    insert_availability,
     share_up_availability,
     systems_down_from_backorders,
 )
@@ -36,6 +38,7 @@ from ..single_base_multi_lru.compute import (
 )
 from ..single_base_single_lru.compute import (
     AVAILABILITY_ROW_WORK,
+    CONTINUED_ROW_WORK,
     DECIMAL_DIGITS,
     DECIMAL_ROW_WORK,
     RAISED_PRECISION_ABOVE,
@@ -136,8 +139,8 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
     `step_1_work`, then for each SRU solution `CURVE_WORK`, the LRU's table
     for the spares the rest of the cap buys, at most B / c_0 + 2 rows with
     B left, and each row a point of the efficient curve; with
-    `number_of_systems`, each table N rows longer and each row's
-    availability. Model 2's `sum_over_states` bounds the sum over the SRU
+    `number_of_systems`, each table's recursion continued N stock levels
+    and each row's availability. Model 2's `sum_over_states` bounds the sum over the SRU
     solutions."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     srus = len(params.srus)
@@ -145,9 +148,10 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
     row = table_row + POINT_WORK + POINT_SRU_WORK * srus
     curve = CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * row
     if params.number_of_systems:
-        # each LRU table N rows longer, and each row's availability
+        # each LRU table's recursion continued N stock levels, and each row's availability
+        continued = as_work(params.number_of_systems) * CONTINUED_ROW_WORK[in_decimal]
         row += AVAILABILITY_ROW_WORK[in_decimal]
-        curve += AVAILABILITY_CURVE_WORK + params.number_of_systems * table_row + 2 * AVAILABILITY_ROW_WORK[in_decimal]
+        curve += AVAILABILITY_CURVE_WORK + continued + 2 * AVAILABILITY_ROW_WORK[in_decimal]
     costs, levels = sru_levels(params)
     return finite_or_inf(
         RUN_WORK
@@ -411,9 +415,18 @@ def lru_table(
     and only rounding produces. Empty (`empty_pipeline_table`) where the
     mean is not positive as a pipeline time in doubles, which only happens
     with no LRU repair time. In the arithmetic of `sru_ebo` and `sru_vbo`
-    (`float`, or `Decimal` at raised precision)."""
+    (`float`, or `Decimal` at raised precision).
+
+    With `number_of_systems` N the table also has `availability`, after
+    `expected_backorders`: `share_up_availability` of E[min(B, N)] =
+    EBO_0(s_0) - EBO_0(s_0 + N) (`systems_down_from_backorders`), the same
+    distribution's recursions continued N stock levels past the table
+    (`expected_backorders_beyond`; Model 1's own for a Poisson pipeline),
+    in the table's arithmetic; 1 for an empty pipeline. An SRU backorder
+    delays a repair; it holds down no system of its own."""
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     number = type(sru_ebo)
+    fleet = params.number_of_systems
     with localcontext(decimal_context()):
         lam_0 = number(lru_arrival_rate(params))
         in_repair = lam_0 * number(params.mean_repair_time)
@@ -421,10 +434,25 @@ def lru_table(
         variance = in_repair + sru_vbo
         pipeline_time = float(mean / lam_0)
         if pipeline_time <= 0:
-            return empty_pipeline_table(params.item_name, mean, params.unit_cost, max_stock_level), "empty"
+            table = empty_pipeline_table(params.item_name, mean, params.unit_cost, max_stock_level)
+            if fleet:
+                insert_availability(table, pd.Series(mean * 0 + 1, index=table.index))
+            return table, "empty"
         ratio = variance / mean
         if params.approximation == "vari-metric" and sru_stocked and ratio > 1:
             table = negative_binomial_table(params.item_name, mean, ratio, params.unit_cost, max_stock_level)
+            if fleet:
+                last = table.iloc[-1]
+                beyond = expected_backorders_beyond(
+                    lambda k, p_k: (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p_k,
+                    last["p"],
+                    last["shortage_prob"],
+                    last["expected_backorders"],
+                    max_stock_level,
+                    fleet,
+                )
+                down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, fleet)
+                insert_availability(table, share_up_availability(pd.Series(down, index=table.index), fleet))
             return table, "negative binomial"
     poisson = SingleBaseSingleLRUInput(
         arrival_rate=lru_arrival_rate(params),
@@ -432,6 +460,7 @@ def lru_table(
         unit_cost=params.unit_cost,
         max_stock_level=max_stock_level,
         item_name=params.item_name,
+        number_of_systems=fleet,
     )
     return backorder_table(poisson, raised_precision=raised, decimal_values=raised), "poisson"
 
@@ -441,23 +470,15 @@ def _restricted_curve(
 ) -> pd.DataFrame:
     stock = {sru.sru_name: int(solution[f"stock_level_{sru.sru_name}"]) for sru in params.srus}
     sru_cost = solution["cumulative_cost"]
-    levels = lru_spares_within(params, sru_cost)
-    fleet = params.number_of_systems
-    # fleet stock levels further, for the systems down at every row
     lru, distribution = lru_table(
         params,
         solution["expected_backorders"],
         solution["backorder_variance"],
-        levels + (fleet or 0),
+        lru_spares_within(params, sru_cost),
         sru_stocked=any(stock.values()),
         raised_precision=raised_precision,
     )
-    availability = {}
-    if fleet:
-        with localcontext(decimal_context()):
-            down = pd.Series(systems_down_from_backorders(lru["expected_backorders"].tolist(), fleet))
-            availability = {"availability": share_up_availability(down, fleet).astype(float).to_numpy()}
-    lru = lru.iloc[: levels + 1]
+    availability = {"availability": lru["availability"].astype(float).to_numpy()} if "availability" in lru else {}
     lru_stock = lru.index.to_numpy()
     return pd.DataFrame(
         {
@@ -484,10 +505,7 @@ def restricted_curves(
     (EBO_0), `sru_expected_backorders` and `sru_backorder_variance` (the
     SRUs' sums, (4.1)-(4.2)) and `lru_distribution` (`lru_table`'s); with
     `number_of_systems`, also `availability` after `expected_backorders`:
-    `share_up_availability` of E[min(B, N)] = EBO_0(s_0) - EBO_0(s_0 + N)
-    (`systems_down_from_backorders`), from the same LRU table N stock
-    levels further. An SRU backorder delays a repair; it holds down no
-    system of its own."""
+    `lru_table`'s."""
     check_computable(params)
     raised = raised_precision_needed(params, raised_precision=raised_precision)
     steps = sru_steps(params, sru_tables(params, raised_precision=raised))

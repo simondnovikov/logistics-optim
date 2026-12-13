@@ -15,6 +15,7 @@ import pandas as pd
 
 from ...availability import (
     availability_findings,
+    expected_backorders_beyond,
     in_range_check,
     insert_availability,
     share_up_availability,
@@ -188,8 +189,10 @@ def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = Fal
 # the table around the rows, in that unit, measured on one machine:
 DECIMAL_ROW_WORK = 5.0
 TABLE_WORK = 250.0
-# and a row's availability from the systems down, in doubles and in decimals
+# and, in doubles and in decimals, a row's availability from the systems down,
+# and a stock level the recursion is continued past the table for them
 AVAILABILITY_ROW_WORK = {False: 0.5, True: 2.0}
+CONTINUED_ROW_WORK = {False: 0.25, True: 1.0}
 
 
 def as_work(count: int) -> float:
@@ -212,15 +215,16 @@ def table_work(rows: float, *, in_decimal: bool) -> float:
 def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
     """An estimate of the elementary steps `backorder_table(params,
     raised_precision=raised_precision)` takes, known without running it:
-    its rows and, with `number_of_systems`, as many more for the systems
-    down, each in the arithmetic it is run in, and each row's availability
+    its rows, each in the arithmetic it is run in, and with
+    `number_of_systems` N the recursion continued N stock levels
+    (`CONTINUED_ROW_WORK`) and each row's availability
     (`AVAILABILITY_ROW_WORK`)."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     rows = as_work(table_rows(params))
     if not params.number_of_systems:
         return finite_or_inf(table_work(rows, in_decimal=in_decimal))
-    extended = table_work(rows + params.number_of_systems, in_decimal=in_decimal)
-    return finite_or_inf(extended + rows * AVAILABILITY_ROW_WORK[in_decimal])
+    continued = as_work(params.number_of_systems) * CONTINUED_ROW_WORK[in_decimal]
+    return finite_or_inf(table_work(rows, in_decimal=in_decimal) + continued + rows * AVAILABILITY_ROW_WORK[in_decimal])
 
 
 def backorder_table(
@@ -240,28 +244,31 @@ def backorder_table(
     instead. Where the starting value is not representable even then,
     `ValueError` (`check_computable`).
 
-    With `number_of_systems` N, the recursion runs N stock levels past
-    `max_stock_level`, and `availability`, after `expected_backorders`, is
-    the expected share of systems up, 1 - (EBO(s) - EBO(s + N)) / N
-    (`share_up_availability` of `systems_down_from_backorders`), in the
-    recursion's arithmetic.
+    With `number_of_systems` N, the recursion runs on N stock levels past
+    `max_stock_level`, keeping only the EBO it needs
+    (`expected_backorders_beyond`), and `availability`, after
+    `expected_backorders`, is the expected share of systems up,
+    1 - (EBO(s) - EBO(s + N)) / N (`share_up_availability` of
+    `systems_down_from_backorders`), in the recursion's arithmetic.
     """
     check_computable(params)
     lam_t = params.arrival_rate * params.mean_repair_time
     fleet = params.number_of_systems
-    # run fleet stock levels further, for the systems down at every row
-    last = params.max_stock_level + (fleet or 0)
+    s_max = params.max_stock_level
 
     with localcontext(decimal_context()):
         if raised_precision_needed(params, raised_precision=raised_precision):
-            p, r, ebo, vbo = _recursion(Decimal(lam_t), Decimal(-lam_t).exp(), last)
+            lam_t = Decimal(lam_t)
+            p, r, ebo, vbo = _recursion(lam_t, (-lam_t).exp(), s_max)
         else:
-            p, r, ebo, vbo = _recursion(lam_t, math.exp(-lam_t), last)
+            p, r, ebo, vbo = _recursion(lam_t, math.exp(-lam_t), s_max)
         fill = [1 - x for x in r]
         columns = [p, r, fill, ebo, vbo]
         if fleet:
-            columns.append(list(share_up_availability(pd.Series(systems_down_from_backorders(ebo, fleet)), fleet)))
-    columns = [column[: params.max_stock_level + 1] for column in columns]
+            # (1.5) continued past the table, for EBO(s + N)
+            beyond = expected_backorders_beyond(lambda k, p_k: lam_t * p_k / (k + 1), p[-1], r[-1], ebo[-1], s_max, fleet)
+            down = systems_down_from_backorders(ebo, beyond, fleet)
+            columns.append(list(share_up_availability(pd.Series(down), fleet)))
     if isinstance(p[0], Decimal) and not decimal_values:
         columns = [[float(value) for value in column] for column in columns]
     return _table(params, *columns)

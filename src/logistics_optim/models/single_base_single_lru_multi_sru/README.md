@@ -98,7 +98,8 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
       per SRU, and the LRU's table: with B of the cap left, at most B /
       c_0 + 2 rows, each a point of the efficient curve (`POINT_WORK`, 3,
       and `POINT_SRU_WORK`, 0.5 per SRU column). With
-      `number_of_systems` N each table is N rows longer, each curve costs
+      `number_of_systems` N each table's recursion is continued N stock
+      levels (Model 1's `CONTINUED_ROW_WORK` each), each curve costs
       `AVAILABILITY_CURVE_WORK` (100) more and each row Model 1's
       `AVAILABILITY_ROW_WORK`. Model 2's `sum_over_states` bounds the sum
       over the solutions.
@@ -159,11 +160,13 @@ a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
       the expected share of systems up. A system carries one LRU, so every
       LRU backorder is an empty slot on a system of its own, and at most
       the N systems are down; an SRU backorder delays the repair of an LRU
-      and holds down no system itself. The LRU's table is computed N stock
-      levels further, in whichever distribution `lru_table` took, and the
-      expected systems down are `EBO_0(s_0) - EBO_0(s_0 + N)`
-      (`logistics_optim.availability.systems_down_from_backorders`), in the
-      run's arithmetic; the column is `1 - ` that `/ N`
+      and holds down no system itself. `lru_table` continues the LRU
+      table's recursions N stock levels past it, in whichever distribution
+      it took (Model 1's `backorder_table` for a Poisson pipeline), keeping
+      only the values it needs (`logistics_optim.availability.expected_backorders_beyond`),
+      and the expected systems down are `EBO_0(s_0) - EBO_0(s_0 + N)`
+      (`systems_down_from_backorders`), in the run's arithmetic; the column
+      is `1 - ` that `/ N`
       (`share_up_availability`), in [0, 1], and above `1 -
       expected_backorders / number_of_systems` where the pipeline can hold
       more LRUs than there are systems.

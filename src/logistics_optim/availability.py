@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 
 import numpy as np
@@ -45,14 +45,36 @@ def share_up_availability(systems_down: pd.Series, number_of_systems: int) -> pd
     return (1 - systems_down / number_of_systems).rename("availability")
 
 
-def systems_down_from_backorders(expected_backorders: Sequence, number_of_systems: int) -> list:
-    """E[min(B(s), N)] for s = 0..len(expected_backorders) - N - 1, from
-    one pipeline's backorder table EBO(s), B(s) = (X - s)+ for the number
-    X in the pipeline, tabulated N stock levels further:
-    EBO(s) - EBO(s + N), since (X - s)+ - (X - s - N)+ = min((X - s)+, N)
-    for any distribution of X. In the arithmetic of the values."""
+def expected_backorders_beyond(
+    next_p: Callable[[int, object], object], p: object, r: object, ebo: object, stock: int, number_of_systems: int
+) -> list:
+    """EBO at stock levels max(stock + 1, N)..stock + N, continuing a
+    backorder table's recursions from its last row, `stock`, with that
+    row's P(X = stock) `p`, P(X > stock) `r` and EBO `ebo`: P(X = k + 1) is
+    `next_p(k, P(X = k))`, the table's own step, then R and EBO as in Model
+    1's recursions. Only the levels `systems_down_from_backorders` reads are
+    kept, so memory does not grow with N. In the arithmetic of the values
+    (in the active decimal context for `Decimal`s)."""
+    keep_from = max(stock + 1, number_of_systems)
+    kept = []
+    for k in range(stock, stock + number_of_systems):
+        p = next_p(k, p)
+        ebo, r = ebo - r, r - p
+        if k + 1 >= keep_from:
+            kept.append(ebo)
+    return kept
+
+
+def systems_down_from_backorders(expected_backorders: Sequence, beyond: Sequence, number_of_systems: int) -> list:
+    """E[min(B(s), N)] for every stock level s of one pipeline's backorder
+    table, B(s) = (X - s)+ for the number X in the pipeline: EBO(s) -
+    EBO(s + N), since (X - s)+ - (X - s - N)+ = min((X - s)+, N) for any
+    distribution of X. `expected_backorders` is the table's EBO(s), `beyond`
+    its EBO at the levels past the table that this reads
+    (`expected_backorders_beyond`). In the arithmetic of the values."""
     ebo = list(expected_backorders)
-    return [ebo[s] - ebo[s + number_of_systems] for s in range(len(ebo) - number_of_systems)]
+    shifted = ebo[number_of_systems:] + list(beyond)
+    return [low - high for low, high in zip(ebo, shifted, strict=True)]
 
 
 def backorder_distribution(p: Sequence, shortage_prob: Sequence, stock: int, number_of_systems: int) -> np.ndarray:
@@ -142,12 +164,13 @@ CONVOLUTION_PAIR_WORK = {False: 0.001, True: 0.2}
 def fleet_systems_down_work(sites: int, number_of_systems: int, *, in_decimal: bool) -> float:
     """An upper bound on the work of `fleet_systems_down` for one row: each
     site's distribution of N entries, and the convolution of each after
-    the first with the total so far, at most N x N pairs."""
-    return (
-        FLEET_ROW_WORK[in_decimal]
-        + sites * (FLEET_SITE_WORK[in_decimal] + number_of_systems * FLEET_ENTRY_WORK[in_decimal])
-        + max(sites - 1, 0) * float(number_of_systems) ** 2 * CONVOLUTION_PAIR_WORK[in_decimal]
-    )
+    the first with the total so far, at most N x N pairs. Infinite, never
+    an `OverflowError`, for an N beyond the range of a float."""
+    fleet = float(number_of_systems) if number_of_systems <= sys.float_info.max else math.inf
+    work = FLEET_ROW_WORK[in_decimal] + sites * (FLEET_SITE_WORK[in_decimal] + fleet * FLEET_ENTRY_WORK[in_decimal])
+    if sites > 1:
+        work += (sites - 1) * fleet * fleet * CONVOLUTION_PAIR_WORK[in_decimal]
+    return work
 
 
 def availability_findings(table: pd.DataFrame, number_of_systems: int) -> list[str]:

@@ -45,9 +45,11 @@ use the schemas and what each function computes.
     `expected_backorders`: the expected share of systems up. Each system
     has one unit of the LRU installed, so a backorder is an empty slot on a
     system of its own and at most the N systems are down; the expected
-    systems down are `EBO(s) - EBO(s + N)`, for which the recursion is run
-    N stock levels beyond `max_stock_level`
-    (`logistics_optim.availability.systems_down_from_backorders`), and the
+    systems down are `EBO(s) - EBO(s + N)`, for which the recursion is
+    continued N stock levels past `max_stock_level`, keeping only the
+    `max_stock_level + 1` values of EBO it needs, so that memory does not
+    grow with N (`logistics_optim.availability.expected_backorders_beyond`,
+    `systems_down_from_backorders`), and the
     column is `1 - (EBO(s) - EBO(s + N)) / N`
     (`logistics_optim.availability.share_up_availability`), in the
     recursion's arithmetic. It is in [0, 1] and above `1 -
@@ -55,8 +57,8 @@ use the schemas and what each function computes.
     more units than there are systems (at `lambda * T = 3`, N = 2: 0.124
     against -0.50 at s = 0, 0.535 against 0.376 at s = 2); at `lambda * T
     = 20`, N = 40 the two differ by about 1e-6 with no stock. The table
-    still has `max_stock_level + 1` rows; the N rows beyond are computed
-    and dropped. Without `number_of_systems` the column is
+    still has `max_stock_level + 1` rows. Without `number_of_systems` the
+    column is
     left out. **Range and precision:** the recursion starts from
     `exp(-arrival_rate * mean_repair_time)`.
     - Up to a product of `RAISED_PRECISION_ABOVE` (500) the recursion runs
@@ -128,8 +130,9 @@ use the schemas and what each function computes.
     precision, is every model's. It is `table_work(rows, in_decimal=...)`:
     `TABLE_WORK` (250) for building the table, and per row 1, or
     `DECIMAL_ROW_WORK` (5) in decimal arithmetic; with `number_of_systems`
-    the rows are N more, and each of the table's rows adds
-    `AVAILABILITY_ROW_WORK` (0.5, or 2 in decimals) for its availability. Every model's `work`
+    N, `CONTINUED_ROW_WORK` (0.25, or 1 in decimals) for each of the N
+    stock levels the recursion is continued, and `AVAILABILITY_ROW_WORK`
+    (0.5, or 2) for each row's availability. Every model's `work`
     counts what its computation can at most do, from closed forms on the
     input alone (Model 5 may also compute its Steps 1 and 2, see its
     README), and weighs each count by a constant measured on one
