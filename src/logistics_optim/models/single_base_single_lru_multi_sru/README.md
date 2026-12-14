@@ -12,23 +12,17 @@ what each function computes.
 ## Final input (`schema.py`)
 
 `SingleBaseSingleLRUMultiSRUInput`, every time in the time unit of the
-SRUs' arrival rates:
+SRUs' arrival rates. Every number is finite.
 
-- `item_name` — label for the LRU.
-- `unit_cost` — cost of one spare LRU.
-- `mean_repair_time` — time to repair a defect LRU when a spare of the SRU
-  it needs is in stock: finding the defect SRU, taking it out, fitting the
-  spare and testing. May be 0.
-- `srus` — at least one `SRU`: `sru_name`, `arrival_rate` of its defects,
-  `mean_repair_time` of one of its defect units (above 0) and `unit_cost`
-  of one spare. Names are unique and differ from `item_name`, since each
-  names a stock column of the result. The LRU's arrival rate is not a
-  field: it is the SRUs' added up.
-- `cost_cap` — only solutions costing at most this are computed.
-- `approximation` — `vari-metric` (default) or `metric`: the distribution
-  taken for the number of LRUs in repair (see `lru_table`).
-- `number_of_systems` — optional fleet size, used only for the
-  `availability` column and its target lookups.
+| Field | Type / allowed values | Meaning |
+|---|---|---|
+| `item_name` | text, default `item` | Label for the LRU. |
+| `unit_cost` | float, above 0 | Cost of one spare LRU. |
+| `mean_repair_time` | float, at least 0 | Time to repair a defect LRU when a spare of the SRU it needs is in stock: finding the defect SRU, taking it out, fitting the spare and testing. May be 0. |
+| `srus` | list of at least one `SRU` | `sru_name`, `arrival_rate` of its defects, `mean_repair_time` of one of its defect units (above 0) and `unit_cost` of one spare. Names are unique and differ from `item_name`, since each names a stock column of the result. The LRU's arrival rate is not a field: it is the SRUs' added up. |
+| `cost_cap` | float, above 0 | Only solutions costing at most this are computed. |
+| `approximation` | `vari-metric` (default) or `metric` | The distribution taken for the number of LRUs in repair (see `lru_table`). |
+| `number_of_systems` | int above 0, optional | Fleet size, used only for the `availability` column and its target lookups. |
 
 ## Raw input (`raw_schema.py`)
 
@@ -49,20 +43,61 @@ three sheets:
     - `number_of_systems` is the fleet the LRU is installed across.
 - `srus` — one `SRURawInput` row per SRU: `sru_name`, `unit_cost`,
   `mean_repair_time` and its unit, and the SRU's arrival rate in one of two
-  ways (`INPUT_PATHS`):
-    - `direct`: `arrival_rate`, with `arrival_rate_time_unit`;
-    - `share`: `share_of_lru_failures`, the fraction of the LRU's defects
-      that are in this SRU (above 0, at most 1), times the LRU's arrival
-      rate from the `items` sheet.
+  ways (`INPUT_PATHS`, below).
 - `settings` — one row: `cost_cap`; `approximation`, read in any letter
   case; `number_of_systems`.
+
+A time unit is one of `hour`, `day`, `week`, `month`, `year`, `day` when
+blank.
+
+| Sheet | Column | Meaning | Unit |
+|---|---|---|---|
+| `items` | `item_name` | Label of the LRU; `item` when blank. | — |
+| `items` | `unit_cost` | Cost per spare LRU (required). | cost |
+| `items` | `mean_repair_time` | Time to repair a defect LRU given a spare of its SRU (required, may be 0). | `mean_repair_time_unit` |
+| `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `arrival_rate` | LRU defects; needed only for SRUs given by `share_of_lru_failures`. | per `arrival_rate_time_unit` |
+| `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
+| `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `items` | `mtbr_hours` | Mean time between removals of the LRU, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the LRU on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
+| `items` | `removals_per_1000_hours` | Removals of the LRU per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `number_of_systems` | Fleet size the LRU is installed across. | systems |
+| `srus` | `sru_name` | Label of the SRU (required). | — |
+| `srus` | `unit_cost` | Cost per spare unit of this SRU (required). | cost |
+| `srus` | `mean_repair_time` | Expected repair time of a defect unit of this SRU (required). | `mean_repair_time_unit` |
+| `srus` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `srus` | `arrival_rate` | Defects of this SRU, if known. | per `arrival_rate_time_unit` |
+| `srus` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `srus` | `share_of_lru_failures` | Fraction of the LRU's defects that are in this SRU (above 0, at most 1). | fraction |
+| `settings` | `cost_cap` | `C^max`; when blank, see `resolve()`. | cost |
+| `settings` | `approximation` | `vari-metric` (default) or `metric`. | — |
+| `settings` | `number_of_systems` | Fleet size, for availability targets; when blank, the `items` sheet's. | systems |
+
+`SRURawInput.INPUT_PATHS`:
+
+| Target field | Path | Columns | Arrival rate |
+|---|---|---|---|
+| `arrival_rate` of the SRU | `direct` | `arrival_rate` (with `arrival_rate_time_unit`) | as given |
+| `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU, times the LRU's arrival rate from the `items` sheet |
+
+The LRU's own arrival rate on `items`, when given, is by Model 1's four
+paths (Model 1's `INPUT_PATHS`).
 
 Validation refuses repeated SRU names, an SRU named like the LRU, and an
 SRU whose rate comes from its share when the `items` sheet gives the LRU no
 arrival rate (`missing_lru_arrival_rate`, reported on the `srus` sheet).
 `SRURawInput.path_checks(lru_rate)` records which way gave an SRU's rate,
 and warns when its other way is complete and more than 1% away, or cannot
-be computed. `sru_arrival_rates(raw)` gives every SRU's rate per day.
+be computed.
+
+### `sru_arrival_rates(raw)`
+
+Gives every SRU's rate per day.
+
+### `resolve(raw)`
 
 `resolve()` converts every time to days and every rate to per day. When
 `cost_cap` is omitted it is the cost of Model 1's `default_max_stock_level`
@@ -74,117 +109,6 @@ of spare LRUs for the LRU's pipeline with no SRU stock. When
 The cost cap is applied with a tolerance: a solution costing no more than
 a billionth of a spare of the cheapest kind (`COST_CAP_TOLERANCE`, Model
 3's) over `cost_cap` is within it.
-
-- `max_sru_stock(params)` — for each SRU, the most spares of it alone
-  within the cap.
-- `lru_spares_within(params, sru_cost)` — the most spare LRUs the cap
-  still pays for after `sru_cost` spent on SRUs; negative when that alone
-  is over the cap.
-- `table_rows(params)` — an upper bound on the rows of
-  `analytic_efficient_curve`, computed without it and without a loop over
-  the cap: the k-th SRU solution costs at least k of the cheapest SRU,
-  which bounds the LRU stocks left for it. On the example it is about 3
-  times the actual number.
-- `work(params, *, raised_precision=False)` — an upper bound on the
-  elementary steps `analytic_efficient_curve` takes at that precision, in
-  Model 1's unit, known without running it:
-    - `RUN_WORK` (3,000);
-    - `step_1_work(params, *, in_decimal)`: Model 1's table for each SRU
-      (`sru_levels` gives the prices and the levels the tables hold),
-      and Model 2's allocation over them for at most Model 2's
-      `allocation_steps` steps, each also summing every SRU's EBO_i and
-      VBO_i (`STEP_SRU_WORK`, 15 per SRU);
-    - for each SRU solution, `CURVE_WORK` (400) and `CURVE_SRU_WORK` (40)
-      per SRU, and the LRU's table: with B of the cap left, at most B /
-      c_0 + 2 rows, each a point of the efficient curve (`POINT_WORK`, 3,
-      and `POINT_SRU_WORK`, 0.5 per SRU column). With
-      `number_of_systems` N each table's recursion is continued N stock
-      levels (Model 1's `CONTINUED_ROW_WORK` each), each curve costs
-      `AVAILABILITY_CURVE_WORK` (100) more and each row Model 1's
-      `AVAILABILITY_ROW_WORK`. Model 2's `sum_over_states` bounds the sum
-      over the solutions.
-    - With mixed SRU prices the bound can be several times the run: Step 1
-      buys the SRUs that cut backorders most per unit of cost first, where
-      the bound takes the cheapest first.
-- `lru_stock_column(params)` — the name of the LRU's stock column.
-- `lru_arrival_rate(params)` — the SRUs' arrival rates added up.
-- `sru_tables(params, *, raised_precision=False)` — Model 1's
-  `backorder_table` for each SRU's pipeline, for every stock up to one
-  past `max_sru_stock`: the allocation can then take the step that
-  crosses the cap, which ends the source's sequence, instead of skipping
-  an SRU whose table ran out. Its `expected_backorders` and `backorder_variance` are
-  the SRU's backorders' mean and variance.
-- `sru_solutions(params, *, raised_precision=False)` — the efficient SRU
-  solutions: Model 2's `efficient_solutions` on `sru_tables`, for every
-  step whose SRU cost is within the cap. One row per step (index
-  `sru_step`, step 0 buying nothing), with columns:
-    - one `stock_level_<sru_name>` per SRU;
-    - `sru_purchased` and `marginal_value`, Model 2's `item_purchased` and
-      quotient;
-    - `cumulative_cost`, the SRU stock's cost;
-    - `expected_backorders` and `backorder_variance`, the SRUs' added up,
-      read from the tables (not Model 2's running total).
-- `sru_steps(params, tables)` — `sru_solutions` from given `sru_tables`,
-  before its sums are rounded to doubles: at raised precision they keep
-  the tables' `Decimal` values. Model 5 calls it for its depot.
-- `lru_table(params, sru_ebo, sru_vbo, max_stock_level, *, sru_stocked,
-  raised_precision=False)` — the LRU's backorder table for every LRU stock
-  up to `max_stock_level`, given the SRUs' summed expected backorders and
-  variance, and the name of the distribution taken for the number of LRUs
-  in repair. That number's mean and variance come from the LRU's own
-  repair pipeline and the SRUs' summed backorders. The distribution:
-    - Poisson under `metric`, and under `vari-metric` when no SRU is
-      stocked: Model 1's `backorder_table` with the LRU's arrival rate and
-      the mean divided by it as the time.
-    - Negative binomial (Model 3's `negative_binomial_table`) under
-      `vari-metric` when an SRU is stocked.
-    - Poisson again, the negative binomial's limit, where the
-      variance-to-mean ratio comes out at most 1 although an SRU is
-      stocked: the SRU stocks are so deep that their backorders' variance
-      and mean no longer differ in the arithmetic used (`postcheck`
-      reports it).
-    - Empty (Model 3's `empty_pipeline_table`) where the mean divided by
-      the arrival rate is not positive as a double: only with no LRU
-      repair time and the SRUs' backorders at or below zero in the
-      arithmetic used (`postcheck` reports it).
-- `restricted_curves(params, *, raised_precision=False)` — for each SRU
-  solution in turn, a table over every LRU stock the cap leaves for it,
-  from 0 up (a generator). Columns:
-    - `stock_level_<item_name>` and one `stock_level_<sru_name>` per SRU;
-    - `sru_step`, the SRU solution's step;
-    - `cumulative_cost`, and `expected_backorders`, the LRU's;
-    - `sru_expected_backorders` and `sru_backorder_variance`, the SRU
-      solution's sums;
-    - `lru_distribution`: `poisson`, `negative binomial` or `empty`;
-    - with `number_of_systems`, `availability` after `expected_backorders`:
-      the expected share of systems up. A system carries one LRU, so every
-      LRU backorder is an empty slot on a system of its own, and at most
-      the N systems are down; an SRU backorder delays the repair of an LRU
-      and holds down no system itself. `lru_table` continues the LRU
-      table's recursions N stock levels past it, in whichever distribution
-      it took (Model 1's `backorder_table` for a Poisson pipeline), keeping
-      only the values it needs (`logistics_optim.availability.expected_backorders_beyond`),
-      and the expected systems down are `EBO_0(s_0) - EBO_0(s_0 + N)`
-      (`systems_down_from_backorders`), in the run's arithmetic; the column
-      is `1 - ` that `/ N`
-      (`share_up_availability`), in [0, 1], and above `1 -
-      expected_backorders / number_of_systems` where the pipeline can hold
-      more LRUs than there are systems.
-- `efficient_curve(restricted)` — the core algorithm's last step. It takes
-  the restricted curves, not the schema, so it runs on tables computed any
-  other way. It keeps every point, sorted by cost and, among equal costs,
-  by expected backorders (index `solution`), and adds `efficient`: whether
-  the point lies on the southwestern boundary of the convex hull of all of
-  them, a vertex or on an edge (Model 3's `southwest_boundary`).
-- `analytic_efficient_curve(params, *, raised_precision=False)` —
-  `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
-  It has every computed solution, not only the efficient ones, and with
-  `number_of_systems` the restricted curves' `availability`.
-- `basket_for_target` — re-exported unchanged from Model 1.
-- `basket_for_availability_targets(table, availability_targets)` — Model
-  1's function of the same name on the full table's `availability`, with
-  its `stock_level` column renamed to `solution`: for each target, the
-  cheapest computed solution that meets it, which need not be efficient.
 
 The efficient curve is the source's heuristic, and the SRU stocks it
 computes are only those of the efficient SRU solutions, whatever the LRU
@@ -200,6 +124,122 @@ stock. It can miss efficient solutions in two ways:
 A point the curve marks efficient can then lie above the boundary of all
 solutions. The tests keep one such case.
 
+### `max_sru_stock(params)`
+
+For each SRU, the most spares of it alone within the cap.
+
+### `lru_spares_within(params, sru_cost)`
+
+The most spare LRUs the cap still pays for after `sru_cost` spent on SRUs;
+negative when that alone is over the cap.
+
+### `lru_stock_column(params)`
+
+The name of the LRU's stock column.
+
+### `lru_arrival_rate(params)`
+
+The SRUs' arrival rates added up.
+
+### `sru_tables(params, *, raised_precision=False)`
+
+Model 1's `backorder_table` for each SRU's pipeline, for every stock up to
+one past `max_sru_stock`: the allocation can then take the step that
+crosses the cap, which ends the source's sequence, instead of skipping an
+SRU whose table ran out. Its `expected_backorders` and
+`backorder_variance` are the SRU's backorders' mean and variance.
+
+### `sru_solutions(params, *, raised_precision=False)`
+
+The efficient SRU solutions: Model 2's `efficient_solutions` on
+`sru_tables`, for every step whose SRU cost is within the cap. One row per
+step (index `sru_step`, step 0 buying nothing), with columns:
+
+- one `stock_level_<sru_name>` per SRU;
+- `sru_purchased` and `marginal_value`, Model 2's `item_purchased` and
+  quotient;
+- `cumulative_cost`, the SRU stock's cost;
+- `expected_backorders` and `backorder_variance`, the SRUs' added up, read
+  from the tables (not Model 2's running total).
+
+### `sru_steps(params, tables)`
+
+`sru_solutions` from given `sru_tables`, before its sums are rounded to
+doubles: at raised precision they keep the tables' `Decimal` values. Model
+5 calls it for its depot.
+
+### `lru_table(params, sru_ebo, sru_vbo, max_stock_level, *, sru_stocked, raised_precision=False)`
+
+The LRU's backorder table for every LRU stock up to `max_stock_level`,
+given the SRUs' summed expected backorders and variance, and the name of
+the distribution taken for the number of LRUs in repair. That number's
+mean and variance come from the LRU's own repair pipeline and the SRUs'
+summed backorders. The distribution:
+
+- Poisson under `metric`, and under `vari-metric` when no SRU is stocked:
+  Model 1's `backorder_table` with the LRU's arrival rate and the mean
+  divided by it as the time.
+- Negative binomial (Model 3's `negative_binomial_table`) under
+  `vari-metric` when an SRU is stocked.
+- Poisson again, the negative binomial's limit, where the
+  variance-to-mean ratio comes out at most 1 although an SRU is stocked:
+  the SRU stocks are so deep that their backorders' variance and mean no
+  longer differ in the arithmetic used (`postcheck` reports it).
+- Empty (Model 3's `empty_pipeline_table`) where the mean divided by the
+  arrival rate is not positive as a double: only with no LRU repair time
+  and the SRUs' backorders at or below zero in the arithmetic used
+  (`postcheck` reports it).
+
+### `restricted_curves(params, *, raised_precision=False)`
+
+For each SRU solution in turn, a table over every LRU stock the cap leaves
+for it, from 0 up (a generator). Columns:
+
+- `stock_level_<item_name>` and one `stock_level_<sru_name>` per SRU;
+- `sru_step`, the SRU solution's step;
+- `cumulative_cost`, and `expected_backorders`, the LRU's;
+- `sru_expected_backorders` and `sru_backorder_variance`, the SRU
+  solution's sums;
+- `lru_distribution`: `poisson`, `negative binomial` or `empty`;
+- with `number_of_systems`, `availability` after `expected_backorders`:
+  the expected share of systems up. A system carries one LRU, so every LRU
+  backorder is an empty slot on a system of its own, and at most the N
+  systems are down; an SRU backorder delays the repair of an LRU and holds
+  down no system itself. `lru_table` continues the LRU table's recursions
+  N stock levels past it, in whichever distribution it took (Model 1's
+  `backorder_table` for a Poisson pipeline), keeping only the values it
+  needs (`logistics_optim.availability.expected_backorders_beyond`), and
+  the expected systems down are `EBO_0(s_0) - EBO_0(s_0 + N)`
+  (`systems_down_from_backorders`), in the run's arithmetic; the column is
+  `1 - ` that `/ N` (`share_up_availability`), in [0, 1], and above `1 -
+  expected_backorders / number_of_systems` where the pipeline can hold
+  more LRUs than there are systems.
+
+### `efficient_curve(restricted)`
+
+The core algorithm's last step. It takes the restricted curves, not the
+schema, so it runs on tables computed any other way. It keeps every point,
+sorted by cost and, among equal costs, by expected backorders (index
+`solution`), and adds `efficient`: whether the point lies on the
+southwestern boundary of the convex hull of all of them, a vertex or on an
+edge (Model 3's `southwest_boundary`).
+
+### `analytic_efficient_curve(params, *, raised_precision=False)`
+
+`efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
+It has every computed solution, not only the efficient ones, and with
+`number_of_systems` the restricted curves' `availability`.
+
+### `basket_for_target(table, *, target_ebo=None, budget=None)`
+
+Re-exported unchanged from Model 1.
+
+### `basket_for_availability_targets(table, availability_targets)`
+
+Model 1's function of the same name on the full table's `availability`,
+with its `stock_level` column renamed to `solution`: for each target, the
+cheapest computed solution that meets it, which need not be efficient.
+
 ## Range, precision and checks
 
 Deep in the SRU sequence, where two SRUs' next steps lower the expected
@@ -209,10 +249,12 @@ flags are not affected (the points concerned differ by about 1e-16 in
 expected backorders); only the stock vectors of points that are not
 efficient can differ from an exact computation.
 
-`pipeline_means(params)` gives the largest mean each pipeline has: the
-LRU's with no SRU stock, and each SRU's. Every pipeline distribution's
-recursion starts from its probability of zero, which is no smaller than the
-exponential of minus that mean.
+### `pipeline_means(params)`
+
+Gives the largest mean each pipeline has: the LRU's with no SRU stock, and
+each SRU's. Every pipeline distribution's recursion starts from its
+probability of zero, which is no smaller than the exponential of minus
+that mean.
 
 - Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE`, Model 1's), the
   whole computation runs in doubles. Deep SRU stocks, which a large
@@ -223,16 +265,13 @@ exponential of minus that mean.
   not.
 - Above 500, or with `raised_precision=True`, it runs in 50-digit decimal
   arithmetic (`DECIMAL_DIGITS`): the SRU and LRU tables keep their
-  `Decimal` values, as do Model 2's running totals and the SRUs' sums,
-  and the results are rounded to doubles. `raised_precision_needed(params,
-  *, raised_precision=False)` says which. The LRU's pipeline time is
-  passed to Model 1's `backorder_table` as a double, so it carries a
-  relative error of about `1e-16` either way.
+  `Decimal` values, as do Model 2's running totals and the SRUs' sums, and
+  the results are rounded to doubles. `raised_precision_needed` says which.
+  The LRU's pipeline time is passed to Model 1's `backorder_table` as a
+  double, so it carries a relative error of about `1e-16` either way.
 - Beyond a mean of about `2.3e18` the starting probability is not
-  representable in that arithmetic either: `check_computable(params)`
-  raises `ValueError` naming the LRU or the SRU, before anything is
-  computed. `analytic_efficient_curve`, `restricted_curves`,
-  `sru_solutions` and `precompute` call it.
+  representable in that arithmetic either: `check_computable` raises
+  `ValueError` naming the LRU or the SRU, before anything is computed.
 - The table has a row per SRU solution and LRU stock, so its size grows
   with the square of `cost_cap`: the example's 802 rows take about a
   quarter of a second.
@@ -242,16 +281,28 @@ exponential of minus that mean.
   with a bound on the rows should give `cost_cap`, and can check
   `table_rows` first.
 
-`precompute(raw, params, *, raised_precision=False)` records, when `raw`
-has them, Model 1's input path checks for the LRU's arrival rate (when it
-gives one) and each SRU's path checks, and a `warning` when the SRUs' rates
-add up to more than 1% away from the LRU's own: the SRUs' sum is used. Then
-a `warning` for the LRU and each SRU whose largest mean is above 500, or
-one `info` check saying the computation runs in doubles or, when asked, in
-decimal; and an `info` check naming the approximation.
+### `raised_precision_needed(params, *, raised_precision=False)`
 
-`postcheck(params, table, *, raised_precision=False)` gives a `warning`
-for each of:
+Whether the computation runs in decimal arithmetic (above).
+
+### `check_computable(params)`
+
+Raises the `ValueError` above. `analytic_efficient_curve`,
+`restricted_curves`, `sru_solutions` and `precompute` call it.
+
+### `precompute(raw, params, *, raised_precision=False)`
+
+Records, when `raw` has them, Model 1's input path checks for the LRU's
+arrival rate (when it gives one) and each SRU's path checks, and a
+`warning` when the SRUs' rates add up to more than 1% away from the LRU's
+own: the SRUs' sum is used. Then a `warning` for the LRU and each SRU
+whose largest mean is above 500, or one `info` check saying the
+computation runs in doubles or, when asked, in decimal; and an `info`
+check naming the approximation.
+
+### `postcheck(params, table, *, raised_precision=False)`
+
+Gives a `warning` for each of:
 
 - `expected_backorders`, `sru_expected_backorders` or
   `sru_backorder_variance` below zero;
@@ -267,12 +318,52 @@ for each of:
 It suggests raised precision when the table was computed in doubles, and
 gives one `info` check when it finds nothing.
 
+### `table_rows(params, *, raised_precision=False)`
+
+An upper bound on the rows of `analytic_efficient_curve`, computed without
+it and without a loop over the cap: the k-th SRU solution costs at least k
+of the cheapest SRU, which bounds the LRU stocks left for it. On the
+example it is about 3 times the actual number.
+
+### `work(params, *, raised_precision=False)`
+
+An upper bound on the elementary steps `analytic_efficient_curve` takes at
+that precision, in Model 1's unit, known without running it:
+
+- `RUN_WORK` (3,000);
+- `step_1_work(params, *, in_decimal)`: Model 1's table for each SRU
+  (`sru_levels` gives the prices and the levels the tables hold), and
+  Model 2's allocation over them for at most Model 2's `allocation_steps`
+  steps, each also summing every SRU's EBO_i and VBO_i (`STEP_SRU_WORK`,
+  15 per SRU);
+- for each SRU solution, `CURVE_WORK` (400) and `CURVE_SRU_WORK` (40) per
+  SRU, and the LRU's table: with B of the cap left, at most B / c_0 + 2
+  rows, each a point of the efficient curve (`POINT_WORK`, 3, and
+  `POINT_SRU_WORK`, 0.5 per SRU column). With `number_of_systems` N each
+  table's recursion is continued N stock levels (Model 1's
+  `CONTINUED_ROW_WORK` each), each curve costs `AVAILABILITY_CURVE_WORK`
+  (100) more and each row Model 1's `AVAILABILITY_ROW_WORK`. Model 2's
+  `sum_over_states` bounds the sum over the solutions.
+- With mixed SRU prices the bound can be several times the run: Step 1
+  buys the SRUs that cut backorders most per unit of cost first, where the
+  bound takes the cheapest first.
+
 ## Plots, example, registry
 
-- `plots.py` — `plot_efficient_curve` (each SRU solution's curve as a thin
-  line, the efficient points joined as the efficient curve) and
-  `plot_stock_levels_by_item` (Model 2's function of that name over the
-  efficient rows: the LRU's and each SRU's stock along the curve).
+`plots.py`:
+
+### `plot_efficient_curve(table)`
+
+Each SRU solution's curve as a thin line, the efficient points joined as
+the efficient curve.
+
+### `plot_stock_levels_by_item(table)`
+
+Model 2's function of that name over the efficient rows: the LRU's and
+each SRU's stock along the curve.
+
+The rest:
+
 - `example.py` — `EXAMPLE`, one filled-in raw input (an engine on 24
   aircraft with three SRUs, the 80% target needing spare engines and
   spares of every SRU), the one in

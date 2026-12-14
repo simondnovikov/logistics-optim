@@ -5,143 +5,230 @@ allocated spares via the Marginal Allocation Algorithm. This file documents
 the code in this directory — how to use the schemas and what each function
 computes.
 
-## What the code in this directory does
+## Final input (`schema.py`)
 
-- `schema.py` — `LRUItem`: one LRU's parameters (`item_name`,
-  `arrival_rate` (`lambda_j`), `mean_repair_time` (`T_j`), `unit_cost`
-  (`c_j`), `max_stock_level`) — the same fields as Model 1's final schema,
-  minus `number_of_systems` (that's shared, not per-item). `SingleBaseMultiLRUInput`:
-  `items` (>= 2 LRUs, unique `item_name`s), `cost_cap` (`C^max`, stops the
-  allocation algorithm), and an optional shared `number_of_systems`, the
-  systems that each carry one unit of every item; the allocation does not
-  use it, only the `availability` column and its target lookups.
-- `raw_schema.py` — `SingleBaseMultiLRURawInput` + `resolve()`: `items` is a
-  list of Model 1's own `SingleBaseSingleLRURawInput` (one per LRU) — reuses
-  its arrival-rate derivation and unit conversion unchanged, once per item.
-  `cost_cap` is auto-computed (sum of each item's own resolved
-  `max_stock_level * unit_cost`) if omitted.
-- `compute.py`:
-  - `item_tables(params, *, raised_precision=False)` — each item's own Model 1-shaped
-    `backorder_table` (items are independent, so this is literally Model 1
-    applied per item — including its range and precision: an item whose
-    `arrival_rate * mean_repair_time` exceeds 500 is tabulated in decimal
-    arithmetic, and one beyond about `2.3e18` raises `ValueError` before
-    any item is tabulated). With `raised_precision`, every item is
-    tabulated in decimal arithmetic and its table keeps the unrounded
-    `Decimal` values.
-  - `precompute(raw, params, *, raised_precision=False)` — every item's
-    Model 1 checks, starting with the item's input path checks (at raised precision with `decimal_values`, since the
-    item tables keep their `Decimal` values), then one for the running total; raises Model 1's
-    `ValueError` for an item beyond its range, like `item_tables` does.
-  - `postcheck(params, table, *, raised_precision=False)` — a `warning`
-    for each sign of double rounding residue: a running total of
-    `expected_backorders` below zero or going up, a negative
-    `marginal_value` (the paper's quotients are positive), an
-    `availability` outside [0, 1] (above 1 where an item's expected
-    backorders came out below zero). It suggests
-    raised precision when the tables were computed in doubles; `info`
-    otherwise. It does
-    not see a running total that is wrong but still positive: at the
-    default lengths it can end near `1e-13` where the true value is far
-    smaller. When `availability` is NaN at some steps (below), one more
-    `warning` says at how many.
-  - `table_rows(params, *, raised_precision=False)` — the most rows
-    `analytic_efficient_solutions` can have, without computing it: step 0,
-    and at most one step per stock level of every item and at most
-    `allocation_steps` steps under `cost_cap` (the units the cap buys
-    cheapest first, plus the step that crosses the cap and one more for
-    rounding).
-  - `work(params, *, raised_precision=False)` — an upper bound on the
-    elementary steps `analytic_efficient_solutions` takes, in Model 1's
-    unit, known without running it: `RUN_WORK` (1,000), Model 1's
-    `table_work` for each item, and `allocation_work(steps, items,
-    in_decimal=...)` for the allocation: `STEP_WORK` (5) a step and
-    `QUOTIENT_WORK` (5.5), or `DECIMAL_QUOTIENT_WORK` (6) with `Decimal`
-    tables, per item and step, as every step forms the quotient of every
-    item in play and writes every item's stock.
-    - `allocation_steps(costs, levels, cost_cap)` bounds the steps. Each
-      step buys one unit, and every step but the last ends below the cap,
-      so there are at most as many as the units the cap pays for when the
-      cheapest are bought first, plus the last; and no more than the
-      tables hold. The algorithm itself may buy far fewer (it buys what
-      cuts backorders most per unit of cost first), or about that many:
-      once the shortage probabilities of cheap items are lost in rounding,
-      it goes on buying them at quotients of rounding residue until the
-      cap, as the source's procedure does.
-    - `sum_over_states(costs, levels, budget, (a, b, c))` is the same
-      bound for a sum over the states of such a sequence of a + b B +
-      c B^2, B being the budget left at a state: the state after k
-      purchases has at most the budget less the k cheapest units' cost
-      left. Models 4 and 5 use it for work that grows with what an SRU
-      solution leaves of the cap.
-  - `efficient_solutions(item_tables, cost_cap, number_of_systems=None)` —
-    the core Marginal Allocation Algorithm. Takes tables directly (not the
-    schema), so the same function runs on analytic or simulated item
-    tables. Returns one row per step: `item_purchased`, `marginal_value`
-    (the canceled quotient), `cumulative_cost`, `expected_backorders`, and
-    one `stock_level_<item_name>` column per item; with
-    `number_of_systems`, also `availability` right after
-    `expected_backorders` (`step_availability`), which the allocation
-    itself does not read. Models 3 to 5 call it over their bases' or SRUs'
-    tables without `number_of_systems`. `expected_backorders` is
-    accumulated step by step from the items' total (Step 2), in the
-    arithmetic of the tables' values. From double tables it carries a
-    rounding error that grows with that total and with the number of items
-    (up to about `2e-12` for a total near 1000, `1e-10` near 20000) and can
-    end slightly below zero; from the `Decimal` tables of
-    `item_tables(raised_precision=True)` it is kept in 50 digits. The
-    returned table holds doubles either way.
-  - `step_availability(item_tables, table, number_of_systems)` — the
-    availability at each step of an `efficient_solutions` table: each
-    item's `expected_backorders` at its stock in that step, read from its
-    table, put through `logistics_optim.availability.aircraft_availability`,
-    the Aircraft Availability Model's product (O'Malley 1983, equations
-    (2.1) and (2.5); Sherbrooke's form)
-    `prod_j (1 - EBO_j(s_j) / (N * Z_j)) ** Z_j` with `N =
-    number_of_systems` and every `Z_j = 1`. The step's
-    `expected_backorders` is not enough: two backorders on the same system
-    hold down one system, so `1 - expected_backorders / number_of_systems`
-    would understate the systems up, and the product is at or above it.
-    The formula assumes each item's backorders are spread at random over
-    the systems, independently of the other items' (as the items'
-    pipelines are), and that no part is moved from one system to another
-    (no cannibalization). The formula comes from O'Malley, not from
-    Section 2 of the paper, whose allocation minimizes the total expected
-    backorders: the allocation is the paper's, and the column only
-    measures its steps.
-    Where some item's expected backorders exceed `number_of_systems`, its
-    factor `1 - EBO_j / N`, the probability that a system has the item,
-    would be negative (and two such factors would make a positive product
-    of them): the availability is NaN there. Those steps are the first
-    ones, as an item's expected backorders only fall with its stock, and
-    no availability target is met at them.
-  - `analytic_efficient_solutions(params, *, raised_precision=False)` —
-    convenience wrapper: `efficient_solutions(item_tables(params,
-    raised_precision=...), params.cost_cap, params.number_of_systems)`.
-  - `optimal_solution(table, backorder_cost)` — the efficient solution for a
-    given cost-per-shortage `q`.
-  - `basket_for_target` — re-exported unchanged from Model 1 (generic over
-    `expected_backorders`/`cumulative_cost` columns).
-  - `basket_for_availability_targets(table, availability_targets)` — Model
-    1's function of the same name on the table's `availability`, with its
-    output's `stock_level` column renamed to `step` (Model 2 has no single
-    scalar stock level; see the per-item columns on `table` instead). For
-    each target it is the first step of the paper's allocation (by total
-    expected backorders) that reaches it, not the cheapest stock that
-    does: the allocation does not aim at this availability, and a model
-    that allocates by the availability itself (the Aircraft Availability
-    Model's) can reach the same target for less. With three items of
-    `lambda_j * T_j` 3, 1 and 0.5 at costs 1, 5 and 2 and 4 systems, the
-    80% target's step costs 12, while stocks (4, 1, 1) reach it for 11.
-- `plots.py` — `plot_efficient_curve` re-exported unchanged from Model 1;
-  `plot_stock_levels_by_item` (new) — each item's stock level vs. cumulative
-  cost, showing how the algorithm spreads the budget across items.
+`SingleBaseMultiLRUInput`. Every number is finite.
+
+| Field | Type / allowed values | Meaning |
+|---|---|---|
+| `items` | list of at least 2 `LRUItem`, unique `item_name`s | The LRUs, one `LRUItem` each (below). |
+| `cost_cap` | float, above 0 | `C^max`, stops the allocation algorithm. |
+| `number_of_systems` | int above 0, optional | Shared: the systems that each carry one unit of every item; the allocation does not use it, only the `availability` column and its target lookups. |
+
+`LRUItem`, one LRU's parameters — the same fields as Model 1's final
+schema, minus `number_of_systems` (that's shared, not per-item):
+
+| Field | Type / allowed values | Meaning |
+|---|---|---|
+| `item_name` | text | Label for this LRU in tables and plots. |
+| `arrival_rate` | float, above 0 | `lambda_j`, defects per time unit. |
+| `mean_repair_time` | float, above 0 | `T_j`, in the time unit of `arrival_rate`. |
+| `unit_cost` | float, above 0 | `c_j`, the cost of one spare. |
+| `max_stock_level` | int, at least 0 | How far to tabulate this item. |
+
+## Raw input (`raw_schema.py`)
+
+`SingleBaseMultiLRURawInput` + `resolve()`: `items` is a list of Model 1's
+own `SingleBaseSingleLRURawInput` (one per LRU) — reuses its arrival-rate
+derivation and unit conversion unchanged, once per item. As tables, the
+raw input is two sheets: `items`, one row per LRU with Model 1's columns,
+and `settings`, a single optional row holding `cost_cap` and
+`number_of_systems`. A time unit is one of `hour`, `day`, `week`,
+`month`, `year`, `day` when blank.
+
+| Sheet | Column | Meaning | Unit |
+|---|---|---|---|
+| `items` | `item_name` | Label of the LRU; must differ between rows (`repeated_item_name`). | — |
+| `items` | `arrival_rate` | Defect arrivals, if already known. | per `arrival_rate_time_unit` |
+| `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
+| `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
+| `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `number_of_systems` | Fleet size the item is installed across, for its arrival-rate paths. | systems |
+| `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
+| `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `unit_cost` | Cost per spare unit (required). | cost |
+| `items` | `max_stock_level` | The item's tabulation horizon; Model 1's default when blank. | stock level |
+| `settings` | `cost_cap` | `C^max`; auto-computed if omitted (see `resolve()`). | cost |
+| `settings` | `number_of_systems` | Shared fleet size, for the availability column and targets. | systems |
+
+Each row of `items` gives its arrival rate by one of Model 1's input paths
+(Model 1's `INPUT_PATHS`, with its column names, units and meaning):
+
+| Target field | Path | Columns |
+|---|---|---|
+| `arrival_rate` of the item | `direct` | `arrival_rate` |
+| `arrival_rate` of the item | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
+| `arrival_rate` of the item | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
+| `arrival_rate` of the item | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+
+### `resolve(raw)`
+
+Resolves each item with Model 1's `resolve()` (a refusal is reported at
+that item, as a validation error of the raw input would be) and returns
+`SingleBaseMultiLRUInput`. `cost_cap` is auto-computed (sum of each item's
+own resolved `max_stock_level * unit_cost`) if omitted.
+
+## Computation (`compute.py`)
+
+### `item_tables(params, *, raised_precision=False)`
+
+Each item's own Model 1-shaped `backorder_table` (items are independent,
+so this is literally Model 1 applied per item — including its range and
+precision: an item whose `arrival_rate * mean_repair_time` exceeds 500 is
+tabulated in decimal arithmetic, and one beyond about `2.3e18` raises
+`ValueError` before any item is tabulated). With `raised_precision`, every
+item is tabulated in decimal arithmetic and its table keeps the unrounded
+`Decimal` values.
+
+### `efficient_solutions(item_tables, cost_cap, number_of_systems=None)`
+
+The core Marginal Allocation Algorithm. Takes tables directly (not the
+schema), so the same function runs on analytic or simulated item tables.
+Returns one row per step: `item_purchased`, `marginal_value` (the canceled
+quotient), `cumulative_cost`, `expected_backorders`, and one
+`stock_level_<item_name>` column per item; with `number_of_systems`, also
+`availability` right after `expected_backorders` (`step_availability`),
+which the allocation itself does not read. Models 3 to 5 call it over
+their bases' or SRUs' tables without `number_of_systems`.
+`expected_backorders` is accumulated step by step from the items' total
+(Step 2), in the arithmetic of the tables' values. From double tables it
+carries a rounding error that grows with that total and with the number of
+items (up to about `2e-12` for a total near 1000, `1e-10` near 20000) and
+can end slightly below zero; from the `Decimal` tables of
+`item_tables(raised_precision=True)` it is kept in 50 digits. The returned
+table holds doubles either way.
+
+### `step_availability(item_tables, table, number_of_systems)`
+
+The availability at each step of an `efficient_solutions` table: each
+item's `expected_backorders` at its stock in that step, read from its
+table, put through `logistics_optim.availability.aircraft_availability`,
+the Aircraft Availability Model's product (O'Malley 1983, equations (2.1)
+and (2.5); Sherbrooke's form) `prod_j (1 - EBO_j(s_j) / (N * Z_j)) **
+Z_j` with `N = number_of_systems` and every `Z_j = 1`. The step's
+`expected_backorders` is not enough: two backorders on the same system
+hold down one system, so `1 - expected_backorders / number_of_systems`
+would understate the systems up, and the product is at or above it. The
+formula assumes each item's backorders are spread at random over the
+systems, independently of the other items' (as the items' pipelines are),
+and that no part is moved from one system to another (no
+cannibalization). The formula comes from O'Malley, not from Section 2 of
+the paper, whose allocation minimizes the total expected backorders: the
+allocation is the paper's, and the column only measures its steps.
+
+Where some item's expected backorders exceed `number_of_systems`, its
+factor `1 - EBO_j / N`, the probability that a system has the item, would
+be negative (and two such factors would make a positive product of them):
+the availability is NaN there. Those steps are the first ones, as an
+item's expected backorders only fall with its stock, and no availability
+target is met at them.
+
+### `analytic_efficient_solutions(params, *, raised_precision=False)`
+
+Convenience wrapper: `efficient_solutions(item_tables(params,
+raised_precision=...), params.cost_cap, params.number_of_systems)`; this
+is `SPEC.core_table`.
+
+### `optimal_solution(table, backorder_cost)`
+
+The efficient solution for a given cost-per-shortage `q`.
+
+### `basket_for_target(table, *, target_ebo=None, budget=None)`
+
+Re-exported unchanged from Model 1 (generic over
+`expected_backorders`/`cumulative_cost` columns).
+
+### `basket_for_availability_targets(table, availability_targets)`
+
+Model 1's function of the same name on the table's `availability`, with
+its output's `stock_level` column renamed to `step` (Model 2 has no single
+scalar stock level; see the per-item columns on `table` instead). For each
+target it is the first step of the paper's allocation (by total expected
+backorders) that reaches it, not the cheapest stock that does: the
+allocation does not aim at this availability, and a model that allocates
+by the availability itself (the Aircraft Availability Model's) can reach
+the same target for less. With three items of `lambda_j * T_j` 3, 1 and
+0.5 at costs 1, 5 and 2 and 4 systems, the 80% target's step costs 12,
+while stocks (4, 1, 1) reach it for 11.
+
+## Range, precision and checks
+
+Each item's range and precision are Model 1's (`item_tables` above).
+
+### `precompute(raw, params, *, raised_precision=False)`
+
+Every item's Model 1 checks, starting with the item's input path checks
+(at raised precision with `decimal_values`, since the item tables keep
+their `Decimal` values), then one for the running total; raises Model 1's
+`ValueError` for an item beyond its range, like `item_tables` does.
+
+### `postcheck(params, table, *, raised_precision=False)`
+
+A `warning` for each sign of double rounding residue: a running total of
+`expected_backorders` below zero or going up, a negative `marginal_value`
+(the paper's quotients are positive), an `availability` outside [0, 1]
+(above 1 where an item's expected backorders came out below zero). It
+suggests raised precision when the tables were computed in doubles; `info`
+otherwise. It does not see a running total that is wrong but still
+positive: at the default lengths it can end near `1e-13` where the true
+value is far smaller. When `availability` is NaN at some steps (see
+`step_availability`), one more `warning` says at how many.
+
+### `table_rows(params, *, raised_precision=False)`
+
+The most rows `analytic_efficient_solutions` can have, without computing
+it: step 0, and at most one step per stock level of every item and at most
+`allocation_steps` steps under `cost_cap` (the units the cap buys cheapest
+first, plus the step that crosses the cap and one more for rounding).
+
+### `work(params, *, raised_precision=False)`
+
+An upper bound on the elementary steps `analytic_efficient_solutions`
+takes, in Model 1's unit, known without running it: `RUN_WORK` (1,000),
+Model 1's `table_work` for each item, and `allocation_work(steps, items,
+in_decimal=...)` for the allocation: `STEP_WORK` (5) a step and
+`QUOTIENT_WORK` (5.5), or `DECIMAL_QUOTIENT_WORK` (6) with `Decimal`
+tables, per item and step, as every step forms the quotient of every item
+in play and writes every item's stock.
+
+- `allocation_steps(costs, levels, cost_cap)` bounds the steps. Each step
+  buys one unit, and every step but the last ends below the cap, so there
+  are at most as many as the units the cap pays for when the cheapest are
+  bought first, plus the last; and no more than the tables hold. The
+  algorithm itself may buy far fewer (it buys what cuts backorders most
+  per unit of cost first), or about that many: once the shortage
+  probabilities of cheap items are lost in rounding, it goes on buying
+  them at quotients of rounding residue until the cap, as the source's
+  procedure does.
+- `sum_over_states(costs, levels, budget, (a, b, c))` is the same bound
+  for a sum over the states of such a sequence of a + b B + c B^2, B being
+  the budget left at a state: the state after k purchases has at most the
+  budget less the k cheapest units' cost left. Models 4 and 5 use it for
+  work that grows with what an SRU solution leaves of the cap.
+
+## Plots, example, registry
+
+`plots.py`:
+
+### `plot_efficient_curve(table)`
+
+Re-exported unchanged from Model 1.
+
+### `plot_stock_levels_by_item(table)`
+
+New: each item's stock level vs. cumulative cost, showing how the
+algorithm spreads the budget across items.
+
+The rest:
+
 - `example.py` — `EXAMPLE`, one filled-in raw input (three items, two
-  given by fleet and reliability figures, one by its arrival rate), the one
-  in `examples/single_base_multi_lru.xlsx`; it is `SPEC.example`.
+  given by fleet and reliability figures, one by its arrival rate), the
+  one in `examples/single_base_multi_lru.xlsx`; it is `SPEC.example`.
 - `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
   (`core_table` is `analytic_efficient_solutions`; `table_rows`,
-  `precompute` and `postcheck` are the functions above). As tables, the raw input
-  is two sheets: `items`, one row per LRU with Model 1's columns, and
-  `settings`, a single optional row holding `cost_cap` and
-  `number_of_systems`.
+  `precompute` and `postcheck` are the functions above), with the `items`
+  and `settings` sheets above.
