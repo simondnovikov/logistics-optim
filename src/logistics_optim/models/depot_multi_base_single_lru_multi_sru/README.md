@@ -104,7 +104,7 @@ Model 4's:
 | `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | Model 1's |
 | `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` | Model 1's |
 | `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | Model 1's |
-| `arrival_rate` of the SRU | `direct` | `arrival_rate`, with `arrival_rate_time_unit` | as given |
+| `arrival_rate` of the SRU | `direct` | `arrival_rate` | as given |
 | `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU (above 0, at most 1), of the bases' arrival rates added up |
 
 Validation refuses repeated base names (`repeated_base_name`), a base named

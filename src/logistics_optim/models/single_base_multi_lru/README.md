@@ -67,8 +67,9 @@ Each row of `items` gives its arrival rate by one of Model 1's input paths
 
 ### `resolve(raw)`
 
-Resolves each item with Model 1's `resolve()` (a refusal is reported at
-that item, as a validation error of the raw input would be) and returns
+Resolves each item with Model 1's `resolve()` (a validation error is reported at
+that item, as one of the raw input would be; a `ValueError`, such as a
+pipeline that is not finite, names the item) and returns
 `SingleBaseMultiLRUInput`. `cost_cap` is auto-computed (sum of each item's
 own resolved `max_stock_level * unit_cost`) if omitted.
 

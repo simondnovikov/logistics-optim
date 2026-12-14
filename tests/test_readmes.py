@@ -49,8 +49,8 @@ def _exported_functions(name: str) -> list[str]:
 @pytest.mark.parametrize("name", sorted(SPECS))
 def test_readme_starts_with_the_model_title(name):
     first = _readme_lines(name)[0]
+    # the registry reads the title from this line, so it is only checked for its shape
     assert re.fullmatch(r"# Model \d+: .+", first)
-    assert first == f"# {SPECS[name].title}"
 
 
 @pytest.mark.parametrize("name", sorted(SPECS))
@@ -68,6 +68,34 @@ def test_every_exported_function_has_a_heading(name):
     assert not missing, f"no `### `name(...)`` heading for {missing}"
 
 
+# the functions whose headings belong in a section other than Computation
+PLUMBING = {"check_computable", "raised_precision_needed", "precompute", "postcheck", "table_rows", "work"}
+
+
+def _headings_by_section(name: str) -> dict[str, list[str]]:
+    sections: dict[str, list[str]] = {}
+    current = ""
+    for line in _readme_lines(name):
+        if line.startswith("## "):
+            current = line[3:].strip()
+        elif line.startswith("### "):
+            sections.setdefault(current, []).append(line[4:].strip())
+    return sections
+
+
+@pytest.mark.parametrize("name", sorted(SPECS))
+def test_every_plot_has_a_heading_under_plots_and_the_checks_under_range(name):
+    sections = _headings_by_section(name)
+    plots = [plot.__name__ for plot in SPECS[name].plots.values()]
+    plumbing = [f for f in _exported_functions(name) if f in PLUMBING]
+
+    def missing(functions: list[str], section: str) -> list[str]:
+        return [f for f in functions if not any(h.startswith(f"`{f}(") for h in sections.get(section, []))]
+
+    assert missing(plots, "Plots, example, registry") == []
+    assert missing(plumbing, "Range, precision and checks") == []
+
+
 def test_a_function_without_a_heading_is_found(monkeypatch):
     # the check above reads __all__, so a new export without a heading fails it
     module = _module("single_base_single_lru")
@@ -78,7 +106,7 @@ def test_a_function_without_a_heading_is_found(monkeypatch):
 
 
 # an inline link or image, `[text](target)`, or a reference definition, `[label]: target`
-_LINK_TARGETS = re.compile(r"\]\(\s*<?([^)\s>]+)|^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)|href=[\"']([^\"']+)")
+_LINK_TARGETS = re.compile(r"\]\(\s*<?([^)\s>]+)|^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s|$)|(?:href|src)=[\"']([^\"']+)")
 
 
 def _relative_links(lines: list[str]) -> list[str]:
@@ -98,6 +126,6 @@ def test_readme_has_no_relative_links(name):
 
 
 def test_a_relative_link_is_found():
-    lines = ["See [the schema](schema.py), ![chart](images/a.png) and", "[ref]: ../README.md"]
-    assert _relative_links(lines) == ["schema.py", "images/a.png", "../README.md"]
+    lines = ["See [the schema](schema.py), ![chart](images/a.png) and", "[ref]: ../README.md", '<img src="b.png">']
+    assert _relative_links(lines) == ["schema.py", "images/a.png", "../README.md", "b.png"]
     assert _relative_links(["[GitHub](https://github.com) and [above](#final-input)"]) == []

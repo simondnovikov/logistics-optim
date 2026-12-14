@@ -93,10 +93,10 @@ every system operates:
 
 | Target field | Path | Columns |
 |---|---|---|
-| `failure_rate` (the fleet's `arrival_rate` over `number_of_systems`) | `direct` | `arrival_rate` |
-| `failure_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
-| `failure_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
-| `failure_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+| `arrival_rate` (the fleet's; `failure_rate` is it over `number_of_systems`) | `direct` | `arrival_rate` |
+| `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
+| `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
+| `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
 `raw.precompute_checks()` — Model 1's record of which failure-rate path
 was used (and a warning for another complete path more than 1% away), then
@@ -104,7 +104,7 @@ one `info` check for each bound that was left out, with its value and why.
 
 ### `default_bounds(raw)`
 
-When the three bounds are left out, sets `max_stock_level` to Model 1's
+Returns the three bounds: those given, and for each one left out sets `max_stock_level` to Model 1's
 horizon (`default_max_stock_level`, `load + 10 sqrt(load) + 10`) on the
 repair pipeline, and each workshop's channel bound to the same horizon on
 its load, but at most `number_of_systems + max_stock_level`, and 1 for a

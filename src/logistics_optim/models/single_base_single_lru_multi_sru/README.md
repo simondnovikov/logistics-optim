@@ -80,7 +80,7 @@ blank.
 
 | Target field | Path | Columns | Arrival rate |
 |---|---|---|---|
-| `arrival_rate` of the SRU | `direct` | `arrival_rate` (with `arrival_rate_time_unit`) | as given |
+| `arrival_rate` of the SRU | `direct` | `arrival_rate` | as given |
 | `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU, times the LRU's arrival rate from the `items` sheet |
 
 The LRU's own arrival rate on `items`, when given, is by Model 1's four
