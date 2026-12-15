@@ -254,7 +254,7 @@ steps of an allocation by total expected backorders, not every stock.
 - **A `quantity_per_system` above 1** (Models 1 to 7: units of the LRU on
   each system, which multiply every rate given per installed unit) pools
   the units into one item. Models 1 to 6 keep their formulas above, which
-  take every missing unit to hold down a system of its own, so their
+  take every missing unit of an item to hold down a system of its own, so their
   column is not the share of systems with all their units installed;
   `precompute` warns (`logistics_optim.availability.pooled_units_checks`).
   Model 7 needs no warning: a system that is down does not fail, so it is

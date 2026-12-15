@@ -248,12 +248,12 @@ per target, from the table's `availability` column.
 
 ## Range, precision and checks
 
-With a `quantity_per_system` Z above 1, `failure_rate` is that of a
-system's Z units together. The model takes a system that is down not to
-fail, so while it waits for a spare its other Z - 1 units do not fail
+With a `quantity_per_system` Q above 1, `failure_rate` is that of a
+system's Q units together. The model takes a system that is down not to
+fail, so while it waits for a spare its other Q - 1 units do not fail
 either, and a system is never missing two units: the units missing are at
 most M, each is one system down, and the fleet fails at the operating
-systems' rate. That is this model with one LRU per system at Z times the
+systems' rate. That is this model with one LRU per system at Q times the
 rate of a unit, so `availability` is exactly the share of systems with all
 their units installed, under that assumption, and no check is needed. With
 a `quantity_per_system` of 1, the default, nothing changes.

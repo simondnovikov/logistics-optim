@@ -251,8 +251,8 @@ def pooled_units_checks(item: str, quantity_per_system: int, number_of_systems: 
             item,
             f"quantity_per_system is {quantity_per_system}: each system carries {quantity_per_system} units of "
             "this item, and the model takes all of them as one pooled item.",
-            "It is run as it is. Its availability takes every missing unit to hold down a system of its own, so "
-            "it is not the share of systems with all their units installed.",
+            "It is run as it is. Its availability takes every missing unit of an item to hold down a system of its "
+            "own, so it is not the share of systems with all their units installed.",
             "warning",
         )
     ]

@@ -362,7 +362,7 @@ systems_down / number_of_systems`, with `systems_down` taking every
 missing LRU to hold down a system of its own. It is therefore not the
 share of systems with all their units installed: two units missing from
 the same system hold down one system, not two. An SRU rate given directly
-is not multiplied, so with one the SRUs' rates can add up to more than 1%
+is not multiplied, so with such an SRU the SRUs' rates can add up to more than 1%
 away from the bases', which `precompute` also warns of. This is a mild
 limitation: the table is computed, and `precompute` records a `warning`
 for each item with a quantity above 1 when the input gives
