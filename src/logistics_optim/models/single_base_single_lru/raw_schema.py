@@ -27,14 +27,14 @@ from logistics_optim.units import TimeUnit, days, per_day
 from .compute import default_max_stock_level
 from .schema import SingleBaseSingleLRUInput
 
-# the descriptions of the per-unit rate columns, the same in every model that has them
+# the descriptions of the rate columns, the same in every model that has them
 MTBR_HOURS_DESCRIPTION = (
     "Mean operating hours between removals of one installed unit (not of one system; not calendar time: see "
     "mtbr_calendar_time): a system's removals of the item are quantity_per_system times as many."
 )
 MTBR_CALENDAR_TIME_DESCRIPTION = (
-    "Mean calendar time between removals of one installed unit (not of one system), in mtbr_calendar_time_unit: "
-    "a system's removals of the item are quantity_per_system times as many."
+    "Mean calendar time between removals of the item on one system, all its installed units together, in "
+    "mtbr_calendar_time_unit; not multiplied by quantity_per_system."
 )
 REMOVALS_PER_1000_HOURS_DESCRIPTION = (
     "Removals of one installed unit (not of one system) per 1,000 operating hours: 1000 / mtbr_hours; a system's "
@@ -52,14 +52,16 @@ class SingleBaseSingleLRURawInput(BaseModel):
     - `utilization_per_system` + `mtbr_hours` + `number_of_systems`, MTBR in
       operating hours: `quantity_per_system * number_of_systems *
       utilization_per_system / mtbr_hours`;
-    - `mtbr_calendar_time` + `number_of_systems`, MTBR in calendar time:
-      `quantity_per_system * number_of_systems / mtbr_calendar_time`;
+    - `mtbr_calendar_time` + `number_of_systems`, MTBR in calendar time
+      per system: `number_of_systems / mtbr_calendar_time`;
     - `utilization_per_system` + `removals_per_1000_hours` +
       `number_of_systems`: `quantity_per_system * number_of_systems *
       utilization_per_system * removals_per_1000_hours / 1000`.
 
-    Every path but `direct` gives the removals of one installed unit, so a
-    system with `quantity_per_system` units has that many times as many.
+    The operating-hour paths (`derived`, `removal_rate`) give the removals
+    of one installed unit, so a system with `quantity_per_system` units has
+    that many times as many; `direct` and `calendar` are per fleet and per
+    system, and are not multiplied.
     """
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -160,16 +162,16 @@ def arrival_rate_columns(row: BaseModel, name: str, **columns: Any) -> SingleBas
 
 
 def arrival_rate_from_path(raw: SingleBaseSingleLRURawInput, path: str) -> float:
-    """The arrival rate per day, from one complete path: every path but
-    `direct` counts `quantity_per_system` installed units on each system."""
+    """The arrival rate per day, from one complete path: the operating-hour
+    paths count `quantity_per_system` installed units on each system."""
     if path == "direct":
         return per_day(raw.arrival_rate, raw.arrival_rate_time_unit)
-    installed = raw.quantity_per_system * raw.number_of_systems
     if path == "calendar":
         mtbr = days(raw.mtbr_calendar_time, raw.mtbr_calendar_time_unit)
         if mtbr == 0:
             raise ValueError(f"{raw.item_name}: mtbr_calendar_time is zero once converted to days")
-        return installed / mtbr
+        return raw.number_of_systems / mtbr
+    installed = raw.quantity_per_system * raw.number_of_systems
     unit_hours = installed * per_day(raw.utilization_per_system, raw.utilization_time_unit)
     if path == "derived":
         return unit_hours / raw.mtbr_hours

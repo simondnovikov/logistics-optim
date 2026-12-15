@@ -41,8 +41,9 @@ three sheets:
       `arrival_rate_per_day()` is Model 1's `arrival_rate_from_path` on its
       first complete way.
     - `number_of_systems` is the fleet the LRU is installed across, and
-      `quantity_per_system` the LRU's units on each system, which every
-      way but `direct` multiplies. An SRU given by its share takes that
+      `quantity_per_system` the LRU's units on each system, which the
+      operating-hour ways (`mtbr_hours`, `removals_per_1000_hours`)
+      multiply. An SRU given by its share takes that
       share of this rate; one given directly is not multiplied.
 - `srus` — one `SRURawInput` row per SRU: `sru_name`, `unit_cost`,
   `mean_repair_time` and its unit, and the SRU's arrival rate in one of two
@@ -64,7 +65,7 @@ blank.
 | `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
 | `items` | `mtbr_hours` | Mean time between removals of one installed LRU, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed LRU. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the LRU on one system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals of one installed LRU per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. | units |

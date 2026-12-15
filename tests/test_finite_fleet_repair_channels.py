@@ -626,7 +626,7 @@ def test_a_rate_or_time_out_of_range_in_days_is_refused_naming_it(update, name, 
         ({"arrival_rate": 5e-324}, "arrival_rate \\(the direct path\\)"),
         (
             {"arrival_rate": None, "mtbr_calendar_time": 1e308, "mtbr_calendar_time_unit": "year"},
-            "mtbr_calendar_time, number_of_systems, quantity_per_system \\(the calendar path\\)",
+            "mtbr_calendar_time, number_of_systems \\(the calendar path\\)",
         ),
         (
             {"arrival_rate": None, "utilization_per_system": 1e308, "mtbr_hours": 1e-300},

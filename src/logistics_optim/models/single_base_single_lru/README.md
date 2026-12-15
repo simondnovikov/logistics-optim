@@ -32,10 +32,10 @@ one sheet, `items`, with a single row. A time unit is one of `hour`,
 | `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
 | `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours (not calendar time). | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the item on one system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours: `1000 / mtbr_hours`. | per 1,000 operating hours |
-| `items` | `quantity_per_system` | Units installed on each system; 1 when blank. Multiplies the rate of every path but `direct`. | units |
+| `items` | `quantity_per_system` | Units installed on each system; 1 when blank. Multiplies the rate of the `derived` and `removal_rate` paths. | units |
 | `items` | `number_of_systems` | Fleet size the item is installed across; needed by every path but `direct`. | systems |
 | `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
@@ -50,14 +50,19 @@ sets that can supply `arrival_rate`:
 |---|---|---|---|
 | `arrival_rate` | `direct` | `arrival_rate` | as given |
 | `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | `quantity_per_system * number_of_systems * utilization_per_system / mtbr_hours` (the installed units' operating hours per unit time, divided by operating hours between removals) |
-| `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` | `quantity_per_system * number_of_systems / mtbr_calendar_time`, for an MTBR stated in calendar time per installed unit ("one removal every 50 days per unit") |
+| `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` | `number_of_systems / mtbr_calendar_time`, for an MTBR stated in calendar time per system ("one removal every 50 days per aircraft"), not multiplied by `quantity_per_system` |
 | `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | `quantity_per_system * number_of_systems * utilization_per_system * removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled to 1,000 operating hours |
 
-`direct` is the item's rate over the whole fleet, every installed unit
-included, so `quantity_per_system` does not multiply it; the other three
-are rates of one installed unit, and with a `quantity_per_system` of 1
-they are a system's. When several paths are complete, `path_checks()`
-compares their rates after that multiplication.
+`derived` and `removal_rate` are rates of one installed unit, so
+`quantity_per_system` multiplies them; with a `quantity_per_system` of 1
+they are a system's. `direct` is the item's rate over the whole fleet and
+`calendar` a system's, every installed unit included, so neither is
+multiplied. When several paths are complete, `path_checks()` compares
+their rates after that multiplication, so a calendar MTBR that was
+worked out for one unit, not one system, is warned about. Model 8 reads
+`mtbr_calendar_time` per installed unit, so in one set of tables with a
+quantity above 1 the column means one thing to Model 8 and another to
+Models 1 to 7.
 
 `calendar` is not `mtbr_hours` in another unit: `mtbr_hours` counts
 operating hours only, so converting 50 days to 1,200 hours and giving it

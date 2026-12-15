@@ -65,7 +65,7 @@ blank.
 | `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
 | `bases` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
-| `bases` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
+| `bases` | `mtbr_calendar_time` | Mean calendar time between removals of the item on one system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `bases` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
@@ -87,9 +87,10 @@ Each row of `bases` gives its arrival rate by one of `INPUT_PATHS`
 | `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
-Every path but `direct` gives the rate of one installed unit, multiplied
-by the `items` row's `quantity_per_system`; `direct` is already the
-base's rate, every installed unit included.
+The operating-hour paths (`derived`, `removal_rate`) give the rate of
+one installed unit, multiplied by the `items` row's `quantity_per_system`;
+`direct` is already the base's rate, and `calendar` a system's, every
+installed unit included, so neither is multiplied.
 
 ### `resolve(raw)`
 

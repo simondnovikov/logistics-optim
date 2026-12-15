@@ -252,8 +252,12 @@ steps of an allocation by total expected backorders, not every stock.
   as in Model 6, and there it is exactly the expected share of systems operating:
   the fleet is finite, so the backorders never exceed the systems.
 - **A `quantity_per_system` above 1** (Models 1 to 7: units of the LRU on
-  each system, which multiply every rate given per installed unit) pools
-  the units into one item. Models 1 to 6 keep their formulas above, which
+  each system, which multiply the rates given per installed unit,
+  `mtbr_hours` and `removals_per_1000_hours`; a direct `arrival_rate` and
+  `mtbr_calendar_time`, a system's, are not multiplied) pools the units
+  into one item. Model 8 reads `mtbr_calendar_time` per installed unit, so
+  in one set of tables with a quantity above 1 that column means one thing
+  to Model 8 and another to Models 1 to 7. Models 1 to 6 keep their formulas above, which
   take every missing unit of an item to hold down a system of its own, so their
   column is not the share of systems with all their units installed;
   `precompute` warns (`logistics_optim.availability.pooled_units_checks`).

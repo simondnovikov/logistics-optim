@@ -44,7 +44,7 @@ and `settings`, a single optional row holding `cost_cap` and
 | `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
 | `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the item on one system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units of the item installed on each system; 1 when blank. | units |
@@ -66,9 +66,10 @@ Each row of `items` gives its arrival rate by one of Model 1's input paths
 | `arrival_rate` of the item | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` of the item | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
-Every path but `direct` gives the rate of one installed unit, multiplied
-by the item's `quantity_per_system` (Model 1's `arrival_rate_from_path`);
-`direct` is already the item's rate over the fleet.
+The operating-hour paths (`derived`, `removal_rate`) give the rate of
+one installed unit, multiplied by the item's `quantity_per_system`
+(Model 1's `arrival_rate_from_path`); `direct` is already the item's rate
+over the fleet, and `calendar` a system's, so neither is multiplied.
 
 ### `resolve(raw)`
 

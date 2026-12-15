@@ -631,12 +631,11 @@ def test_resolve_auto_computes_max_stock_level_when_omitted():
     "path",
     [
         {"utilization_per_system": 6.0, "mtbr_hours": 1200.0},
-        {"mtbr_calendar_time": 200.0},
         {"utilization_per_system": 6.0, "removals_per_1000_hours": 1000 / 1200},
     ],
-    ids=["operating hours", "calendar days", "removals per 1000 hours"],
+    ids=["operating hours", "removals per 1000 hours"],
 )
-def test_every_path_but_direct_counts_each_installed_unit(path):
+def test_the_operating_hour_paths_count_each_installed_unit(path):
     raw = SingleBaseSingleLRURawInput(
         number_of_systems=40, quantity_per_system=3, mean_repair_time=10.0, unit_cost=8500.0, **path
     )
@@ -658,6 +657,25 @@ def test_a_direct_arrival_rate_is_the_fleets_and_is_compared_with_the_per_unit_p
     assert resolve(raw).arrival_rate == 0.6
     assert [check.level for check in raw.path_checks()] == ["info"]
     assert raw.model_copy(update={"arrival_rate": 0.2}).path_checks()[1].level == "warning"
+
+
+def test_a_calendar_mtbr_is_a_systems_and_is_not_multiplied():
+    common = {"number_of_systems": 40, "quantity_per_system": 3, "mean_repair_time": 10.0, "unit_cost": 8500.0}
+
+    assert resolve(SingleBaseSingleLRURawInput(**common, mtbr_calendar_time=200.0)).arrival_rate == 40 / 200.0
+
+
+def test_a_calendar_mtbr_is_compared_with_the_multiplied_operating_hour_path():
+    common = {"number_of_systems": 40, "quantity_per_system": 3, "mean_repair_time": 10.0, "unit_cost": 8500.0}
+    hours = {"utilization_per_system": 6.0, "mtbr_hours": 1200.0}
+    # one removal per system every 200 / 3 days is what three units each removed every 200 days give
+    agreeing = SingleBaseSingleLRURawInput(**common, **hours, mtbr_calendar_time=200.0 / 3)
+    per_unit = SingleBaseSingleLRURawInput(**common, **hours, mtbr_calendar_time=200.0)
+
+    assert [check.level for check in agreeing.path_checks()] == ["info"]
+    (_, warning) = per_unit.path_checks()
+    assert warning.level == "warning"
+    assert warning.finding.startswith("The calendar path gives an arrival rate of 0.2 per day")
 
 
 def test_quantity_per_system_is_a_whole_number_of_at_least_1():

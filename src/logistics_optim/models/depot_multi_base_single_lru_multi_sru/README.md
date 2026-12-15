@@ -78,7 +78,7 @@ blank.
 | `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
 | `bases` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
-| `bases` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
+| `bases` | `mtbr_calendar_time` | Mean calendar time between removals of the item on one system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `bases` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
@@ -105,7 +105,7 @@ Model 4's:
 |---|---|---|---|
 | `arrival_rate` of the base | `direct` | `arrival_rate` | as given |
 | `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | Model 1's, times the `items` row's `quantity_per_system` |
-| `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` | Model 1's, times the `items` row's `quantity_per_system` |
+| `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` | Model 1's, per system, not multiplied |
 | `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | Model 1's, times the `items` row's `quantity_per_system` |
 | `arrival_rate` of the SRU | `direct` | `arrival_rate` | as given |
 | `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU (above 0, at most 1), of the bases' arrival rates added up |

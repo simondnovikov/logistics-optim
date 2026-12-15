@@ -57,9 +57,11 @@ with the same columns as the final input, except:
   `mtbr_hours`, or `mtbr_calendar_time`, or `utilization_per_system` with
   `removals_per_1000_hours`). Each gives the fleet's rate while every
   system operates; `failure_rate` is that over `number_of_systems`, which
-  is required here. Every way but `arrival_rate` gives the rate of one
-  installed unit, multiplied by `quantity_per_system`, so `failure_rate`
-  is that of a system with all its units;
+  is required here. The ways through
+  operating hours (`mtbr_hours`, `removals_per_1000_hours`) give the rate
+  of one installed unit, multiplied by `quantity_per_system`, and
+  `mtbr_calendar_time` is a system's, so `failure_rate` is that of a
+  system with all its units;
 - each repair time has its own `_unit`;
 - the three bounds may be left out (`default_bounds`, below).
 
@@ -75,7 +77,7 @@ blank.
 | `items` | `utilization_per_system` | Operating/flight hours per operating system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
 | `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit on an operating system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the LRU on one operating system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. | units |
@@ -131,7 +133,7 @@ out set by `default_bounds`. `resolve()` raises `ValueError`, naming the
 item and the field, when a repair time is not a positive finite number
 once in days (`1e308` years overflows, `5e-324` hours underflows), and
 naming the item and the columns of the path used (with
-`quantity_per_system` for every path but `direct`) when one system's
+`quantity_per_system` for the operating-hour paths) when one system's
 failure rate per day is not.
 
 ## Computation (`compute.py`)
