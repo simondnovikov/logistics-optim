@@ -53,6 +53,7 @@ class ItemRawInput(BaseModel):
         ),
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
 
 
 class BaseRawInput(_Model3BaseRawInput):

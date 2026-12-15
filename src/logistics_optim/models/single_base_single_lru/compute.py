@@ -19,6 +19,7 @@ from ...availability import (
     expected_backorders_beyond,
     in_range_check,
     insert_availability,
+    pooled_units_checks,
     share_up_availability,
     systems_down_from_backorders,
 )
@@ -95,7 +96,12 @@ def precompute(
     check_computable(params)
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
-    return paths + _precision_checks(params, raised_precision=raised_precision, decimal_values=decimal_values)
+    pooled = pooled_units_checks(params.item_name, getattr(raw, "quantity_per_system", 1), params.number_of_systems)
+    return [
+        *paths,
+        *pooled,
+        *_precision_checks(params, raised_precision=raised_precision, decimal_values=decimal_values),
+    ]
 
 
 def _precision_checks(

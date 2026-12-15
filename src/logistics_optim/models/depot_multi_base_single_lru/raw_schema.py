@@ -22,6 +22,9 @@ from logistics_optim.units import TimeUnit, days
 
 from ..single_base_single_lru.compute import default_max_stock_level
 from ..single_base_single_lru.raw_schema import (
+    MTBR_CALENDAR_TIME_DESCRIPTION,
+    MTBR_HOURS_DESCRIPTION,
+    REMOVALS_PER_1000_HOURS_DESCRIPTION,
     SingleBaseSingleLRURawInput,
     arrival_rate_columns,
     arrival_rate_from_path,
@@ -40,6 +43,7 @@ class ItemRawInput(BaseModel):
         gt=0, description="Expected repair time per unit at the depot workshop, in mean_repair_time_unit."
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
 
 
 class BaseRawInput(BaseModel):
@@ -59,19 +63,11 @@ class BaseRawInput(BaseModel):
         default=None, gt=0, description="Operating/flight hours per system per utilization_time_unit."
     )
     utilization_time_unit: TimeUnit = Field(default="day", description="Time unit of utilization_per_system.")
-    mtbr_hours: float | None = Field(
-        default=None,
-        gt=0,
-        description="Mean time between removals, in operating hours (not calendar time: see mtbr_calendar_time).",
-    )
-    mtbr_calendar_time: float | None = Field(
-        default=None,
-        gt=0,
-        description="Mean calendar time between removals on one system, in mtbr_calendar_time_unit.",
-    )
+    mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
+    mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
     removals_per_1000_hours: float | None = Field(
-        default=None, gt=0, description="Removals per 1,000 operating hours: 1000 / mtbr_hours."
+        default=None, gt=0, description=REMOVALS_PER_1000_HOURS_DESCRIPTION
     )
     number_of_systems: int | None = Field(default=None, gt=0, description="Systems operating from this base.")
 

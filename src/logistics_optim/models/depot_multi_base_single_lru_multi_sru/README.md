@@ -43,7 +43,8 @@ four sheets, each one a sheet other models have too, with the same
 columns:
 
 - `items` — exactly one `ItemRawInput` row, the LRU: `item_name`,
-  `unit_cost`, `mean_repair_time` and `mean_repair_time_unit`. Here
+  `unit_cost`, `mean_repair_time`, `mean_repair_time_unit` and
+  `quantity_per_system`. Here
   `mean_repair_time` may be 0, as in Model 4, and `unit_cost` is the price
   of a spare LRU wherever no other is given. The LRU's own arrival-rate
   columns of Models 1 and 4 are not read: the bases give it.
@@ -69,6 +70,7 @@ blank.
 | `items` | `unit_cost` | Price of a spare LRU wherever no other is given (required). | cost |
 | `items` | `mean_repair_time` | Time to repair a defect LRU at the depot given a spare of its SRU (required, may be 0). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect LRUs at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
@@ -106,6 +108,14 @@ Model 4's:
 | `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | Model 1's |
 | `arrival_rate` of the SRU | `direct` | `arrival_rate` | as given |
 | `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU (above 0, at most 1), of the bases' arrival rates added up |
+
+Every path gives the base's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 Validation refuses repeated base names (`repeated_base_name`), a base named
 `depot` (`reserved_base_name`), repeated SRU names (`repeated_sru_name`),
@@ -352,6 +362,18 @@ its index as `solution`.
 
 ## Range, precision and checks
 
+With a `quantity_per_system` above 1 the installed LRUs are one pooled
+item: each base's arrival rate, as given, is that of all its units, and a
+backorder is a unit missing from any system there. `availability` is still
+`1 - systems_down / number_of_systems`, with `systems_down` taking every
+missing LRU to hold down a system of its own. It is therefore not the
+share of systems with all their units installed: two units missing from
+the same system hold down one system, not two. This is a mild limitation:
+the table is computed, and `precompute` records a `warning` for each item
+with a quantity above 1 when the input gives `number_of_systems` (without
+it there is no availability column). With a `quantity_per_system` of 1,
+the default, nothing changes.
+
 ### `pipeline_means(params)`
 
 Gives the largest mean each pipeline has: the LRU's at the depot with no
@@ -402,7 +424,8 @@ call it.
 Records, when `raw` has them, each base's Model 1 input path check and each
 SRU's Model 4 path checks. It gives a `warning` when the SRUs' arrival
 rates add up to more than 1% away from the bases': the bases' sum is used
-as the workshop's arrival rate, and each SRU's own rate for its pipeline.
+as the workshop's arrival rate, and each SRU's own rate for its pipeline;
+and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`).
 It records as `info` each price of a spare LRU left blank, at the depot or
 at a base, and taken from the item's `unit_cost`, and a `cost_cap` left
 blank with the value it was given. Then a `warning` for each pipeline whose

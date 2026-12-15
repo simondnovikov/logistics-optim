@@ -1,7 +1,8 @@
 # Model 7: a finite fleet with finite repair channels at the base and the depot
 
 A fleet of `number_of_systems` (M) systems, each with one repairable LRU
-installed, `y` spare LRUs, and two workshops with a finite number of repair
+installed (or `quantity_per_system` of them, which the model takes as one:
+see the range below), `y` spare LRUs, and two workshops with a finite number of repair
 channels each: `c_B` at the base, `c_D` at the depot. A failed LRU goes to
 the base workshop or straight to the depot; the base sends on those it
 cannot fix. A system whose LRU has failed is down until a spare is
@@ -28,7 +29,7 @@ the code implements are the source's; this file only names them.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `number_of_systems` | int, above 0 | M, the systems that should be operating. |
-| `failure_rate` | float, above 0 | `mu_U`, the failure rate of the LRU on one operating system. A system that is down does not fail. |
+| `failure_rate` | float, above 0 | `mu_U`, the failure rate of the LRU on one operating system, all its `quantity_per_system` units together. A system that is down does not fail. |
 | `share_to_base_repair` | float, 0 to 1 | `alpha`, the share of failed LRUs sent to the base workshop; `1 - alpha` go straight to the depot. |
 | `share_base_repair_to_depot` | float, 0 to 1 | `beta`, the share of those sent to the base that it cannot fix and sends on to the depot after its own repair time. |
 | `base_mean_repair_time` | float, above 0 | `1 / mu_B`, the mean time one base channel takes over one LRU. |
@@ -66,7 +67,7 @@ blank.
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | The LRU's label; `item` when blank. | — |
-| `items` | `number_of_systems` | Systems that should be operating, each with one of this LRU installed (required). | systems |
+| `items` | `number_of_systems` | Systems that should be operating, each with `quantity_per_system` of this LRU installed (required). | systems |
 | `items` | `arrival_rate` | Failures across the fleet while every system operates, if already known. | per `arrival_rate_time_unit` |
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `items` | `utilization_per_system` | Operating/flight hours per operating system. | hours per `utilization_time_unit` |
@@ -75,6 +76,7 @@ blank.
 | `items` | `mtbr_calendar_time` | Mean calendar time between removals on one operating system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It changes neither the rate nor the availability (see the range). | units |
 | `items` | `share_to_base_repair` | Share of failed LRUs sent to the base workshop, 0 to 1 (required). | fraction |
 | `items` | `share_base_repair_to_depot` | Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot, 0 to 1 (required). | fraction |
 | `items` | `base_mean_repair_time` | Expected repair time of one LRU in one base repair channel (required). | `base_mean_repair_time_unit` |
@@ -97,6 +99,14 @@ every system operates:
 | `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+
+Every path gives the LRU's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 `raw.precompute_checks()` — Model 1's record of which failure-rate path
 was used (and a warning for another complete path more than 1% away
@@ -242,6 +252,16 @@ The cheapest efficient design reaching each availability target, one row
 per target, from the table's `availability` column.
 
 ## Range, precision and checks
+
+With a `quantity_per_system` Q above 1, `failure_rate` is that of a
+system's Q units together, as the rate columns give it. The model takes a
+system that is down not to fail, so while it waits for a spare its other
+Q-1 units do not fail either, and a system is never missing two units: the
+units missing are at most M, each is one system down, and the fleet fails
+at the operating systems' rate. That is this model with one LRU per
+system, so `availability` is exactly the share of systems with all their
+units installed, under that assumption: the column changes nothing in the
+model, and no check is needed.
 
 The arithmetic, double precision in logarithms or 50-digit decimals, is
 under `expectations` above.

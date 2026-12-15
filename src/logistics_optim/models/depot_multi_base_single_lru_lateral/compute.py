@@ -17,6 +17,7 @@ import pandas as pd
 from ...availability import (
     below_zero_checks,
     insert_availability,
+    pooled_units_checks,
     single_lru_availability,
 )
 from ...checks import Check, out_of_range
@@ -279,9 +280,10 @@ def precompute(
     all (`check_computable`)."""
     check_computable(params)
     paths = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
+    pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
     bases = {base.base_name for base in params.bases}
     precision = model_3.precision_checks(pipeline_means(params), bases, raised_precision=raised_precision)
-    return [*paths, *precision, _bounds_check(), _interpolation_check(params), *_range_checks(params)]
+    return [*paths, *pooled, *precision, _bounds_check(), _interpolation_check(params), *_range_checks(params)]
 
 
 def _bounds_check() -> Check:

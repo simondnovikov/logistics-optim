@@ -131,7 +131,8 @@ target. The row it finds is the cheapest among the table's rows, which
 are what the model's own algorithm computed: in Model 2 those are the
 steps of an allocation by total expected backorders, not every stock.
 
-- **Models 1, 3, 4 and 5** have one LRU installed once on every system, so
+- **Models 1, 3, 4 and 5** have one LRU installed once on every system (at
+  a `quantity_per_system` of 1; for more, see below), so
   every backorder is an empty slot on a system of its own, and at most the
   N = `number_of_systems` systems are down. The column is the expected
   share of systems up, `1 - E[min(B, N)] / N`, for the backorders B of the
@@ -226,8 +227,9 @@ steps of an allocation by total expected backorders, not every stock.
   DTIC ADA132927, equations (2.1) and (2.5); Sherbrooke's form):
   `prod_j (1 - EBO_j(s_j) / (N * Z_j)) ** Z_j` over the items j, with
   `N = number_of_systems` and `Z_j = 1`, one unit of every item on every
-  system (`logistics_optim.availability.aircraft_availability`, which
-  takes other `Z_j` too). The product is carried as a sum of logarithms,
+  system whatever the items' `quantity_per_system` (see below;
+  `logistics_optim.availability.aircraft_availability` takes other `Z_j`
+  too). The product is carried as a sum of logarithms,
   `sum_j Z_j * ln(1 - EBO_j / (N * Z_j))` (`log_aircraft_availability`),
   exponentiated once per row.
   - It assumes each item's backorders are spread at random over the
@@ -249,6 +251,20 @@ steps of an allocation by total expected backorders, not every stock.
   always has the column. It is `1 - expected_backorders / number_of_systems`,
   as in Model 6, and there it is exactly the expected share of systems operating:
   the fleet is finite, so the backorders never exceed the systems.
+- **A `quantity_per_system` above 1** (Models 1 to 7, on `items`: units of
+  the LRU on each system). Their rate columns give the item's removals as
+  the repair shop receives them, all installed units together, so the
+  quantity enters no rate. Models 1 to 6 take the units as one pooled item
+  and keep their formulas above, which take every missing unit of an item to
+  hold down a system of its own, so their column is not the share of systems
+  with all their units installed; `precompute` warns
+  (`logistics_optim.availability.pooled_units_checks`). Model 7 needs no
+  warning: a system that is down does not fail, so it is never missing two
+  units, and its column stays exact. Models 8 and 9 read their `mtbr_hours`
+  and `removals_per_1000_hours` (Model 8 also `mtbr_calendar_time`) per
+  installed unit, as their sources define them, so where a part has more
+  than one unit per system (Model 8's `qpa`, Model 9's
+  `quantity_per_system`) the same column means a different rate to them.
 - **Model 8** is the Aircraft Availability Model itself: its availability
   is the same product as Model 2's, carried in logarithms
   (`logistics_optim.availability.log_component_availability`,

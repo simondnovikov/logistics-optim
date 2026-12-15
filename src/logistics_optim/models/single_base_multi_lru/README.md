@@ -13,7 +13,7 @@ computes.
 |---|---|---|
 | `items` | list of at least 2 `LRUItem`, unique `item_name`s | The LRUs, one `LRUItem` each (below). |
 | `cost_cap` | float, above 0 | `C^max`, stops the allocation algorithm. |
-| `number_of_systems` | int above 0, optional | Shared: the systems that each carry one unit of every item; the allocation does not use it, only the `availability` column and its target lookups. |
+| `number_of_systems` | int above 0, optional | Shared: the systems, which the `availability` column takes to carry one unit of every item whatever the raw input's `quantity_per_system` (see the range below); the allocation does not use it, only that column and its target lookups. |
 
 `LRUItem`, one LRU's parameters — the same fields as Model 1's final
 schema, minus `number_of_systems` (that's shared, not per-item):
@@ -47,6 +47,7 @@ and `settings`, a single optional row holding `cost_cap` and
 | `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the item installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
 | `items` | `number_of_systems` | Fleet size the item is installed across, for its arrival-rate paths. | systems |
 | `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
@@ -64,6 +65,14 @@ Each row of `items` gives its arrival rate by one of Model 1's input paths
 | `arrival_rate` of the item | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` of the item | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` of the item | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+
+Every path gives the item's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 ### `resolve(raw)`
 
@@ -158,13 +167,27 @@ while stocks (4, 1, 1) reach it for 11.
 
 ## Range, precision and checks
 
+With a `quantity_per_system` above 1 an item's installed units are one
+pooled item: its arrival rate, as given, is that of all of them, and a
+backorder is a unit missing from any system. `availability` is still the
+product over items of `1 - EBO_j / N` (`aircraft_availability` with every
+quantity 1, as `step_availability` computes it), which takes every system
+to carry one unit of each item and every missing unit of an item to empty
+a system's only slot. It is therefore not the share of systems with all
+their units installed: two units missing from the same system hold down
+one system, not two. This is a mild limitation: the table is computed, and
+`precompute` records a `warning` for each item with a quantity above 1
+when the input gives `number_of_systems` (without it there is no
+availability column). With a `quantity_per_system` of 1, the default,
+nothing changes.
+
 Each item's range and precision are Model 1's (`item_tables` above).
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
 Every item's Model 1 checks, starting with the item's input path checks
 (at raised precision with `decimal_values`, since the item tables keep
-their `Decimal` values), then one for the running total; raises Model 1's
+their `Decimal` values), then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`) for each item, then one for the running total; raises Model 1's
 `ValueError` for an item beyond its range, like `item_tables` does.
 
 ### `postcheck(params, table, *, raised_precision=False)`

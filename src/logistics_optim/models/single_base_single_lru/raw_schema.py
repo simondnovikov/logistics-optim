@@ -27,6 +27,21 @@ from logistics_optim.units import TimeUnit, days, per_day
 from .compute import default_max_stock_level
 from .schema import SingleBaseSingleLRUInput
 
+# the rate columns' descriptions, the same in every model that has them: the item's removals as the repair
+# shop receives them, whatever quantity_per_system (Models 8 and 9 read theirs per installed unit)
+MTBR_HOURS_DESCRIPTION = (
+    "Mean operating hours between removals of the item on one system, all its installed units together, as the "
+    "repair shop receives them (not calendar time: see mtbr_calendar_time); quantity_per_system does not change it."
+)
+MTBR_CALENDAR_TIME_DESCRIPTION = (
+    "Mean calendar time between removals of the item on one operating system, all its installed units "
+    "together, in mtbr_calendar_time_unit; quantity_per_system does not change it."
+)
+REMOVALS_PER_1000_HOURS_DESCRIPTION = (
+    "Removals of the item per 1,000 operating hours of a system, all its installed units together: "
+    "1000 / mtbr_hours; quantity_per_system does not change it."
+)
+
 
 class SingleBaseSingleLRURawInput(BaseModel):
     """Raw organization input for Model 1.
@@ -59,7 +74,9 @@ class SingleBaseSingleLRURawInput(BaseModel):
 
     # --- direct arrival-rate path ---
     arrival_rate: float | None = Field(
-        default=None, gt=0, description="Defect arrivals per arrival_rate_time_unit, if already known."
+        default=None,
+        gt=0,
+        description="Defect arrivals per arrival_rate_time_unit, all installed units together, if already known.",
     )
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
 
@@ -75,21 +92,22 @@ class SingleBaseSingleLRURawInput(BaseModel):
     mtbr_hours: float | None = Field(
         default=None,
         gt=0,
-        description="Mean time between removals, in operating hours (not calendar time: see mtbr_calendar_time).",
+        description=MTBR_HOURS_DESCRIPTION,
     )
 
     # --- calendar-time path ---
     mtbr_calendar_time: float | None = Field(
         default=None,
         gt=0,
-        description="Mean calendar time between removals on one system, in mtbr_calendar_time_unit.",
+        description=MTBR_CALENDAR_TIME_DESCRIPTION,
     )
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
 
     # --- removal-rate path ---
     removals_per_1000_hours: float | None = Field(
-        default=None, gt=0, description="Removals per 1,000 operating hours: 1000 / mtbr_hours."
+        default=None, gt=0, description=REMOVALS_PER_1000_HOURS_DESCRIPTION
     )
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
 
     # --- fleet size (required for every path but the direct one; optional otherwise,
     #     used for availability-target lookups downstream) ---

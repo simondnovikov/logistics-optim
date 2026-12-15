@@ -39,7 +39,7 @@ Model 3's three sheets, with the same row classes (`ItemRawInput`,
 `BaseRawInput`) and column names:
 
 - `items` — exactly one row: `item_name`, `unit_cost`, `mean_repair_time`,
-  `mean_repair_time_unit`.
+  `mean_repair_time_unit`, `quantity_per_system`.
 - `bases` — at least two rows: `base_name` and the arrival rate in any of
   Model 1's four ways (`INPUT_PATHS` is Model 1's).
 - `settings` — one row: both of Model 3's transport times and
@@ -56,6 +56,7 @@ Base names must differ (`repeated_base_name`) and none may be `depot` or
 | `items` | `unit_cost` | Cost per spare unit, the same at the depot and every base (required). | cost |
 | `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect arrivals at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
@@ -84,6 +85,14 @@ Each row of `bases` gives its arrival rate by one of `INPUT_PATHS`
 | `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+
+Every path gives the base's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 `as_model_3()` gives Model 3's raw input for the same data.
 
@@ -199,6 +208,18 @@ Model 3's.
 
 ## Range, precision and checks
 
+With a `quantity_per_system` above 1 the installed units are one pooled
+item: each base's arrival rate, as given, is that of all its units, and a
+backorder is a unit missing from any system there. `availability` is still
+`1 - expected_backorders / number_of_systems`, which takes every missing
+unit to hold down a system of its own. It is therefore not the share of
+systems with all their units installed: two units missing from the same
+system hold down one system, not two. This is a mild limitation: the table
+is computed, and `precompute` records a `warning` for each item with a
+quantity above 1 when the input gives `number_of_systems` (without it
+there is no availability column). With a `quantity_per_system` of 1, the
+default, nothing changes.
+
 The interpolation is an empirical fit to the source's simulations of
 depot-reparable items. Outside the cases it was fitted on its accuracy is
 unknown, so an input outside their range is a mild limitation: it is
@@ -239,7 +260,7 @@ source's model, not an input error. S = 0 with T = 0 is computed.
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
-Records the bases' input paths; the arithmetic (Model 3's
+Records the bases' input paths; the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`); the arithmetic (Model 3's
 `precision_checks`, with the pooled system); an `info` check on the bounds;
 an `info` check with S, R, D, A, T and F (or, at T = 0, that F is 0); an
 `info` check on the range of total stock the source's cases covered

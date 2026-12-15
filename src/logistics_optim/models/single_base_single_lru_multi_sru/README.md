@@ -40,7 +40,8 @@ three sheets:
       Model 1's raw input (with placeholder repair time and cost), and
       `arrival_rate_per_day()` is Model 1's `arrival_rate_from_path` on its
       first complete way.
-    - `number_of_systems` is the fleet the LRU is installed across.
+    - `number_of_systems` is the fleet the LRU is installed across, and
+      `quantity_per_system` the LRU's units on each system.
 - `srus` — one `SRURawInput` row per SRU: `sru_name`, `unit_cost`,
   `mean_repair_time` and its unit, and the SRU's arrival rate in one of two
   ways (`INPUT_PATHS`, below).
@@ -64,6 +65,7 @@ blank.
 | `items` | `mtbr_calendar_time` | Mean calendar time between removals of the LRU on one system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals of the LRU per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
 | `items` | `number_of_systems` | Fleet size the LRU is installed across. | systems |
 | `srus` | `sru_name` | Label of the SRU (required). | — |
 | `srus` | `unit_cost` | Cost per spare unit of this SRU (required). | cost |
@@ -85,6 +87,13 @@ blank.
 
 The LRU's own arrival rate on `items`, when given, is by Model 1's four
 paths (Model 1's `INPUT_PATHS`).
+Every path gives the LRU's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 Validation refuses repeated SRU names, an SRU named like the LRU, and an
 SRU whose rate comes from its share when the `items` sheet gives the LRU no
@@ -242,6 +251,18 @@ cheapest computed solution that meets it, which need not be efficient.
 
 ## Range, precision and checks
 
+With a `quantity_per_system` above 1 the installed LRUs are one pooled
+item: the LRU's arrival rate, as given, is that of all of them, and an LRU
+backorder is a unit missing from any system. `availability` is still the
+expected share of systems up with every LRU backorder an empty slot on a
+system of its own. It is therefore not the share of systems with all their
+units installed: two units missing from the same system hold down one
+system, not two. This is a mild limitation: the table is computed, and
+`precompute` records a `warning` for each item with a quantity above 1
+when the input gives `number_of_systems` (without it there is no
+availability column). With a `quantity_per_system` of 1, the default,
+nothing changes.
+
 Deep in the SRU sequence, where two SRUs' next steps lower the expected
 backorders by amounts that differ only by double-precision noise, which
 SRU is bought next is decided by that noise. The values and the efficient
@@ -296,7 +317,7 @@ Raises the `ValueError` above. `analytic_efficient_curve`,
 Records, when `raw` has them, Model 1's input path checks for the LRU's
 arrival rate (when it gives one) and each SRU's path checks, and a
 `warning` when the SRUs' rates add up to more than 1% away from the LRU's
-own: the SRUs' sum is used. Then a `warning` for the LRU and each SRU
+own: the SRUs' sum is used. Then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), a `warning` for the LRU and each SRU
 whose largest mean is above 500, or one `info` check saying the
 computation runs in doubles or, when asked, in decimal; and an `info`
 check naming the approximation.

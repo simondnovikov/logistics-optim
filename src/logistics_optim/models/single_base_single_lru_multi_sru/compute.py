@@ -18,6 +18,7 @@ from ...availability import (
     availability_findings,
     expected_backorders_beyond,
     insert_availability,
+    pooled_units_checks,
     share_up_availability,
     systems_down_from_backorders,
 )
@@ -199,6 +200,7 @@ def precompute(
     check_computable(params)
     return [
         *_path_checks(raw, params),
+        *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
         *pipeline_precision_checks(
             pipeline_means(params),
             raised_precision=raised_precision,
