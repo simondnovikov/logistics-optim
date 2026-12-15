@@ -38,7 +38,6 @@ from ..depot_multi_base_single_lru.compute import (
     empty_step,
     table_poisson_step,
 )
-from ..depot_multi_base_single_lru.raw_schema import base_path_checks
 from ..depot_multi_base_single_lru.schema import DEPOT
 from ..single_base_multi_lru.compute import (
     allocation_steps,
@@ -337,7 +336,7 @@ def precompute(
 
 def _path_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -> list[Check]:
     lam_00 = lru_arrival_rate(params)
-    checks = base_path_checks(raw) if hasattr(raw, "bases") else []
+    checks = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
     checks += [check for sru in getattr(raw, "srus", []) for check in sru.path_checks(lam_00)]
     total = math.fsum(sru.arrival_rate for sru in params.srus)
     if abs(total - lam_00) > PATHS_AGREE_WITHIN * lam_00:

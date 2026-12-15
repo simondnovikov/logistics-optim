@@ -44,11 +44,10 @@ columns:
 
 - `items` — exactly one `ItemRawInput` row, the LRU: `item_name`,
   `unit_cost`, `mean_repair_time`, `mean_repair_time_unit` and
-  `quantity_per_system`. Here `mean_repair_time` may be 0, as in Model 4,
-  and `unit_cost` is the price of a spare LRU wherever no other is given.
-  The LRU's own arrival-rate columns of Models 1 and 4 are not read: the
-  bases give it. `quantity_per_system` is read here, as in Model 3, and
-  multiplies every base's rate given per installed unit.
+  `quantity_per_system`. Here
+  `mean_repair_time` may be 0, as in Model 4, and `unit_cost` is the price
+  of a spare LRU wherever no other is given. The LRU's own arrival-rate
+  columns of Models 1 and 4 are not read: the bases give it.
 - `bases` — one `BaseRawInput` row per base: Model 3's row (its arrival
   rate in any of Model 1's four ways, and optionally `number_of_systems`,
   the systems operating from it), and optionally `unit_cost`, the price of
@@ -71,16 +70,16 @@ blank.
 | `items` | `unit_cost` | Price of a spare LRU wherever no other is given (required). | cost |
 | `items` | `mean_repair_time` | Time to repair a defect LRU at the depot given a spare of its SRU (required, may be 0). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
-| `items` | `quantity_per_system` | Units of the LRU installed on each system, at every base; 1 when blank. | units |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect LRUs at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `bases` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
-| `bases` | `mtbr_calendar_time` | Mean calendar time between removals of the item on one system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
+| `bases` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
+| `bases` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `bases` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
+| `bases` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
 | `bases` | `unit_cost` | Price of a spare LRU held at this base; the item's `unit_cost` when blank. | cost |
 | `srus` | `sru_name` | Label of the SRU (required). | — |
@@ -104,11 +103,19 @@ Model 4's:
 | Target field | Path | Columns | Arrival rate |
 |---|---|---|---|
 | `arrival_rate` of the base | `direct` | `arrival_rate` | as given |
-| `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | Model 1's, times the `items` row's `quantity_per_system` |
-| `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` | Model 1's, per system, not multiplied |
-| `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | Model 1's, times the `items` row's `quantity_per_system` |
+| `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | Model 1's |
+| `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` | Model 1's |
+| `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | Model 1's |
 | `arrival_rate` of the SRU | `direct` | `arrival_rate` | as given |
 | `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU (above 0, at most 1), of the bases' arrival rates added up |
+
+Every path gives the base's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 Validation refuses repeated base names (`repeated_base_name`), a base named
 `depot` (`reserved_base_name`), repeated SRU names (`repeated_sru_name`),
@@ -356,18 +363,16 @@ its index as `solution`.
 ## Range, precision and checks
 
 With a `quantity_per_system` above 1 the installed LRUs are one pooled
-item: each base's arrival rate is that of all its units, and a backorder
-is a unit missing from any system there. `availability` is still `1 -
-systems_down / number_of_systems`, with `systems_down` taking every
+item: each base's arrival rate, as given, is that of all its units, and a
+backorder is a unit missing from any system there. `availability` is still
+`1 - systems_down / number_of_systems`, with `systems_down` taking every
 missing LRU to hold down a system of its own. It is therefore not the
 share of systems with all their units installed: two units missing from
-the same system hold down one system, not two. An SRU rate given directly
-is not multiplied, so with such an SRU the SRUs' rates can add up to more than 1%
-away from the bases', which `precompute` also warns of. This is a mild
-limitation: the table is computed, and `precompute` records a `warning`
-for each item with a quantity above 1 when the input gives
-`number_of_systems` (without it there is no availability column). With a
-`quantity_per_system` of 1, the default, nothing changes.
+the same system hold down one system, not two. This is a mild limitation:
+the table is computed, and `precompute` records a `warning` for each item
+with a quantity above 1 when the input gives `number_of_systems` (without
+it there is no availability column). With a `quantity_per_system` of 1,
+the default, nothing changes.
 
 ### `pipeline_means(params)`
 

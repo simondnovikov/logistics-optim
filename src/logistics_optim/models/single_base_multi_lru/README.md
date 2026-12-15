@@ -43,11 +43,11 @@ and `settings`, a single optional row holding `cost_cap` and
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the item on one system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
-| `items` | `quantity_per_system` | Units of the item installed on each system; 1 when blank. | units |
+| `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the item installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
 | `items` | `number_of_systems` | Fleet size the item is installed across, for its arrival-rate paths. | systems |
 | `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
@@ -66,10 +66,13 @@ Each row of `items` gives its arrival rate by one of Model 1's input paths
 | `arrival_rate` of the item | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` of the item | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
-The operating-hour paths (`derived`, `removal_rate`) give the rate of
-one installed unit, multiplied by the item's `quantity_per_system`
-(Model 1's `arrival_rate_from_path`); `direct` is already the item's rate
-over the fleet, and `calendar` a system's, so neither is multiplied.
+Every path gives the item's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 ### `resolve(raw)`
 
@@ -165,20 +168,18 @@ while stocks (4, 1, 1) reach it for 11.
 ## Range, precision and checks
 
 With a `quantity_per_system` above 1 an item's installed units are one
-pooled item: its arrival rate is that of all of them, and a backorder is a
-unit missing from any system. `availability` is still the product over
-items of `1 - EBO_j / N` (`aircraft_availability` with every quantity 1,
-as `step_availability` computes it), which takes every system to carry one
-unit of each item and every missing unit to empty a system's only slot. It
-is therefore not the share of systems with all their units installed: two
-units missing from the same system hold down one system, not two. Pooled,
-an item's expected backorders exceed `number_of_systems` at more steps,
-where the column is blank (at a quantity of 4 on every item, 73 of the
-example's 84 steps; `postcheck` warns). This is a mild limitation: the
-table is computed, and `precompute` records a `warning` for each item with
-a quantity above 1 when the input gives `number_of_systems` (without it
-there is no availability column). With a `quantity_per_system` of 1, the
-default, nothing changes.
+pooled item: its arrival rate, as given, is that of all of them, and a
+backorder is a unit missing from any system. `availability` is still the
+product over items of `1 - EBO_j / N` (`aircraft_availability` with every
+quantity 1, as `step_availability` computes it), which takes every system
+to carry one unit of each item and every missing unit of an item to empty
+a system's only slot. It is therefore not the share of systems with all
+their units installed: two units missing from the same system hold down
+one system, not two. This is a mild limitation: the table is computed, and
+`precompute` records a `warning` for each item with a quantity above 1
+when the input gives `number_of_systems` (without it there is no
+availability column). With a `quantity_per_system` of 1, the default,
+nothing changes.
 
 Each item's range and precision are Model 1's (`item_tables` above).
 

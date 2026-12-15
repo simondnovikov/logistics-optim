@@ -3,6 +3,11 @@ import pytest
 from pydantic import BaseModel
 
 from logistics_optim.eligibility import read_frames
+from logistics_optim.input_paths import complete_path
+from logistics_optim.models.single_base_single_lru.raw_schema import (
+    arrival_rate_columns,
+    arrival_rate_from_path,
+)
 from logistics_optim.registry import ModelSpec, get_model
 
 MODELS = [
@@ -14,8 +19,9 @@ MODELS = [
     "depot_multi_base_single_lru_lateral",
     "finite_fleet_repair_channels",
 ]
-# a power of 2, so that dividing an MTBR by it and multiplying the rate by it round alike
 QUANTITY = 4
+PATHS = ["direct", "derived", "calendar", "removal_rate"]
+RATE_COLUMNS = ("arrival_rate", "utilization_per_system", "mtbr_hours", "mtbr_calendar_time", "removals_per_1000_hours")
 
 
 def item_rows(data: dict) -> list[dict]:
@@ -28,19 +34,64 @@ def rate_rows(data: dict) -> list[dict]:
     return data.get("bases", item_rows(data))
 
 
-def variant(spec: ModelSpec, quantity: int, *, mtbr_over: int = 1) -> BaseModel:
-    """The model's example with `quantity` on every item and every given `mtbr_hours` divided by `mtbr_over`."""
+def variant(spec: ModelSpec, quantity: int, *, path: str | None = None) -> BaseModel:
+    """The model's example with `quantity` on every item and, with `path`, every row that gives an arrival rate
+    giving the same rate per day by that path alone."""
     data = spec.example.model_dump()
     for row in item_rows(data):
         row["quantity_per_system"] = quantity
-    for row in rate_rows(data):
-        if row.get("mtbr_hours") is not None:
-            row["mtbr_hours"] /= mtbr_over
+    if path is not None:
+        rows = rate_rows(data)
+        rates = [rate_per_day(row) for row in rows]
+        for row, rate in zip(rows, rates, strict=True):
+            by_path(row, rate, path)
     return spec.raw_input.model_validate(data)
+
+
+def rate_per_day(row: dict) -> float:
+    columns = {name: value for name, value in row.items() if name != "quantity_per_system"}
+    model_1 = arrival_rate_columns(_Row(**columns), "row")
+    return arrival_rate_from_path(model_1, complete_path(model_1, "arrival_rate"))
+
+
+class _Row(BaseModel, extra="allow"):
+    pass
+
+
+def by_path(row: dict, rate: float, path: str) -> None:
+    """`row` changed in place to give `rate` per day by `path` and no other."""
+    fleet = row.get("number_of_systems") or 10
+    row.update(dict.fromkeys(RATE_COLUMNS))
+    row.update(arrival_rate_time_unit="day", utilization_time_unit="day", mtbr_calendar_time_unit="day")
+    if path == "direct":
+        row["arrival_rate"] = rate
+        return
+    row["number_of_systems"] = fleet
+    if path == "calendar":
+        row["mtbr_calendar_time"] = fleet / rate
+        return
+    row["utilization_per_system"] = rate * 100 / fleet
+    if path == "derived":
+        row["mtbr_hours"] = 100.0
+    else:
+        row["removals_per_1000_hours"] = 10.0
 
 
 def table(spec: ModelSpec, raw: BaseModel) -> pd.DataFrame:
     return spec.core_table(spec.resolve(raw))
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("name", MODELS)
+def test_the_quantity_enters_no_rate_on_any_path(name, path):
+    spec = get_model(name)
+
+    one, several = variant(spec, 1, path=path), variant(spec, QUANTITY, path=path)
+
+    rows = getattr(several, "bases", None) or getattr(several, "items", None) or [several]
+    assert {complete_path(arrival_rate_columns(row, "row"), "arrival_rate") for row in rows} == {path}
+    assert spec.resolve(several) == spec.resolve(one)
+    pd.testing.assert_frame_equal(table(spec, several), table(spec, one), check_exact=True)
 
 
 @pytest.mark.parametrize("name", MODELS)
@@ -49,37 +100,6 @@ def test_a_quantity_of_1_is_the_default_and_leaves_the_example_as_it_was(name):
 
     assert {row["quantity_per_system"] for row in item_rows(spec.example.model_dump())} == {1}
     assert spec.resolve(variant(spec, 1)) == spec.resolve(spec.example)
-
-
-@pytest.mark.parametrize("name", MODELS)
-def test_a_quantity_with_the_per_unit_mtbr_is_one_unit_with_the_mtbr_divided_by_it(name):
-    spec = get_model(name)
-
-    per_unit = variant(spec, QUANTITY)
-    per_system = variant(spec, 1, mtbr_over=QUANTITY)
-
-    assert spec.resolve(per_unit) == spec.resolve(per_system)
-    assert spec.resolve(per_unit) != spec.resolve(spec.example)
-    pd.testing.assert_frame_equal(table(spec, per_unit), table(spec, per_system), check_exact=True)
-
-
-@pytest.mark.parametrize("name", MODELS)
-def test_a_direct_arrival_rate_is_not_multiplied_and_agrees_with_the_per_unit_path_it_stands_for(name):
-    spec = get_model(name)
-    data = variant(spec, QUANTITY).model_dump()
-    # the first row giving its rate from operating hours, now given its rate over the fleet directly as well
-    row = next(row for row in rate_rows(data) if row.get("mtbr_hours") is not None)
-    row["arrival_rate"] = QUANTITY * row["number_of_systems"] * row["utilization_per_system"] / row["mtbr_hours"]
-    direct = spec.raw_input.model_validate(data)
-    for one in item_rows(data):
-        one["quantity_per_system"] = 1
-    for other in rate_rows(data):
-        if other is not row and other.get("mtbr_hours") is not None:
-            other["mtbr_hours"] /= QUANTITY
-
-    assert spec.resolve(direct) == spec.resolve(spec.raw_input.model_validate(data))
-    checks = spec.precompute(direct, spec.resolve(direct))
-    assert not [check for check in checks if check.level == "warning" and " path " in check.finding]
 
 
 @pytest.mark.parametrize("name", MODELS)
@@ -120,3 +140,12 @@ def test_no_warning_without_an_availability_column():
 
     assert "availability" not in table(spec, raw).columns
     assert pooled_warnings(spec, raw) == []
+
+
+@pytest.mark.parametrize("quantity", [0, 1.5])
+@pytest.mark.parametrize("name", MODELS)
+def test_the_quantity_is_a_whole_number_of_at_least_1(name, quantity):
+    spec = get_model(name)
+
+    with pytest.raises(ValueError, match="quantity_per_system"):
+        variant(spec, quantity)

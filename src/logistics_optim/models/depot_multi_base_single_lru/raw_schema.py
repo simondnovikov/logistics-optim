@@ -76,14 +76,13 @@ class BaseRawInput(BaseModel):
         check_input_paths(self)
         return self
 
-    def as_model_1(self, quantity_per_system: int) -> SingleBaseSingleLRURawInput:
-        """This base's arrival-rate columns as Model 1's raw input
-        (`arrival_rate_columns`), with the item's `quantity_per_system`."""
-        return arrival_rate_columns(self, self.base_name, quantity_per_system=quantity_per_system)
+    def as_model_1(self) -> SingleBaseSingleLRURawInput:
+        """This base's arrival-rate columns as Model 1's raw input (`arrival_rate_columns`)."""
+        return arrival_rate_columns(self, self.base_name)
 
-    def path_checks(self, quantity_per_system: int) -> list[Check]:
+    def path_checks(self) -> list[Check]:
         """Model 1's record of which path gave the arrival rate, under the base's name."""
-        return self.as_model_1(quantity_per_system).path_checks()
+        return self.as_model_1().path_checks()
 
 
 class DepotMultiBaseSingleLRURawInput(BaseModel):
@@ -134,31 +133,13 @@ class DepotMultiBaseSingleLRURawInput(BaseModel):
         return bases
 
 
-def base_rates(raw: BaseModel) -> list[float]:
-    """Each base's arrival rate per day, from its first complete path, with
-    the item's `quantity_per_system` on every system of every base (Models
-    3, 5 and 6)."""
-    (item,) = raw.items
-    return [
-        arrival_rate_from_path(base.as_model_1(item.quantity_per_system), complete_path(base, "arrival_rate"))
-        for base in raw.bases
-    ]
-
-
-def base_path_checks(raw: BaseModel) -> list[Check]:
-    """Each base's `path_checks`, with the item's `quantity_per_system`
-    (Models 3, 5 and 6)."""
-    (item,) = raw.items
-    return [check for base in raw.bases for check in base.path_checks(item.quantity_per_system)]
-
-
 def resolve(raw: DepotMultiBaseSingleLRURawInput) -> DepotMultiBaseSingleLRUInput:
     """Derive the model-ready input with every rate and time in days. If
     omitted, `cost_cap` is the cost of Model 1's default horizon for the
     whole fleet's pipeline with no stock at the depot, and
     `number_of_systems` the bases' added up when each base gives one."""
     (item,) = raw.items
-    rates = base_rates(raw)
+    rates = [arrival_rate_from_path(base.as_model_1(), complete_path(base, "arrival_rate")) for base in raw.bases]
     mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
     to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
     to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)

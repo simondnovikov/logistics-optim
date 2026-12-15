@@ -31,7 +31,6 @@ from ..depot_multi_base_single_lru.compute import (  # noqa: F401 - re-exported,
     basket_for_availability_targets,
     southwest_boundary,
 )
-from ..depot_multi_base_single_lru.raw_schema import base_path_checks
 from ..single_base_single_lru.compute import (
     as_work,
     backorder_table,
@@ -280,7 +279,7 @@ def precompute(
     is not known to hold there). `ValueError` if it cannot be computed at
     all (`check_computable`)."""
     check_computable(params)
-    paths = base_path_checks(raw) if hasattr(raw, "bases") else []
+    paths = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
     pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
     bases = {base.base_name for base in params.bases}
     precision = model_3.precision_checks(pipeline_means(params), bases, raised_precision=raised_precision)

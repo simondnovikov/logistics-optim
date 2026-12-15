@@ -57,11 +57,7 @@ with the same columns as the final input, except:
   `mtbr_hours`, or `mtbr_calendar_time`, or `utilization_per_system` with
   `removals_per_1000_hours`). Each gives the fleet's rate while every
   system operates; `failure_rate` is that over `number_of_systems`, which
-  is required here. The ways through
-  operating hours (`mtbr_hours`, `removals_per_1000_hours`) give the rate
-  of one installed unit, multiplied by `quantity_per_system`, and
-  `mtbr_calendar_time` is a system's, so `failure_rate` is that of a
-  system with all its units;
+  is required here;
 - each repair time has its own `_unit`;
 - the three bounds may be left out (`default_bounds`, below).
 
@@ -76,11 +72,11 @@ blank.
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `items` | `utilization_per_system` | Operating/flight hours per operating system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the LRU on one operating system, all its units together (not multiplied). | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one operating system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
-| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. | units |
+| `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It changes neither the rate nor the availability (see the range). | units |
 | `items` | `share_to_base_repair` | Share of failed LRUs sent to the base workshop, 0 to 1 (required). | fraction |
 | `items` | `share_base_repair_to_depot` | Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot, 0 to 1 (required). | fraction |
 | `items` | `base_mean_repair_time` | Expected repair time of one LRU in one base repair channel (required). | `base_mean_repair_time_unit` |
@@ -103,6 +99,14 @@ every system operates:
 | `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+
+Every path gives the LRU's removals as the repair shop receives them, all
+installed units together: `quantity_per_system` does not enter the rate.
+Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system (Model 8's
+`qpa`, Model 9's `quantity_per_system`) the same column means a different
+rate to them.
 
 `raw.precompute_checks()` — Model 1's record of which failure-rate path
 was used (and a warning for another complete path more than 1% away
@@ -132,9 +136,8 @@ Gives the final input with every rate and time in days and the bounds left
 out set by `default_bounds`. `resolve()` raises `ValueError`, naming the
 item and the field, when a repair time is not a positive finite number
 once in days (`1e308` years overflows, `5e-324` hours underflows), and
-naming the item and the columns of the path used (with
-`quantity_per_system` for the operating-hour paths) when one system's
-failure rate per day is not.
+naming the item and the columns of the path used when one system's failure
+rate per day is not.
 
 ## Computation (`compute.py`)
 
@@ -251,14 +254,14 @@ per target, from the table's `availability` column.
 ## Range, precision and checks
 
 With a `quantity_per_system` Q above 1, `failure_rate` is that of a
-system's Q units together. The model takes a system that is down not to
-fail, so while it waits for a spare its other Q - 1 units do not fail
-either, and a system is never missing two units: the units missing are at
-most M, each is one system down, and the fleet fails at the operating
-systems' rate. That is this model with one LRU per system at Q times the
-rate of a unit, so `availability` is exactly the share of systems with all
-their units installed, under that assumption, and no check is needed. With
-a `quantity_per_system` of 1, the default, nothing changes.
+system's Q units together, as the rate columns give it. The model takes a
+system that is down not to fail, so while it waits for a spare its other Q
+- 1 units do not fail either, and a system is never missing two units: the
+units missing are at most M, each is one system down, and the fleet fails
+at the operating systems' rate. That is this model with one LRU per
+system, so `availability` is exactly the share of systems with all their
+units installed, under that assumption: the column changes nothing in the
+model, and no check is needed.
 
 The arithmetic, double precision in logarithms or 50-digit decimals, is
 under `expectations` above.
