@@ -1,15 +1,10 @@
 name: CI
 
+# Started by hand only (`gh workflow run ci.yml --ref <branch>`): the suites
+# run on the dev machine before every merge, and GitHub's runs are too slow
+# and costly for every pull request (the developer, 2026-12-15, #84).
 on:
-  push:
-    branches: [main]
-  pull_request:
-
-concurrency:
-  # A pull request keeps only its newest run. Every push to main gets its
-  # own group, so none is cancelled or displaced by the next merge.
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  workflow_dispatch:
 
 permissions:
   contents: read
