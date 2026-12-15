@@ -31,10 +31,11 @@ one sheet, `items`, with a single row. A time unit is one of `hour`,
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals, in operating hours (not calendar time). | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours (not calendar time). | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours: `1000 / mtbr_hours`. | per 1,000 operating hours |
+| `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours: `1000 / mtbr_hours`. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units installed on each system; 1 when blank. Multiplies the rate of every path but `direct`. | units |
 | `items` | `number_of_systems` | Fleet size the item is installed across; needed by every path but `direct`. | systems |
 | `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
@@ -48,18 +49,29 @@ sets that can supply `arrival_rate`:
 | Target field | Path | Columns | Arrival rate |
 |---|---|---|---|
 | `arrival_rate` | `direct` | `arrival_rate` | as given |
-| `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | `number_of_systems * utilization_per_system / mtbr_hours` (fleet operating hours per unit time, divided by operating hours between removals) |
-| `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` | `number_of_systems / mtbr_calendar_time`, for an MTBR stated in calendar time per system ("one removal every 50 days per aircraft") |
-| `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | `number_of_systems * utilization_per_system * removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled to 1,000 operating hours |
+| `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | `quantity_per_system * number_of_systems * utilization_per_system / mtbr_hours` (the installed units' operating hours per unit time, divided by operating hours between removals) |
+| `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` | `quantity_per_system * number_of_systems / mtbr_calendar_time`, for an MTBR stated in calendar time per installed unit ("one removal every 50 days per unit") |
+| `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | `quantity_per_system * number_of_systems * utilization_per_system * removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled to 1,000 operating hours |
+
+`direct` is the item's rate over the whole fleet, every installed unit
+included, so `quantity_per_system` does not multiply it; the other three
+are rates of one installed unit, and with a `quantity_per_system` of 1
+they are a system's. When several paths are complete, `path_checks()`
+compares their rates after that multiplication.
 
 `calendar` is not `mtbr_hours` in another unit: `mtbr_hours` counts
 operating hours only, so converting 50 days to 1,200 hours and giving it
 as `mtbr_hours` would be wrong.
 
 `arrival_rate_from_path(raw, path)` computes the rate, per day, from one
-complete path. `arrival_rate_columns(row, name)` gives another model's row
-with the same arrival-rate columns (`ARRIVAL_RATE_FIELDS`; Models 3 to 7) as this raw input, for
-that function and for `path_checks()`. `raw.path_checks()` records
+complete path. `arrival_rate_columns(row, name, **columns)` gives another
+model's row with the same arrival-rate columns (`ARRIVAL_RATE_FIELDS`,
+`quantity_per_system` among them; Models 3 to 7) as this raw input, for
+that function and for `path_checks()`; `columns` supplies those the row
+does not hold, as a base's `quantity_per_system`, which is its item's.
+`MTBR_HOURS_DESCRIPTION`, `MTBR_CALENDAR_TIME_DESCRIPTION` and
+`REMOVALS_PER_1000_HOURS_DESCRIPTION` are the three per-unit columns'
+descriptions, the same in every model that has them. `raw.path_checks()` records
 which paths were complete and which was used (`info`), plus a `warning`
 for each other path whose arrival rate is more than
 `logistics_optim.input_paths.PATHS_AGREE_WITHIN`
@@ -123,6 +135,16 @@ step of its allocation). `ValueError` for a table without `availability`
 or a target no row reaches.
 
 ## Range, precision and checks
+
+With a `quantity_per_system` above 1 the installed units are one pooled
+item: the arrival rate is that of all of them, and a backorder is a unit
+missing from any system. `availability` is still `1 - E[min(B, N)] / N`,
+which takes every missing unit to hold down a system of its own. It is
+therefore not the share of systems with all their units installed: two
+units missing from the same system hold down one system, not two. This is
+a mild limitation, left as it is: the table is computed, and no check
+reports it, since nothing in the table shows it. With a
+`quantity_per_system` of 1, the default, nothing changes.
 
 The recursion of `backorder_table` starts from `exp(-arrival_rate *
 mean_repair_time)`.

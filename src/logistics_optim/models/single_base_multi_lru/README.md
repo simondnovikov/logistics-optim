@@ -43,10 +43,11 @@ and `settings`, a single optional row holding `cost_cap` and
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the item installed on each system; 1 when blank. | units |
 | `items` | `number_of_systems` | Fleet size the item is installed across, for its arrival-rate paths. | systems |
 | `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
@@ -64,6 +65,10 @@ Each row of `items` gives its arrival rate by one of Model 1's input paths
 | `arrival_rate` of the item | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` of the item | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` of the item | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+
+Every path but `direct` gives the rate of one installed unit, multiplied
+by the item's `quantity_per_system` (Model 1's `arrival_rate_from_path`);
+`direct` is already the item's rate over the fleet.
 
 ### `resolve(raw)`
 
@@ -157,6 +162,18 @@ the same target for less. With three items of `lambda_j * T_j` 3, 1 and
 while stocks (4, 1, 1) reach it for 11.
 
 ## Range, precision and checks
+
+With a `quantity_per_system` above 1 an item's installed units are one
+pooled item: its arrival rate is that of all of them, and a backorder is a
+unit missing from any system. `availability` is still the product over
+items of `1 - EBO_j / N` (`aircraft_availability` with every quantity 1,
+as `step_availability` computes it), which takes every system to carry one
+unit of each item and every missing unit to empty a system's only slot. It
+is therefore not the share of systems with all their units installed: two
+units missing from the same system hold down one system, not two. This is
+a mild limitation, left as it is: the table is computed, and no check
+reports it, since nothing in the table shows it. With a
+`quantity_per_system` of 1, the default, nothing changes.
 
 Each item's range and precision are Model 1's (`item_tables` above).
 

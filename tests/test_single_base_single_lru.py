@@ -627,6 +627,48 @@ def test_resolve_auto_computes_max_stock_level_when_omitted():
     assert resolved.max_stock_level > lam_t
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        {"utilization_per_system": 6.0, "mtbr_hours": 1200.0},
+        {"mtbr_calendar_time": 200.0},
+        {"utilization_per_system": 6.0, "removals_per_1000_hours": 1000 / 1200},
+    ],
+    ids=["operating hours", "calendar days", "removals per 1000 hours"],
+)
+def test_every_path_but_direct_counts_each_installed_unit(path):
+    raw = SingleBaseSingleLRURawInput(
+        number_of_systems=40, quantity_per_system=3, mean_repair_time=10.0, unit_cost=8500.0, **path
+    )
+
+    assert resolve(raw).arrival_rate == pytest.approx(3 * 40 * 6.0 / 1200.0)
+
+
+def test_a_direct_arrival_rate_is_the_fleets_and_is_compared_with_the_per_unit_paths_after_multiplying():
+    raw = SingleBaseSingleLRURawInput(
+        arrival_rate=0.6,
+        number_of_systems=40,
+        utilization_per_system=6.0,
+        mtbr_hours=1200.0,
+        quantity_per_system=3,
+        mean_repair_time=10.0,
+        unit_cost=8500.0,
+    )
+
+    assert resolve(raw).arrival_rate == 0.6
+    assert [check.level for check in raw.path_checks()] == ["info"]
+    assert raw.model_copy(update={"arrival_rate": 0.2}).path_checks()[1].level == "warning"
+
+
+def test_quantity_per_system_is_a_whole_number_of_at_least_1():
+    common = {"arrival_rate": 1.0, "mean_repair_time": 10.0, "unit_cost": 1.0}
+
+    assert SingleBaseSingleLRURawInput(**common).quantity_per_system == 1
+    for quantity in (0, 1.5):
+        with pytest.raises(ValueError, match="quantity_per_system"):
+            SingleBaseSingleLRURawInput(**common, quantity_per_system=quantity)
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: run the full raw -> resolve -> compute -> output
     pipeline and write real files under tests/e2e_output/ for hand

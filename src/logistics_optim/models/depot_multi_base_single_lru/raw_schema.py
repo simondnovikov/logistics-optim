@@ -22,6 +22,9 @@ from logistics_optim.units import TimeUnit, days
 
 from ..single_base_single_lru.compute import default_max_stock_level
 from ..single_base_single_lru.raw_schema import (
+    MTBR_CALENDAR_TIME_DESCRIPTION,
+    MTBR_HOURS_DESCRIPTION,
+    REMOVALS_PER_1000_HOURS_DESCRIPTION,
     SingleBaseSingleLRURawInput,
     arrival_rate_columns,
     arrival_rate_from_path,
@@ -40,6 +43,7 @@ class ItemRawInput(BaseModel):
         gt=0, description="Expected repair time per unit at the depot workshop, in mean_repair_time_unit."
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
 
 
 class BaseRawInput(BaseModel):
@@ -59,19 +63,11 @@ class BaseRawInput(BaseModel):
         default=None, gt=0, description="Operating/flight hours per system per utilization_time_unit."
     )
     utilization_time_unit: TimeUnit = Field(default="day", description="Time unit of utilization_per_system.")
-    mtbr_hours: float | None = Field(
-        default=None,
-        gt=0,
-        description="Mean time between removals, in operating hours (not calendar time: see mtbr_calendar_time).",
-    )
-    mtbr_calendar_time: float | None = Field(
-        default=None,
-        gt=0,
-        description="Mean calendar time between removals on one system, in mtbr_calendar_time_unit.",
-    )
+    mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
+    mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
     removals_per_1000_hours: float | None = Field(
-        default=None, gt=0, description="Removals per 1,000 operating hours: 1000 / mtbr_hours."
+        default=None, gt=0, description=REMOVALS_PER_1000_HOURS_DESCRIPTION
     )
     number_of_systems: int | None = Field(default=None, gt=0, description="Systems operating from this base.")
 
@@ -80,13 +76,14 @@ class BaseRawInput(BaseModel):
         check_input_paths(self)
         return self
 
-    def as_model_1(self) -> SingleBaseSingleLRURawInput:
-        """This base's arrival-rate columns as Model 1's raw input (`arrival_rate_columns`)."""
-        return arrival_rate_columns(self, self.base_name)
+    def as_model_1(self, quantity_per_system: int) -> SingleBaseSingleLRURawInput:
+        """This base's arrival-rate columns as Model 1's raw input
+        (`arrival_rate_columns`), with the item's `quantity_per_system`."""
+        return arrival_rate_columns(self, self.base_name, quantity_per_system=quantity_per_system)
 
-    def path_checks(self) -> list[Check]:
+    def path_checks(self, quantity_per_system: int) -> list[Check]:
         """Model 1's record of which path gave the arrival rate, under the base's name."""
-        return self.as_model_1().path_checks()
+        return self.as_model_1(quantity_per_system).path_checks()
 
 
 class DepotMultiBaseSingleLRURawInput(BaseModel):
@@ -137,13 +134,31 @@ class DepotMultiBaseSingleLRURawInput(BaseModel):
         return bases
 
 
+def base_rates(raw: BaseModel) -> list[float]:
+    """Each base's arrival rate per day, from its first complete path, with
+    the item's `quantity_per_system` on every system of every base (Models
+    3, 5 and 6)."""
+    (item,) = raw.items
+    return [
+        arrival_rate_from_path(base.as_model_1(item.quantity_per_system), complete_path(base, "arrival_rate"))
+        for base in raw.bases
+    ]
+
+
+def base_path_checks(raw: BaseModel) -> list[Check]:
+    """Each base's `path_checks`, with the item's `quantity_per_system`
+    (Models 3, 5 and 6)."""
+    (item,) = raw.items
+    return [check for base in raw.bases for check in base.path_checks(item.quantity_per_system)]
+
+
 def resolve(raw: DepotMultiBaseSingleLRURawInput) -> DepotMultiBaseSingleLRUInput:
     """Derive the model-ready input with every rate and time in days. If
     omitted, `cost_cap` is the cost of Model 1's default horizon for the
     whole fleet's pipeline with no stock at the depot, and
     `number_of_systems` the bases' added up when each base gives one."""
     (item,) = raw.items
-    rates = [arrival_rate_from_path(base.as_model_1(), complete_path(base, "arrival_rate")) for base in raw.bases]
+    rates = base_rates(raw)
     mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
     to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
     to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)

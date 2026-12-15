@@ -40,7 +40,10 @@ three sheets:
       Model 1's raw input (with placeholder repair time and cost), and
       `arrival_rate_per_day()` is Model 1's `arrival_rate_from_path` on its
       first complete way.
-    - `number_of_systems` is the fleet the LRU is installed across.
+    - `number_of_systems` is the fleet the LRU is installed across, and
+      `quantity_per_system` the LRU's units on each system, which every
+      way but `direct` multiplies. An SRU given by its share takes that
+      share of this rate; one given directly is not multiplied.
 - `srus` — one `SRURawInput` row per SRU: `sru_name`, `unit_cost`,
   `mean_repair_time` and its unit, and the SRU's arrival rate in one of two
   ways (`INPUT_PATHS`, below).
@@ -60,10 +63,11 @@ blank.
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals of the LRU, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the LRU on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals of one installed LRU, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed LRU. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `items` | `removals_per_1000_hours` | Removals of the LRU per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `removals_per_1000_hours` | Removals of one installed LRU per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. | units |
 | `items` | `number_of_systems` | Fleet size the LRU is installed across. | systems |
 | `srus` | `sru_name` | Label of the SRU (required). | — |
 | `srus` | `unit_cost` | Cost per spare unit of this SRU (required). | cost |
@@ -241,6 +245,16 @@ with its `stock_level` column renamed to `solution`: for each target, the
 cheapest computed solution that meets it, which need not be efficient.
 
 ## Range, precision and checks
+
+With a `quantity_per_system` above 1 the installed LRUs are one pooled
+item: the LRU's arrival rate is that of all of them, and an LRU backorder
+is a unit missing from any system. `availability` is still the expected
+share of systems up with every LRU backorder an empty slot on a system of
+its own. It is therefore not the share of systems with all their units
+installed: two units missing from the same system hold down one system,
+not two. This is a mild limitation, left as it is: the table is computed,
+and no check reports it, since nothing in the table shows it. With a
+`quantity_per_system` of 1, the default, nothing changes.
 
 Deep in the SRU sequence, where two SRUs' next steps lower the expected
 backorders by amounts that differ only by double-precision noise, which

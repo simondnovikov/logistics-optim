@@ -56,7 +56,9 @@ with the same columns as the final input, except:
   `mtbr_hours`, or `mtbr_calendar_time`, or `utilization_per_system` with
   `removals_per_1000_hours`). Each gives the fleet's rate while every
   system operates; `failure_rate` is that over `number_of_systems`, which
-  is required here;
+  is required here. Every way but `arrival_rate` gives the rate of one
+  installed unit, multiplied by `quantity_per_system`, so `failure_rate`
+  is that of a system with all its units;
 - each repair time has its own `_unit`;
 - the three bounds may be left out (`default_bounds`, below).
 
@@ -66,15 +68,16 @@ blank.
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | The LRU's label; `item` when blank. | — |
-| `items` | `number_of_systems` | Systems that should be operating, each with one of this LRU installed (required). | systems |
+| `items` | `number_of_systems` | Systems that should be operating, each with `quantity_per_system` of this LRU installed (required). | systems |
 | `items` | `arrival_rate` | Failures across the fleet while every system operates, if already known. | per `arrival_rate_time_unit` |
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `items` | `utilization_per_system` | Operating/flight hours per operating system. | hours per `utilization_time_unit` |
 | `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one operating system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit on an operating system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. | units |
 | `items` | `share_to_base_repair` | Share of failed LRUs sent to the base workshop, 0 to 1 (required). | fraction |
 | `items` | `share_base_repair_to_depot` | Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot, 0 to 1 (required). | fraction |
 | `items` | `base_mean_repair_time` | Expected repair time of one LRU in one base repair channel (required). | `base_mean_repair_time_unit` |
@@ -126,8 +129,9 @@ Gives the final input with every rate and time in days and the bounds left
 out set by `default_bounds`. `resolve()` raises `ValueError`, naming the
 item and the field, when a repair time is not a positive finite number
 once in days (`1e308` years overflows, `5e-324` hours underflows), and
-naming the item and the columns of the path used when one system's failure
-rate per day is not.
+naming the item and the columns of the path used (with
+`quantity_per_system` for every path but `direct`) when one system's
+failure rate per day is not.
 
 ## Computation (`compute.py`)
 
@@ -242,6 +246,17 @@ The cheapest efficient design reaching each availability target, one row
 per target, from the table's `availability` column.
 
 ## Range, precision and checks
+
+With a `quantity_per_system` above 1 the installed units are one pooled
+item: `failure_rate` is that of a system with all its units, and a
+backorder is a unit missing from any system. The model takes every
+backorder to stop one system, so the fleet's failure rate falls by a whole
+system's for each missing unit, and `availability` is still `1 -
+expected_backorders / M`. It is therefore not the share of systems with
+all their units installed: two units missing from the same system hold
+down one system, not two. This is a mild limitation, left as it is: the
+table is computed, and no check reports it, since nothing in the table
+shows it. With a `quantity_per_system` of 1, the default, nothing changes.
 
 The arithmetic, double precision in logarithms or 50-digit decimals, is
 under `expectations` above.

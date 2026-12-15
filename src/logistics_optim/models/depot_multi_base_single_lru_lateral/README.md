@@ -39,7 +39,8 @@ Model 3's three sheets, with the same row classes (`ItemRawInput`,
 `BaseRawInput`) and column names:
 
 - `items` — exactly one row: `item_name`, `unit_cost`, `mean_repair_time`,
-  `mean_repair_time_unit`.
+  `mean_repair_time_unit`, `quantity_per_system` (which multiplies every
+  base's rate given per installed unit, as in Model 3).
 - `bases` — at least two rows: `base_name` and the arrival rate in any of
   Model 1's four ways (`INPUT_PATHS` is Model 1's).
 - `settings` — one row: both of Model 3's transport times and
@@ -56,15 +57,16 @@ Base names must differ (`repeated_base_name`) and none may be `depot` or
 | `items` | `unit_cost` | Cost per spare unit, the same at the depot and every base (required). | cost |
 | `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system, at every base; 1 when blank. | units |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect arrivals at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
 | `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
-| `bases` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
-| `bases` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
+| `bases` | `mtbr_hours` | Mean time between removals of one installed unit, in operating hours. | operating hours |
+| `bases` | `mtbr_calendar_time` | Mean calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
-| `bases` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `bases` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours. | per 1,000 operating hours |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
 | `settings` | `transport_time_base_to_depot` | Time to send a defect unit from a base to the depot (required). | `transport_time_base_to_depot_unit` |
 | `settings` | `transport_time_base_to_depot_unit` | Its time unit. | time unit |
@@ -85,7 +87,8 @@ Each row of `bases` gives its arrival rate by one of `INPUT_PATHS`
 | `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
 | `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
-`as_model_3()` gives Model 3's raw input for the same data.
+Every path but `direct` is multiplied by the `items` row's
+`quantity_per_system`, as in Model 3. `as_model_3()` gives Model 3's raw input for the same data.
 
 ### `resolve(raw)`
 
@@ -198,6 +201,16 @@ Model 1's, re-exported.
 Model 3's.
 
 ## Range, precision and checks
+
+With a `quantity_per_system` above 1 the installed units are one pooled
+item: each base's arrival rate is that of all its units, and a backorder
+is a unit missing from any system there. `availability` is still `1 -
+expected_backorders / number_of_systems`, which takes every missing unit
+to hold down a system of its own. It is therefore not the share of systems
+with all their units installed: two units missing from the same system
+hold down one system, not two. This is a mild limitation, left as it is:
+the table is computed, and no check reports it, since nothing in the table
+shows it. With a `quantity_per_system` of 1, the default, nothing changes.
 
 The interpolation is an empirical fit to the source's simulations of
 depot-reparable items. Outside the cases it was fitted on its accuracy is

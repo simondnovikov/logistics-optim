@@ -23,9 +23,9 @@ from logistics_optim.names import refuse_repeated, refuse_reserved
 from logistics_optim.units import TimeUnit, days
 
 from ..depot_multi_base_single_lru.raw_schema import BaseRawInput as _Model3BaseRawInput
+from ..depot_multi_base_single_lru.raw_schema import base_rates
 from ..depot_multi_base_single_lru.schema import DEPOT
 from ..single_base_single_lru.compute import default_max_stock_level
-from ..single_base_single_lru.raw_schema import arrival_rate_from_path
 from ..single_base_single_lru_multi_sru.raw_schema import (
     SRURawInput as _Model4SRURawInput,
 )
@@ -53,6 +53,7 @@ class ItemRawInput(BaseModel):
         ),
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
 
 
 class BaseRawInput(_Model3BaseRawInput):
@@ -145,8 +146,8 @@ def resolve(raw: DepotMultiBaseSingleLRUMultiSRURawInput) -> DepotMultiBaseSingl
     price of a spare LRU, and
     `number_of_systems` the bases' added up when each base gives one."""
     (item,) = raw.items
-    base_rates = [arrival_rate_from_path(base.as_model_1(), complete_path(base, "arrival_rate")) for base in raw.bases]
-    lru_rate = math.fsum(base_rates)
+    rates = base_rates(raw)
+    lru_rate = math.fsum(rates)
     sru_rates = [sru.arrival_rate_per_day(complete_path(sru, "arrival_rate"), lru_rate) for sru in raw.srus]
     sru_times = [days(sru.mean_repair_time, sru.mean_repair_time_unit) for sru in raw.srus]
     mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
@@ -178,7 +179,7 @@ def resolve(raw: DepotMultiBaseSingleLRUMultiSRURawInput) -> DepotMultiBaseSingl
         transport_time_depot_to_base=to_base,
         bases=[
             {"base_name": base.base_name, "arrival_rate": rate, "unit_cost": unit_cost}
-            for base, rate, unit_cost in zip(raw.bases, base_rates, base_unit_costs, strict=True)
+            for base, rate, unit_cost in zip(raw.bases, rates, base_unit_costs, strict=True)
         ],
         srus=[
             {"sru_name": sru.sru_name, "arrival_rate": rate, "mean_repair_time": time, "unit_cost": sru.unit_cost}
