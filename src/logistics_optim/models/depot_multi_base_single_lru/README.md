@@ -33,7 +33,8 @@ sheets:
   `mean_repair_time`, `mean_repair_time_unit` and `quantity_per_system`,
   the same columns as Models 1 and 2 have on their `items` sheet. The
   quantity is the LRU's, so it is here and not on `bases`: it multiplies
-  every base's rate.
+  every base's rate given per installed unit (`mtbr_hours` or
+  `removals_per_1000_hours`).
 - `bases` — one `BaseRawInput` row per base: `base_name`, and the base's
   arrival rate in any of Model 1's four ways, with Model 1's column names,
   units and meaning (`INPUT_PATHS` is Model 1's). `number_of_systems` here
