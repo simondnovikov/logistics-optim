@@ -13,13 +13,12 @@ import pandas as pd
 
 from ...availability import aircraft_availability, insert_availability
 from ...checks import Check, out_of_range
+from ...precision import DECIMAL_DIGITS, decimal_context
 from ..single_base_single_lru.compute import (
-    DECIMAL_DIGITS,
     as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     check_computable,
-    decimal_context,
     finite_or_inf,
     raised_precision_needed,
     table_work,

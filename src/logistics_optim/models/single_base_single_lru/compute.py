@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import math
 import sys
-from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal, localcontext
+from collections.abc import Callable
+from decimal import Decimal, localcontext
 from typing import Any
 
 import pandas as pd
@@ -22,15 +23,13 @@ from ...availability import (
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
+from ...precision import (
+    DECIMAL_DIGITS,
+    RAISED_PRECISION_ABOVE,
+    decimal_context,
+    starts_in_decimals,
+)
 from .schema import SingleBaseSingleLRUInput
-
-# Decimal digits the recursion is run in at raised precision.
-DECIMAL_DIGITS = 50
-
-# arrival_rate * mean_repair_time above which the recursion runs at raised
-# precision, with a margin below the ~708 where doubles stop representing
-# its starting value exp(-arrival_rate * mean_repair_time)
-RAISED_PRECISION_ABOVE = 500.0
 
 _BOUNDS: dict[str, tuple[float | None, float | None]] = {
     "p": (0.0, 1.0),
@@ -64,20 +63,17 @@ def _starts_in_doubles(lam_t: float) -> bool:
     return math.exp(-lam_t) >= sys.float_info.min
 
 
-def decimal_context() -> Context:
-    # every setting given: what is left out is copied from decimal.DefaultContext,
-    # which the host application may have changed
-    return Context(
-        prec=DECIMAL_DIGITS, rounding=ROUND_HALF_EVEN, Emin=MIN_EMIN, Emax=MAX_EMAX, capitals=1, clamp=0, flags=[], traps=[]
-    )
+def poisson_step(mean: Any) -> Callable[[int, Any], Any]:
+    """(1.5) as a step, P(X = k + 1) from k and P(X = k), for a Poisson
+    pipeline with this mean, in the arithmetic of `mean`."""
+    return lambda k, p_k: mean * p_k / (k + 1)
 
 
 def check_computable(params: SingleBaseSingleLRUInput) -> None:
     """`ValueError` if no table can be computed for this input: the
     recursion's starting value is not representable in either arithmetic."""
     lam_t = params.arrival_rate * params.mean_repair_time
-    context = decimal_context()
-    if not _starts_in_doubles(lam_t) and not Decimal(-lam_t).exp(context).is_normal(context):
+    if not _starts_in_doubles(lam_t) and not starts_in_decimals(lam_t):
         raise ValueError(
             f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is beyond "
             "the range of this recursion, which starts from "
@@ -213,7 +209,8 @@ def table_work(rows: float, *, in_decimal: bool) -> float:
 
 
 def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
-    """An estimate of the elementary steps `backorder_table(params,
+    """An upper bound, up to the constants measured for it, on the
+    elementary steps `backorder_table(params,
     raised_precision=raised_precision)` takes, known without running it:
     its rows, each in the arithmetic it is run in, and with
     `number_of_systems` N the recursion continued N stock levels
@@ -266,7 +263,7 @@ def backorder_table(
         columns = [p, r, fill, ebo, vbo]
         if fleet:
             # (1.5) continued past the table, for EBO(s + N)
-            beyond = expected_backorders_beyond(lambda k, p_k: lam_t * p_k / (k + 1), p[-1], r[-1], ebo[-1], s_max, fleet)
+            beyond = expected_backorders_beyond(poisson_step(lam_t), p[-1], r[-1], ebo[-1], s_max, fleet)
             down = systems_down_from_backorders(ebo, beyond, fleet)
             columns.append(list(share_up_availability(pd.Series(down), fleet)))
     if isinstance(p[0], Decimal) and not decimal_values:

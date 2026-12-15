@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import math
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ...names import check_finite_spares, check_unique
 from ..depot_multi_base_single_lru.schema import (
     DEPOT,
     Base,
@@ -50,8 +49,7 @@ class DepotMultiBaseSingleLRULateralInput(BaseModel):
     @classmethod
     def _base_names(cls, bases: list[Base]) -> list[Base]:
         names = [base.base_name for base in bases]
-        if len(names) != len(set(names)):
-            raise ValueError("base_name must be unique across bases")
+        check_unique(names, "base_name", "bases")
         if DEPOT in names:
             raise ValueError(f"no base may be named {DEPOT!r}, the name of the depot's column")
         if POOLED in names:
@@ -60,8 +58,7 @@ class DepotMultiBaseSingleLRULateralInput(BaseModel):
 
     @model_validator(mode="after")
     def _finite_number_of_spares(self) -> DepotMultiBaseSingleLRULateralInput:
-        if not math.isfinite(self.cost_cap / self.unit_cost):
-            raise ValueError("cost_cap / unit_cost is not a finite number")
+        check_finite_spares(self.cost_cap, [self.unit_cost])
         return self
 
     def as_model_3(self) -> DepotMultiBaseSingleLRUInput:

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import math
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ...names import check_finite_spares, check_unique
 from ..depot_multi_base_single_lru.schema import Approximation
 
 
@@ -59,9 +58,7 @@ class SingleBaseSingleLRUMultiSRUInput(BaseModel):
     @field_validator("srus")
     @classmethod
     def _sru_names(cls, srus: list[SRU]) -> list[SRU]:
-        names = [sru.sru_name for sru in srus]
-        if len(names) != len(set(names)):
-            raise ValueError("sru_name must be unique across SRUs")
+        check_unique([sru.sru_name for sru in srus], "sru_name", "SRUs")
         return srus
 
     @model_validator(mode="after")
@@ -69,7 +66,5 @@ class SingleBaseSingleLRUMultiSRUInput(BaseModel):
         # the stock_level_<name> columns of the result must differ
         if self.item_name in {sru.sru_name for sru in self.srus}:
             raise ValueError("no SRU may have the LRU's item_name")
-        for unit_cost in [self.unit_cost, *(sru.unit_cost for sru in self.srus)]:
-            if not math.isfinite(self.cost_cap / unit_cost):
-                raise ValueError("cost_cap / unit_cost is not a finite number")
+        check_finite_spares(self.cost_cap, [self.unit_cost, *(sru.unit_cost for sru in self.srus)])
         return self

@@ -11,12 +11,10 @@ them all to days via `logistics_optim.units` and Model 3's `resolve()`.
 
 from __future__ import annotations
 
-from collections import Counter
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pydantic_core import PydanticCustomError
 
-from logistics_optim.units import TimeUnit, convert_duration
+from logistics_optim.names import refuse_repeated, refuse_reserved
+from logistics_optim.units import TimeUnit, days
 
 from ..depot_multi_base_single_lru.raw_schema import (
     BaseRawInput,
@@ -26,8 +24,6 @@ from ..depot_multi_base_single_lru.raw_schema import (
 from ..depot_multi_base_single_lru.raw_schema import resolve as resolve_model_3
 from ..depot_multi_base_single_lru.schema import DEPOT
 from .schema import POOLED, DepotMultiBaseSingleLRULateralInput
-
-_RESOLUTION_TIME_UNIT: TimeUnit = "day"
 
 
 class DepotMultiBaseSingleLRULateralRawInput(BaseModel):
@@ -67,22 +63,9 @@ class DepotMultiBaseSingleLRULateralRawInput(BaseModel):
     @field_validator("bases")
     @classmethod
     def _base_names(cls, bases: list[BaseRawInput]) -> list[BaseRawInput]:
-        counts = Counter(base.base_name for base in bases)
-        repeated = sorted(name for name, count in counts.items() if count > 1)
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_base_name",
-                "base_name must differ between bases; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
-        if DEPOT in counts:
-            raise PydanticCustomError(
-                "reserved_base_name", "no base may be named {name}, the depot's name", {"name": DEPOT}
-            )
-        if POOLED in counts:
-            raise PydanticCustomError(
-                "reserved_base_name", "no base may be named {name}, the pooled system's name", {"name": POOLED}
-            )
+        names = [base.base_name for base in bases]
+        refuse_repeated(names, "base_name", "bases")
+        refuse_reserved(names, "base_name", "base", {DEPOT: "depot", POOLED: "pooled system"})
         return bases
 
     def as_model_3(self) -> DepotMultiBaseSingleLRURawInput:
@@ -102,7 +85,5 @@ def resolve(raw: DepotMultiBaseSingleLRULateralRawInput) -> DepotMultiBaseSingle
     return DepotMultiBaseSingleLRULateralInput(
         **model_3.model_dump(exclude={"approximation", "bases"}),
         bases=model_3.bases,
-        lateral_supply_time=convert_duration(
-            raw.lateral_supply_time, from_unit=raw.lateral_supply_time_unit, to_unit=_RESOLUTION_TIME_UNIT
-        ),
+        lateral_supply_time=days(raw.lateral_supply_time, raw.lateral_supply_time_unit),
     )

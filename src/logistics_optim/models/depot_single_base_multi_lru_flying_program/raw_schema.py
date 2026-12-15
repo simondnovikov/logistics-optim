@@ -18,7 +18,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic_core import PydanticCustomError
 
 from logistics_optim.checks import Check
-from logistics_optim.input_paths import check_input_paths, complete_path, complete_paths
+from logistics_optim.input_paths import (
+    PATHS_AGREE_WITHIN,
+    check_input_paths,
+    complete_path,
+    complete_paths,
+)
+from logistics_optim.names import refuse_repeated
 from logistics_optim.units import TimeUnit, convert_duration
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -32,9 +38,6 @@ from .schema import (
 
 # a time within this many days of a whole number of days is that number
 WHOLE_DAY_TOLERANCE = 1e-9
-
-# another complete path more than this fraction of the used path's value away is reported
-PATHS_AGREE_WITHIN = 0.01
 
 _TIMES = ("base_repair_time", "order_and_ship_time", "depot_repair_time")
 
@@ -205,14 +208,7 @@ class DepotSingleBaseMultiLRUFlyingProgramRawInput(BaseModel):
     @field_validator("items")
     @classmethod
     def _item_names_differ(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
-        counts = Counter(item.item_name for item in items)
-        repeated = sorted(name for name, count in counts.items() if count > 1)
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_item_name",
-                "item_name must differ between items; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
+        refuse_repeated([item.item_name for item in items], "item_name", "items")
         return items
 
     @field_validator("flying_program")

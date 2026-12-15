@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import math
-
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ...names import check_finite_spares, check_unique
 from ..depot_multi_base_single_lru.schema import DEPOT
 from ..depot_multi_base_single_lru.schema import Base as _Model3Base
 from ..single_base_single_lru_multi_sru.schema import SRU
@@ -56,8 +55,7 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
     @classmethod
     def _base_names(cls, bases: list[Base]) -> list[Base]:
         names = [base.base_name for base in bases]
-        if len(names) != len(set(names)):
-            raise ValueError("base_name must be unique across bases")
+        check_unique(names, "base_name", "bases")
         if DEPOT in names:
             raise ValueError(f"no base may be named {DEPOT!r}, the name of the depot's column")
         return bases
@@ -66,8 +64,7 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
     @classmethod
     def _sru_names(cls, srus: list[SRU]) -> list[SRU]:
         names = [sru.sru_name for sru in srus]
-        if len(names) != len(set(names)):
-            raise ValueError("sru_name must be unique across SRUs")
+        check_unique(names, "sru_name", "SRUs")
         if DEPOT in names:
             raise ValueError(f"no SRU may be named {DEPOT!r}, the name of the depot's column")
         return srus
@@ -78,7 +75,5 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
         if {base.base_name for base in self.bases} & {sru.sru_name for sru in self.srus}:
             raise ValueError("no SRU may have a base's name")
         prices = [self.depot_unit_cost, *(base.unit_cost for base in self.bases), *(sru.unit_cost for sru in self.srus)]
-        for unit_cost in prices:
-            if not math.isfinite(self.cost_cap / unit_cost):
-                raise ValueError("cost_cap / unit_cost is not a finite number")
+        check_finite_spares(self.cost_cap, prices)
         return self

@@ -113,11 +113,11 @@ when every row of `subtypes` gives it. `max_stock_level` defaults to Model
   `application_share` to 1. An item with no row is installed once on
   every aircraft of every subtype; `resolve()` writes those rows out.
 - `cost_cap` defaults to the cost of buying every item from its stock on
-  hand to its `max_stock_level`.
+  hand to its `max_stock_level` (the cheapest `unit_cost` where that is 0).
 - `path_checks()` records, per item, the path used, an `info` check when
   that path is not per flying hour but another complete one is (the item
   then has use factors), and a warning for another complete path more
-  than 1% away; `number_of_systems` is a
+  than 1% away or that cannot be computed; `number_of_systems` is a
   property, as on the final input.
 - Validation names the sheet: repeated item, subtype or application
   names, an application naming an item or subtype that is not there,
@@ -206,7 +206,7 @@ probability at the stock on hand of some item on some subtype (see below).
 
 ### `component_tables(params, item_tables, *, factors=None)`
 
-Per item, from its stock on hand to its `max_stock_level`:
+Per item, from its stock on hand to its `max_stock_level`: `item`,
 `expected_backorders` and `log_component_availability` (the item's, from
 `log_item_availability`) per stock level, and `unit_cost`. Calls
 `check_slots` first. In the arithmetic of `item_tables`: for an input that

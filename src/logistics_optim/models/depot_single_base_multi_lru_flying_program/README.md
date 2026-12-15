@@ -104,8 +104,9 @@ blank.
 in days and the periods in order of day. An item without
 `max_stock_level` gets Model 1's `default_max_stock_level` of its largest
 pipeline mean on the evaluation day (`largest_pipeline_mean`); without
-`cost_cap`, the cap is every item's `max_stock_level` bought, so the list
-runs until every item is bought out.
+`cost_cap`, the cap is every item's `max_stock_level` bought (the
+cheapest `unit_cost` where that is 0), so the list runs until every item is
+bought out.
 
 ## Computation (`compute.py`)
 
@@ -188,8 +189,8 @@ D x `quantity_per_system` backorders (`-inf` where that probability is 0).
 They are logarithms because the items' probabilities are only ever
 multiplied together; they are exponentiated only in the shopping list, in
 its weights, its `expected_systems_down` and its `marginal_value`. Where
-the item is computed at raised precision every column holds `Decimal`s, the
-logarithms included. Each is the logarithm of a probability summed from the
+the item is computed at raised precision every column but `item`, `unit_cost`
+and the two stock levels holds `Decimal`s, the logarithms included. Each is the logarithm of a probability summed from the
 pipeline's distribution in that arithmetic, so it has that sum's range:
 `-inf` where the sum underflows to 0 and 0 where it rounds to 1. The
 distributions come from Models 1 and 3, whose recursions are not yet
@@ -228,7 +229,8 @@ all of it). One row per step (index `step`; step 0 buys nothing):
   smallest positive double, `inf` where it is beyond the largest);
 - `scaled_marginal_value` — the same with the divided weights, which
   the items are ranked by; 0 or below where no item's benefit is
-  positive, and the first item listed is bought; `inf` where a unit
+  positive, and the first item listed among those ranked highest is
+  bought; `inf` where a unit
   cost is so small that the ratio is beyond the largest double, the
   first such item listed bought and a warning suggesting a larger
   unit of cost and cost cap;
@@ -266,10 +268,10 @@ target.
 
 ## Range, precision and checks
 
-- Up to an item's largest pipeline mean of 500 (Model 1's
-  `RAISED_PRECISION_ABOVE`), its tables are computed in doubles. At the
+- Up to an item's largest pipeline mean of 500 (`RAISED_PRECISION_ABOVE`
+  of `logistics_optim.precision`), its tables are computed in doubles. At the
   default `cost_cap` that leaves rounding residue in the last rows:
-  `expected_backorders` can be slightly negative (near `-1e-14`; in the
+  `expected_backorders` can be slightly negative (near `-1e-13`; in the
   example it comes from the base tables at a stocked depot, Model 3's
   negative binomial table), and `availability` can go down by about
   `1e-15` from one step to the next, as a confidence near 1 is a sum of
@@ -332,7 +334,7 @@ Gives a `warning` for each of:
   step reaches its availability for less;
 - steps where `scaled_marginal_value` is not positive while availability
   is below 1: no spare raises availability by the source's estimate, and
-  the item bought is the first listed. The items left change no
+  the item bought is the first listed among those ranked highest. The items left change no
   confidence that counts (theirs are already 1 while items at their
   `max_stock_level` hold the systems down), their next spare's split
   lowers a confidence, or the probability of at most N systems down is 0
@@ -370,7 +372,8 @@ microseconds, by its argument); each step of the list costs `STEP_WORK`
 is in decimal `DECIMAL_STEP_WORK` (60) plus `DECIMAL_BENEFIT_WORK` (0.2)
 per item and value of D more, for at most Model 2's `allocation_steps`
 steps; the flying program's running totals cost `PERIOD_WORK` (2) per
-period, once. At `tests/test_work.py`'s 2.5 microseconds a unit, the bound
+period, once; and each item costs `ITEM_WORK` (2,000) and the run
+`RUN_WORK` (2,000) besides. At `tests/test_work.py`'s 2.5 microseconds a unit, the bound
 came to 1.4 to 5 times the measured runs of its 18 shapes: 1.4 for one item
 in decimal, 100 deep, at 30 systems (its logarithms the slowest), 2.2 to
 2.5 for long programs, 900 items and items of few rows at hundreds or

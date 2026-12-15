@@ -36,7 +36,8 @@ sheets:
   arrival rate in any of Model 1's four ways, with Model 1's column names,
   units and meaning (`INPUT_PATHS` is Model 1's). `number_of_systems` here
   is the fleet at that base. `as_model_1()` turns the row into Model 1's
-  raw input, with placeholder repair time and cost; the arrival rate is
+  raw input (its `arrival_rate_columns`, with placeholder repair time and
+  cost); the arrival rate is
   Model 1's `arrival_rate_from_path`, and `path_checks()` is Model 1's.
   Base names must differ (`repeated_base_name`) and none may be `depot`
   (`reserved_base_name`).
@@ -118,7 +119,7 @@ time, in the arithmetic of the depot values given (`float` or `Decimal`).
 
 ### `negative_binomial_table(name, mean, ratio, unit_cost, max_stock_level)`
 
-A base's backorder table (`p`, `shortage_prob`, `expected_backorders`,
+A base's backorder table (`item`, `p`, `shortage_prob`, `expected_backorders`,
 `unit_cost`, `cumulative_cost`, index `stock_level`) when its pipeline is
 negative binomial with this mean and variance-to-mean `ratio`, above 1.
 
@@ -137,8 +138,10 @@ mean, ratio)`. `base_tables` builds its tables from it, and
 ### `pipeline_step(arrival_rate, pipeline, table)`
 
 A base's step past the last row of its table, P(X = k + 1) from P(X = k),
-in the table's arithmetic: (1.5) for a Poisson pipeline, (3.15) for a
-negative binomial one, zero for an empty one.
+in the table's arithmetic: (1.5) for a Poisson pipeline (`table_poisson_step`,
+Model 1's `poisson_step`), (3.15) for a negative binomial one
+(`negative_binomial_step`), zero for an empty one (`empty_step`). Models 4
+and 5 continue their tables with the same steps.
 
 ### `base_tables(params, depot_stock, depot_ebo, depot_vbo, *, raised_precision=False, levels=None)`
 
@@ -259,7 +262,8 @@ no stock at the depot. Every pipeline distribution's recursion starts from
 its probability of zero, which is no smaller than the exponential of minus
 that mean.
 
-- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE`, Model 1's), the
+- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE` of
+  `logistics_optim.precision`), the
   whole computation runs in doubles, with Model 1's and Model 2's rounding
   behaviour: at the default `cost_cap` the last rows' expected backorders
   can be slightly negative, near `-1e-15`.
@@ -296,7 +300,8 @@ when `raw` has them; a `warning` for the depot and each base whose largest
 mean is above 500, or one `info` check saying the computation runs in
 doubles or, when asked, in decimal; and an `info` check naming the
 approximation. The arithmetic's part is `precision_checks(means, bases, *,
-raised_precision)`, which takes any pipelines' largest means (a base's,
+raised_precision)` (`logistics_optim.precision.pipeline_precision_checks`
+worded for a depot and its bases), which takes any pipelines' largest means (a base's,
 named in `bases`, being the one with no stock at the depot), so that Model
 6 adds its pooled system's.
 
@@ -320,12 +325,10 @@ Gives a `warning` for each of:
 It suggests raised precision when the table was computed in doubles, and
 gives one `info` check when it finds nothing.
 
-It is two functions besides `availability_findings`, which Model 6 reuses:
-`postcheck_findings(params, table, *, backorders="expected_backorders")`
-gives the findings above but the availability's, one sentence each,
+Model 6 reuses `postcheck_findings(params, table, *, backorders="expected_backorders")`,
+which gives the findings above but the availability's, one sentence each,
 reading the bases' expected backorders from the column `backorders`;
-`decide_postcheck(findings, params, table, *, raised_precision=False)`
-turns them into the checks.
+`logistics_optim.precision.rounding_checks` turns them into the checks.
 
 ### `table_rows(params, *, raised_precision=False)`
 

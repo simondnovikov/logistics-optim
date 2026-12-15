@@ -17,29 +17,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import check_input_paths, complete_path
-from logistics_optim.units import TimeUnit, convert_duration
+from logistics_optim.units import TimeUnit, days
 
 from ..single_base_single_lru.compute import default_max_stock_level
 from ..single_base_single_lru.raw_schema import (
     SingleBaseSingleLRURawInput,
+    arrival_rate_columns,
     arrival_rate_from_path,
 )
 from .schema import FiniteFleetRepairChannelsInput
-
-_RESOLUTION_TIME_UNIT: TimeUnit = "day"
-
-# the columns that Model 1's raw input has too, with the same meaning
-_ARRIVAL_RATE_FIELDS = (
-    "arrival_rate",
-    "arrival_rate_time_unit",
-    "utilization_per_system",
-    "utilization_time_unit",
-    "mtbr_hours",
-    "mtbr_calendar_time",
-    "mtbr_calendar_time_unit",
-    "removals_per_1000_hours",
-    "number_of_systems",
-)
 
 
 class FiniteFleetRepairChannelsRawInput(BaseModel):
@@ -117,14 +103,8 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         return self
 
     def as_model_1(self) -> SingleBaseSingleLRURawInput:
-        """The failure-rate columns as Model 1's raw input (its repair time
-        and cost are placeholders, not used)."""
-        return SingleBaseSingleLRURawInput(
-            **self.model_dump(include=set(_ARRIVAL_RATE_FIELDS)),
-            mean_repair_time=1.0,
-            unit_cost=1.0,
-            item_name=self.item_name,
-        )
+        """The failure-rate columns as Model 1's raw input (`arrival_rate_columns`)."""
+        return arrival_rate_columns(self, self.item_name)
 
     def precompute_checks(self) -> list[Check]:
         """Model 1's record of which path gave the failure rate, then one
@@ -172,8 +152,7 @@ def _in_days(raw: FiniteFleetRepairChannelsRawInput, name: str, value: float) ->
 
 
 def _days(raw: FiniteFleetRepairChannelsRawInput, name: str) -> float:
-    days = convert_duration(getattr(raw, name), from_unit=getattr(raw, f"{name}_unit"), to_unit=_RESOLUTION_TIME_UNIT)
-    return _in_days(raw, name, days)
+    return _in_days(raw, name, days(getattr(raw, name), getattr(raw, f"{name}_unit")))
 
 
 def failure_rate(raw: FiniteFleetRepairChannelsRawInput) -> float:

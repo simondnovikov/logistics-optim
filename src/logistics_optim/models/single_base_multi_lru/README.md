@@ -173,8 +173,9 @@ A `warning` for each sign of double rounding residue: a running total of
 `expected_backorders` below zero or going up, a negative `marginal_value`
 (the paper's quotients are positive), an `availability` outside [0, 1]
 (above 1 where an item's expected backorders came out below zero). It
-suggests raised precision when the tables were computed in doubles; `info`
-otherwise. It does not see a running total that is wrong but still
+suggests raised precision when the tables were computed in doubles; at
+raised precision the findings are still `warning`s, without that
+suggestion. With none of these findings it gives one `info` check. It does not see a running total that is wrong but still
 positive: at the default lengths it can end near `1e-13` where the true
 value is far smaller. When `availability` is NaN at some steps (see
 `step_availability`), one more `warning` says at how many.

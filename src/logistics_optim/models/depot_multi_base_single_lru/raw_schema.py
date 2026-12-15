@@ -11,37 +11,22 @@ via `logistics_optim.units`.
 from __future__ import annotations
 
 import math
-from collections import Counter
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from pydantic_core import PydanticCustomError
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import check_input_paths, complete_path
-from logistics_optim.units import TimeUnit, convert_duration
+from logistics_optim.names import refuse_repeated, refuse_reserved
+from logistics_optim.units import TimeUnit, days
 
 from ..single_base_single_lru.compute import default_max_stock_level
 from ..single_base_single_lru.raw_schema import (
     SingleBaseSingleLRURawInput,
+    arrival_rate_columns,
     arrival_rate_from_path,
 )
 from .schema import DEPOT, Approximation, DepotMultiBaseSingleLRUInput
-
-_RESOLUTION_TIME_UNIT: TimeUnit = "day"
-
-# a base's columns that Model 1's raw input has too, with the same meaning
-_ARRIVAL_RATE_FIELDS = (
-    "arrival_rate",
-    "arrival_rate_time_unit",
-    "utilization_per_system",
-    "utilization_time_unit",
-    "mtbr_hours",
-    "mtbr_calendar_time",
-    "mtbr_calendar_time_unit",
-    "removals_per_1000_hours",
-    "number_of_systems",
-)
 
 
 class ItemRawInput(BaseModel):
@@ -96,14 +81,8 @@ class BaseRawInput(BaseModel):
         return self
 
     def as_model_1(self) -> SingleBaseSingleLRURawInput:
-        """This base's arrival-rate columns as Model 1's raw input (its
-        repair time and cost are placeholders, not used)."""
-        return SingleBaseSingleLRURawInput(
-            **self.model_dump(include=set(_ARRIVAL_RATE_FIELDS)),
-            mean_repair_time=1.0,
-            unit_cost=1.0,
-            item_name=self.base_name,
-        )
+        """This base's arrival-rate columns as Model 1's raw input (`arrival_rate_columns`)."""
+        return arrival_rate_columns(self, self.base_name)
 
     def path_checks(self) -> list[Check]:
         """Model 1's record of which path gave the arrival rate, under the base's name."""
@@ -152,23 +131,10 @@ class DepotMultiBaseSingleLRURawInput(BaseModel):
     @field_validator("bases")
     @classmethod
     def _base_names(cls, bases: list[BaseRawInput]) -> list[BaseRawInput]:
-        counts = Counter(base.base_name for base in bases)
-        repeated = sorted(name for name, count in counts.items() if count > 1)
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_base_name",
-                "base_name must differ between bases; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
-        if DEPOT in counts:
-            raise PydanticCustomError(
-                "reserved_base_name", "no base may be named {name}, the depot's name", {"name": DEPOT}
-            )
+        names = [base.base_name for base in bases]
+        refuse_repeated(names, "base_name", "bases")
+        refuse_reserved(names, "base_name", "base", {DEPOT: "depot"})
         return bases
-
-
-def _days(value: float, unit: TimeUnit) -> float:
-    return convert_duration(value, from_unit=unit, to_unit=_RESOLUTION_TIME_UNIT)
 
 
 def resolve(raw: DepotMultiBaseSingleLRURawInput) -> DepotMultiBaseSingleLRUInput:
@@ -178,9 +144,9 @@ def resolve(raw: DepotMultiBaseSingleLRURawInput) -> DepotMultiBaseSingleLRUInpu
     `number_of_systems` the bases' added up when each base gives one."""
     (item,) = raw.items
     rates = [arrival_rate_from_path(base.as_model_1(), complete_path(base, "arrival_rate")) for base in raw.bases]
-    mean_repair_time = _days(item.mean_repair_time, item.mean_repair_time_unit)
-    to_depot = _days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
-    to_base = _days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
+    mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
+    to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
+    to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
 
     fleet_pipeline = math.fsum(rates) * (to_base + to_depot + mean_repair_time)
     if not math.isfinite(fleet_pipeline):

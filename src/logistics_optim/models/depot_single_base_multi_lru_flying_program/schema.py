@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ...names import check_unique
+
 Approximation = Literal["vari-metric", "metric"]
 
 
@@ -66,9 +68,7 @@ class DepotSingleBaseMultiLRUFlyingProgramInput(BaseModel):
     @field_validator("items")
     @classmethod
     def _item_names(cls, items: list[LRUItem]) -> list[LRUItem]:
-        names = [item.item_name for item in items]
-        if len(names) != len(set(names)):
-            raise ValueError("item_name must be unique across items")
+        check_unique([item.item_name for item in items], "item_name", "items")
         return items
 
     @field_validator("flying_program")

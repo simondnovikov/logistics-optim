@@ -11,7 +11,6 @@ arrival rate given directly or as its share of the LRU's) and `settings`
 from __future__ import annotations
 
 import math
-from collections import Counter
 from typing import Any, ClassVar
 
 from pydantic import (
@@ -25,31 +24,22 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from logistics_optim.checks import Check
-from logistics_optim.input_paths import check_input_paths, complete_path, complete_paths
-from logistics_optim.units import TimeUnit, convert_duration, convert_rate
+from logistics_optim.input_paths import (
+    arrival_rate_path_checks,
+    check_input_paths,
+    complete_path,
+    complete_paths,
+)
+from logistics_optim.names import refuse_repeated
+from logistics_optim.units import TimeUnit, days, per_day
 
 from ..single_base_single_lru.compute import default_max_stock_level
 from ..single_base_single_lru.raw_schema import (
-    PATHS_AGREE_WITHIN,
     SingleBaseSingleLRURawInput,
+    arrival_rate_columns,
     arrival_rate_from_path,
 )
 from .schema import Approximation, SingleBaseSingleLRUMultiSRUInput
-
-_RESOLUTION_TIME_UNIT: TimeUnit = "day"
-
-# the LRU's columns that Model 1's raw input has too, with the same meaning
-_ARRIVAL_RATE_FIELDS = (
-    "arrival_rate",
-    "arrival_rate_time_unit",
-    "utilization_per_system",
-    "utilization_time_unit",
-    "mtbr_hours",
-    "mtbr_calendar_time",
-    "mtbr_calendar_time_unit",
-    "removals_per_1000_hours",
-    "number_of_systems",
-)
 
 
 class ItemRawInput(BaseModel):
@@ -101,15 +91,9 @@ class ItemRawInput(BaseModel):
         return any(all(getattr(self, field) is not None for field in path) for path in paths)
 
     def as_model_1(self) -> SingleBaseSingleLRURawInput:
-        """The LRU's arrival-rate columns as Model 1's raw input (its repair
-        time and cost are placeholders, not used); only when
-        `gives_arrival_rate()`."""
-        return SingleBaseSingleLRURawInput(
-            **self.model_dump(include=set(_ARRIVAL_RATE_FIELDS)),
-            mean_repair_time=1.0,
-            unit_cost=1.0,
-            item_name=self.item_name,
-        )
+        """The LRU's arrival-rate columns as Model 1's raw input
+        (`arrival_rate_columns`); only when `gives_arrival_rate()`."""
+        return arrival_rate_columns(self, self.item_name)
 
     def arrival_rate_per_day(self) -> float | None:
         """The LRU's arrival rate per day from its first complete path, or
@@ -150,7 +134,7 @@ class SRURawInput(BaseModel):
         """This SRU's arrival rate per day from one complete path, given the
         LRU's rate per day (None when the LRU gives none)."""
         if path == "direct":
-            return convert_rate(self.arrival_rate, from_unit=self.arrival_rate_time_unit, to_unit=_RESOLUTION_TIME_UNIT)
+            return per_day(self.arrival_rate, self.arrival_rate_time_unit)
         if lru_rate is None:
             raise ValueError("the items sheet gives no arrival rate for the LRU")
         return self.share_of_lru_failures * lru_rate
@@ -158,43 +142,8 @@ class SRURawInput(BaseModel):
     def path_checks(self, lru_rate: float | None) -> list[Check]:
         """Which path gave the arrival rate, and a warning for the other
         complete path when it is more than 1% away or cannot be computed."""
-        used, *others = complete_paths(self, "arrival_rate")
-        rate = self.arrival_rate_per_day(used, lru_rate)
-        checks = [
-            Check(
-                "precompute",
-                self.sru_name,
-                f"The arrival rate can be computed from: {', '.join([used, *others])}.",
-                f"It is taken from the {used} path: {rate:g} per {_RESOLUTION_TIME_UNIT}.",
-                "info",
-            )
-        ]
-        for other in others:
-            try:
-                other_rate = self.arrival_rate_per_day(other, lru_rate)
-            except ValueError as error:
-                checks.append(
-                    Check(
-                        "precompute",
-                        self.sru_name,
-                        f"The {other} path's arrival rate cannot be computed: {error}.",
-                        f"The {used} path's value is used; check the {other} path's inputs.",
-                        "warning",
-                    )
-                )
-                continue
-            if abs(other_rate - rate) > PATHS_AGREE_WITHIN * rate:
-                checks.append(
-                    Check(
-                        "precompute",
-                        self.sru_name,
-                        f"The {other} path gives an arrival rate of {other_rate:g} per {_RESOLUTION_TIME_UNIT}, "
-                        f"more than {PATHS_AGREE_WITHIN:.0%} away from the {used} path's {rate:g}.",
-                        f"The {used} path's value is used; check which of the two inputs is right.",
-                        "warning",
-                    )
-                )
-        return checks
+        paths = complete_paths(self, "arrival_rate")
+        return arrival_rate_path_checks(self.sru_name, paths, lambda path: self.arrival_rate_per_day(path, lru_rate))
 
     @model_validator(mode="after")
     def _check_input_paths(self) -> SRURawInput:
@@ -232,19 +181,13 @@ class SingleBaseSingleLRUMultiSRURawInput(BaseModel):
     @field_validator("srus")
     @classmethod
     def _srus(cls, srus: list[SRURawInput], info: ValidationInfo) -> list[SRURawInput]:
-        counts = Counter(sru.sru_name for sru in srus)
-        repeated = sorted(name for name, count in counts.items() if count > 1)
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_sru_name",
-                "sru_name must differ between SRUs; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
+        names = [sru.sru_name for sru in srus]
+        refuse_repeated(names, "sru_name", "SRUs")
         items = info.data.get("items")
         if items is None:
             return srus
         (item,) = items
-        if item.item_name in counts:
+        if item.item_name in names:
             raise PydanticCustomError(
                 "sru_named_as_lru", "no SRU may have the LRU's item_name, {name}", {"name": item.item_name}
             )
@@ -256,10 +199,6 @@ class SingleBaseSingleLRUMultiSRURawInput(BaseModel):
                 {"names": ", ".join(by_share)},
             )
         return srus
-
-
-def _days(value: float, unit: TimeUnit) -> float:
-    return convert_duration(value, from_unit=unit, to_unit=_RESOLUTION_TIME_UNIT)
 
 
 def sru_arrival_rates(raw: SingleBaseSingleLRUMultiSRURawInput) -> dict[str, float]:
@@ -277,8 +216,8 @@ def resolve(raw: SingleBaseSingleLRUMultiSRURawInput) -> SingleBaseSingleLRUMult
     the items sheet's."""
     (item,) = raw.items
     rates = sru_arrival_rates(raw)
-    lru_time = _days(item.mean_repair_time, item.mean_repair_time_unit)
-    sru_times = {sru.sru_name: _days(sru.mean_repair_time, sru.mean_repair_time_unit) for sru in raw.srus}
+    lru_time = days(item.mean_repair_time, item.mean_repair_time_unit)
+    sru_times = {sru.sru_name: days(sru.mean_repair_time, sru.mean_repair_time_unit) for sru in raw.srus}
 
     pipeline = math.fsum(rates.values()) * lru_time + math.fsum(rates[name] * sru_times[name] for name in rates)
     if not math.isfinite(pipeline):

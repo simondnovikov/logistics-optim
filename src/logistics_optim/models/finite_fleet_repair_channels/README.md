@@ -99,7 +99,8 @@ every system operates:
 | `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
 `raw.precompute_checks()` — Model 1's record of which failure-rate path
-was used (and a warning for another complete path more than 1% away), then
+was used (and a warning for another complete path more than 1% away
+or that cannot be computed), then
 one `info` check for each bound that was left out, with its value and why.
 
 ### `default_bounds(raw)`
@@ -269,8 +270,9 @@ more than `M + y` channels at a workshop are left out and bounds above
 the same design with `M + y` costs less: the source's bound, p. 14); an
 `info` check when no LRU reaches the depot; and the arithmetic.
 `ValueError` for a box that cannot be held (`check_computable`); every
-other input is computed, and its own checks are all `info` (only a
-disagreeing failure-rate path is a warning): the log-domain arithmetic has
+other input is computed, and its own checks are all `info` (only
+another complete failure-rate path that disagrees or cannot be computed is
+a warning): the log-domain arithmetic has
 no range to run out of.
 
 ### `postcheck(params, table, *, raised_precision=False)`

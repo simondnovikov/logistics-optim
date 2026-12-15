@@ -21,6 +21,7 @@ import pandas as pd
 
 from ...availability import in_range_check
 from ...checks import Check, out_of_range
+from ...precision import DECIMAL_DIGITS, RAISED_PRECISION_ABOVE, decimal_context
 from ..depot_multi_base_single_lru.compute import (
     empty_pipeline_table,
     negative_binomial_table,
@@ -28,11 +29,8 @@ from ..depot_multi_base_single_lru.compute import (
 from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_multi_lru.compute import table_rows as _model_2_table_rows
 from ..single_base_single_lru.compute import (
-    DECIMAL_DIGITS,
-    RAISED_PRECISION_ABOVE,
     as_work,
     backorder_table,
-    decimal_context,
     finite_or_inf,
 )
 from ..single_base_single_lru.compute import (
@@ -337,8 +335,9 @@ def item_table(params: Params, item: LRUItem, *, raised_precision: bool = False)
       when spares are cannibalized, kept as a logarithm since the items'
       confidences are multiplied (4-5); minus infinity where the
       probability is 0.
-    Every value is a `Decimal` where the item is computed at raised
-    precision, the logarithms included.
+    Every column but `item`, `unit_cost` and the two stock levels holds
+    `Decimal`s where the item is computed at raised precision, the
+    logarithms included.
     `ValueError` if the item's table cannot be computed."""
     means = pipeline_means(item, ProgramHours(params.flying_program), params.evaluation_day)
     _check_mean(item, _total(means), params.evaluation_day)

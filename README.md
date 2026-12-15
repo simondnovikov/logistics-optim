@@ -38,7 +38,7 @@ figures = {name: plot(table) for name, plot in spec.plots.items()}
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.
 
-`work(params, raised_precision=False)` is a quick upper bound on how many
+`work(params, *, raised_precision=False)` is a quick upper bound on how many
 elementary steps computing the core table takes, in one unit for every
 model: a row of Model 1's recursion in double precision. Each model counts
 what its computation can at most do and weighs each count by a constant
@@ -96,6 +96,24 @@ Every model records what it decides and finds, as `logistics_optim.checks.Check`
 
 Whoever shows a table should show the `warning`-level checks with it.
 `checks_frame(checks)` turns the record into a `DataFrame`.
+
+## What the models share
+
+A model that extends another calls the other's functions rather than
+repeating them (Model 3 runs Model 2's allocation over Model 1's tables),
+and its README says which. What several models need alike, and none owns, is
+in the package itself:
+
+- `logistics_optim.precision` — when a pipeline's recursion runs in
+  decimals, when it cannot be computed at all, and the checks that record
+  it (`check_pipelines_computable`, `pipelines_need_decimals`,
+  `pipeline_precision_checks`, `rounding_checks`);
+- `logistics_optim.availability` — the availability formulas and their
+  checks (below);
+- `logistics_optim.input_paths` — alternative ways of giving one quantity;
+- `logistics_optim.names` — names that must differ, or that the results
+  reserve, and prices against the cost cap;
+- `logistics_optim.units` — time units to days.
 
 ## Availability
 
@@ -306,7 +324,7 @@ lists the ways in `INPUT_PATHS` and validates with
 complete, and the fields of an incomplete one are ignored. When several are
 complete, the first in `INPUT_PATHS` order is used, and the model's
 precompute records which one, with a warning for each other complete way
-that gives a value more than 1% away.
+that gives a value more than 1% away or that cannot be computed.
 
 ## Which models can run on my data
 
@@ -336,8 +354,8 @@ Each `missing` entry names what is absent and every alternative way to supply
 it: for an arrival rate with only a utilization given, `alternatives` is
 `(("arrival_rate",), ("mtbr_hours", "number_of_systems"), ("mtbr_calendar_time",
 "number_of_systems"), ("removals_per_1000_hours", "number_of_systems"))` —
-add the columns of any one of them. A way that would also complete another
-path is not offered, since giving two complete paths is refused.
+add the columns of any one of them. A way that contains all the columns
+of another is not offered, since the shorter one alone completes a path.
 
 ## Versioning
 

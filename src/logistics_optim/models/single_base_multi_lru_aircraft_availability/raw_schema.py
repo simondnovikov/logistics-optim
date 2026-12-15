@@ -13,7 +13,6 @@ via `logistics_optim.units`.
 from __future__ import annotations
 
 import math
-from collections import Counter
 from typing import ClassVar
 
 from pydantic import (
@@ -27,14 +26,17 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from logistics_optim.checks import Check
-from logistics_optim.input_paths import check_input_paths, complete_path, complete_paths
-from logistics_optim.units import TimeUnit, convert_duration, convert_rate
+from logistics_optim.input_paths import (
+    arrival_rate_path_checks,
+    check_input_paths,
+    complete_path,
+    complete_paths,
+)
+from logistics_optim.names import refuse_repeated, repeated
+from logistics_optim.units import TimeUnit, days, per_day
 
 from ..single_base_single_lru.compute import default_max_stock_level
-from ..single_base_single_lru.raw_schema import PATHS_AGREE_WITHIN
 from .schema import AircraftAvailabilityInput
-
-_RESOLUTION_TIME_UNIT: TimeUnit = "day"
 
 # the paths that count an item's failures per flying hour: its backorders fall on the
 # subtypes in proportion to the hours they fly (use factors)
@@ -152,10 +154,6 @@ class ApplicationRawInput(BaseModel):
     )
 
 
-def _repeated(names: list[str]) -> list[str]:
-    return sorted(name for name, count in Counter(names).items() if count > 1)
-
-
 def per_flying_hour(item: ItemRawInput, sheets: dict[str, list] | None = None) -> bool:
     """Whether any complete path for the item's arrival rate counts it per
     flying hour, whichever path gives the rate: the data then says that its
@@ -185,25 +183,13 @@ class AircraftAvailabilityRawInput(BaseModel):
     @field_validator("items")
     @classmethod
     def _items(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
-        repeated = _repeated([item.item_name for item in items])
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_item_name",
-                "item_name must differ between items; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
+        refuse_repeated([item.item_name for item in items], "item_name", "items")
         return items
 
     @field_validator("subtypes")
     @classmethod
     def _subtypes(cls, subtypes: list[SubtypeRawInput], info: ValidationInfo) -> list[SubtypeRawInput]:
-        repeated = _repeated([subtype.subtype_name for subtype in subtypes])
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_subtype_name",
-                "subtype_name must differ between subtypes; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
+        refuse_repeated([subtype.subtype_name for subtype in subtypes], "subtype_name", "subtypes")
         if len({subtype.utilization_per_system is None for subtype in subtypes}) > 1:
             raise PydanticCustomError(
                 "partial_utilization", "give utilization_per_system for every subtype or for none"
@@ -226,12 +212,12 @@ class AircraftAvailabilityRawInput(BaseModel):
     def _applications(
         cls, applications: list[ApplicationRawInput], info: ValidationInfo
     ) -> list[ApplicationRawInput]:
-        repeated = _repeated([f"{a.item_name} on {a.subtype_name}" for a in applications])
-        if repeated:
+        again = repeated([f"{a.item_name} on {a.subtype_name}" for a in applications])
+        if again:
             raise PydanticCustomError(
                 "repeated_application",
                 "an item may be applied to a subtype only once; repeated: {names}",
-                {"names": ", ".join(repeated)},
+                {"names": ", ".join(again)},
             )
         if "items" in info.data and "subtypes" in info.data:
             items = {item.item_name for item in info.data["items"]}
@@ -268,24 +254,20 @@ class AircraftAvailabilityRawInput(BaseModel):
     def arrival_rate_from_path(self, item: ItemRawInput, path: str) -> float:
         """The item's arrival rate per day over the fleet, from one complete path."""
         if path == "direct":
-            return convert_rate(item.arrival_rate, from_unit=item.arrival_rate_time_unit, to_unit=_RESOLUTION_TIME_UNIT)
+            return per_day(item.arrival_rate, item.arrival_rate_time_unit)
         installations = self.installations()[item.item_name]
         if path == "calendar":
             installed = math.fsum(qpa * share * subtype.number_of_systems for subtype, qpa, share in installations)
-            mtbr = convert_duration(
-                item.mtbr_calendar_time, from_unit=item.mtbr_calendar_time_unit, to_unit=_RESOLUTION_TIME_UNIT
-            )
+            mtbr = days(item.mtbr_calendar_time, item.mtbr_calendar_time_unit)
             if mtbr == 0:
-                raise ValueError(f"{item.item_name}: mtbr_calendar_time is zero once converted to {_RESOLUTION_TIME_UNIT}s")
+                raise ValueError(f"{item.item_name}: mtbr_calendar_time is zero once converted to days")
             return installed / mtbr
         # the flying hours its installed units receive per day
         item_program = math.fsum(
             qpa
             * share
             * subtype.number_of_systems
-            * convert_rate(
-                subtype.utilization_per_system, from_unit=subtype.utilization_time_unit, to_unit=_RESOLUTION_TIME_UNIT
-            )
+            * per_day(subtype.utilization_per_system, subtype.utilization_time_unit)
             for subtype, qpa, share in installations
         )
         if path == "derived":
@@ -297,18 +279,13 @@ class AircraftAvailabilityRawInput(BaseModel):
         each other complete path more than 1% away or not computable."""
         checks = []
         for item in self.items:
-            used, *others = complete_paths(item, "arrival_rate", self.sheets())
-            rate = self.arrival_rate_from_path(item, used)
-            checks.append(
-                Check(
-                    "precompute",
-                    item.item_name,
-                    f"The arrival rate can be computed from: {', '.join([used, *others])}.",
-                    f"It is taken from the {used} path: {rate:g} per {_RESOLUTION_TIME_UNIT}.",
-                    "info",
-                )
+            paths = complete_paths(item, "arrival_rate", self.sheets())
+            used = paths[0]
+            chosen, *others = arrival_rate_path_checks(
+                item.item_name, paths, lambda path, item=item: self.arrival_rate_from_path(item, path)
             )
-            hourly = [path for path in (used, *others) if path in PER_HOUR_PATHS]
+            checks.append(chosen)
+            hourly = [path for path in paths if path in PER_HOUR_PATHS]
             if hourly and used not in PER_HOUR_PATHS:
                 checks.append(
                     Check(
@@ -321,33 +298,7 @@ class AircraftAvailabilityRawInput(BaseModel):
                         "info",
                     )
                 )
-            for other in others:
-                try:
-                    other_rate = self.arrival_rate_from_path(item, other)
-                    if other_rate == 0 or not math.isfinite(other_rate):
-                        raise ArithmeticError(f"it comes out as {other_rate:g}")
-                except (ValueError, ArithmeticError) as error:
-                    checks.append(
-                        Check(
-                            "precompute",
-                            item.item_name,
-                            f"The {other} path's arrival rate cannot be computed: {error}.",
-                            f"The {used} path's value is used; check the {other} path's inputs.",
-                            "warning",
-                        )
-                    )
-                    continue
-                if abs(other_rate - rate) > PATHS_AGREE_WITHIN * rate:
-                    checks.append(
-                        Check(
-                            "precompute",
-                            item.item_name,
-                            f"The {other} path gives an arrival rate of {other_rate:g} per {_RESOLUTION_TIME_UNIT}, "
-                            f"more than {PATHS_AGREE_WITHIN:.0%} away from the {used} path's {rate:g}.",
-                            f"The {used} path's value is used; check which of the two inputs is right.",
-                            "warning",
-                        )
-                    )
+            checks += others
         return checks
 
 
@@ -360,9 +311,7 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
     for item in raw.items:
         path = complete_path(item, "arrival_rate", raw.sheets())
         arrival_rate = raw.arrival_rate_from_path(item, path)
-        mean_repair_time = convert_duration(
-            item.mean_repair_time, from_unit=item.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT
-        )
+        mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
         lam_t = arrival_rate * mean_repair_time
         if not math.isfinite(lam_t):
             raise ValueError(
@@ -397,11 +346,7 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
                 "number_of_systems": subtype.number_of_systems,
                 "utilization_per_system": None
                 if subtype.utilization_per_system is None
-                else convert_rate(
-                    subtype.utilization_per_system,
-                    from_unit=subtype.utilization_time_unit,
-                    to_unit=_RESOLUTION_TIME_UNIT,
-                ),
+                else per_day(subtype.utilization_per_system, subtype.utilization_time_unit),
             }
             for subtype in raw.subtypes
         ],

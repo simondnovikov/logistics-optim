@@ -21,12 +21,18 @@ it, and validates the rows again with them.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import math
+from collections.abc import Callable, Mapping, Sequence
 
 from pydantic import BaseModel
 from pydantic_core import PydanticCustomError
 
+from .checks import Check
+
 Sheets = Mapping[str, Sequence[BaseModel]]
+
+# another complete path more than this fraction of the used path's value away is reported
+PATHS_AGREE_WITHIN = 0.01
 
 
 def _given(model: BaseModel, field: str, sheets: Sheets | None) -> bool:
@@ -59,3 +65,40 @@ def complete_path(model: BaseModel, target: str, sheets: Sheets | None = None) -
     """The name of the path that supplies `target`: the first complete one;
     `check_input_paths` has made sure there is one."""
     return complete_paths(model, target, sheets)[0]
+
+
+def arrival_rate_path_checks(item: str, paths: Sequence[str], rate_from: Callable[[str], float]) -> list[Check]:
+    """Which of the complete `paths` gave `item`'s arrival rate, the first,
+    and a warning for each other one whose rate is more than
+    `PATHS_AGREE_WITHIN` away from it or cannot be computed. `rate_from`
+    gives a path's rate per day."""
+    used, *others = paths
+    rate = rate_from(used)
+    checks = [
+        Check(
+            "precompute",
+            item,
+            f"The arrival rate can be computed from: {', '.join(paths)}.",
+            f"It is taken from the {used} path: {rate:g} per day.",
+            "info",
+        )
+    ]
+    for other in others:
+        try:
+            other_rate = rate_from(other)
+            if other_rate == 0 or not math.isfinite(other_rate):
+                raise ArithmeticError(f"it comes out as {other_rate:g}")
+        except (ValueError, ArithmeticError) as error:
+            # a path not used never stops a run that the used one allows
+            finding = f"The {other} path's arrival rate cannot be computed: {error}."
+            decision = f"The {used} path's value is used; check the {other} path's inputs."
+        else:
+            if abs(other_rate - rate) <= PATHS_AGREE_WITHIN * rate:
+                continue
+            finding = (
+                f"The {other} path gives an arrival rate of {other_rate:g} per day, "
+                f"more than {PATHS_AGREE_WITHIN:.0%} away from the {used} path's {rate:g}."
+            )
+            decision = f"The {used} path's value is used; check which of the two inputs is right."
+        checks.append(Check("precompute", item, finding, decision, "warning"))
+    return checks

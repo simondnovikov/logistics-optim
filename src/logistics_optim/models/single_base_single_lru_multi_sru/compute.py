@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Iterator
-from decimal import Decimal, localcontext
+from decimal import localcontext
 from fractions import Fraction
 
 import pandas as pd
@@ -17,16 +17,23 @@ import pandas as pd
 from ...availability import (
     availability_findings,
     expected_backorders_beyond,
-    in_range_check,
     insert_availability,
     share_up_availability,
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
+from ...precision import (
+    check_pipelines_computable,
+    decimal_context,
+    pipeline_precision_checks,
+    pipelines_need_decimals,
+    rounding_checks,
+)
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
     NEGATIVE_BINOMIAL_ROW_WORK,
     empty_pipeline_table,
+    negative_binomial_step,
     negative_binomial_table,
     southwest_boundary,
 )
@@ -39,14 +46,11 @@ from ..single_base_multi_lru.compute import (
 from ..single_base_single_lru.compute import (
     AVAILABILITY_ROW_WORK,
     CONTINUED_ROW_WORK,
-    DECIMAL_DIGITS,
     DECIMAL_ROW_WORK,
-    RAISED_PRECISION_ABOVE,
     TABLE_WORK,
     as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
-    decimal_context,
     finite_or_inf,
     table_work,
 )
@@ -177,18 +181,12 @@ def check_computable(params: SingleBaseSingleLRUMultiSRUInput) -> None:
     """`ValueError` if no table can be computed for this input: some
     pipeline's probability of zero is not representable even in
     `DECIMAL_DIGITS`-digit arithmetic."""
-    context = decimal_context()
-    for name, mean in pipeline_means(params).items():
-        if not Decimal(-mean).exp(context).is_normal(context):
-            raise ValueError(
-                f"{name}: the mean number of units in its pipeline, {mean:g}, is beyond the range of the "
-                f"recursions, which start from exp(-mean), even in {DECIMAL_DIGITS}-digit arithmetic"
-            )
+    check_pipelines_computable(pipeline_means(params))
 
 
 def raised_precision_needed(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> bool:
     """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic."""
-    return raised_precision or max(pipeline_means(params).values()) > RAISED_PRECISION_ABOVE
+    return raised_precision or pipelines_need_decimals(pipeline_means(params))
 
 
 def precompute(
@@ -201,7 +199,12 @@ def precompute(
     check_computable(params)
     return [
         *_path_checks(raw, params),
-        *_precision_checks(params, raised_precision=raised_precision),
+        *pipeline_precision_checks(
+            pipeline_means(params),
+            raised_precision=raised_precision,
+            computed="The SRUs' and the LRU's recursions and the SRUs' running totals",
+            conditions={params.item_name: " with no SRU stock"},
+        ),
         _approximation_check(params),
     ]
 
@@ -227,43 +230,6 @@ def _path_checks(raw: object, params: SingleBaseSingleLRUMultiSRUInput) -> list[
             )
         )
     return checks
-
-
-def _precision_checks(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool) -> list[Check]:
-    means = pipeline_means(params)
-    in_decimal = (
-        f"The SRUs' and the LRU's recursions and the SRUs' running totals are computed in {DECIMAL_DIGITS}-digit "
-        "decimal arithmetic, and the results rounded to doubles."
-    )
-    checks = [
-        Check(
-            "precompute",
-            name,
-            f"The mean number of units in its pipeline{' with no SRU stock' if name == params.item_name else ''} "
-            f"is {mean:g}, above {RAISED_PRECISION_ABOVE:g}. The recursion starts from exp(-{mean:g}) or a larger "
-            "value: double precision cannot represent that beyond about 708, and below that its rounding residue "
-            "grows with the mean.",
-            in_decimal,
-            "warning",
-        )
-        for name, mean in means.items()
-        if mean > RAISED_PRECISION_ABOVE
-    ]
-    if checks:
-        return checks
-    if raised_precision:
-        return [Check("precompute", "all", "Raised precision was requested.", in_decimal, "info")]
-    largest = max(means, key=means.get)
-    return [
-        Check(
-            "precompute",
-            "all",
-            f"The mean number of units in every pipeline is at most {RAISED_PRECISION_ABOVE:g} "
-            f"(the largest, {largest}'s, is {means[largest]:g}).",
-            "The computation is run in double precision.",
-            "info",
-        )
-    ]
 
 
 def _approximation_check(params: SingleBaseSingleLRUMultiSRUInput) -> Check:
@@ -322,19 +288,7 @@ def postcheck(
         )
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    if not findings:
-        return [in_range_check(table, "all")]
-    if raised_precision_needed(params, raised_precision=raised_precision):
-        decision = (
-            f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
-            "read their values as zero, or lower cost_cap."
-        )
-        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
-    decision = (
-        "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
-        f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
-    )
-    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
+    return rounding_checks(findings, table, in_decimal=raised_precision_needed(params, raised_precision=raised_precision))
 
 
 def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
@@ -444,7 +398,7 @@ def lru_table(
             if fleet:
                 last = table.iloc[-1]
                 beyond = expected_backorders_beyond(
-                    lambda k, p_k: (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p_k,
+                    negative_binomial_step(mean, ratio),
                     last["p"],
                     last["shortage_prob"],
                     last["expected_backorders"],

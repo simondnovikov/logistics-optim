@@ -340,3 +340,19 @@ def test_model_4s_workbook_lacks_the_bases_and_transport_times_for_model_5():
         ("settings", "transport_time_base_to_depot", (0,)),
         ("settings", "transport_time_depot_to_base", (0,)),
     }
+
+
+@pytest.mark.parametrize("applications", ["absent", "empty"])
+def test_a_sheet_the_model_can_do_without_is_not_missing(applications):
+    # an item without an applications row is installed once on every aircraft
+    spec = get_model("single_base_multi_lru_aircraft_availability")
+    frames = spec.tabular.to_frames(spec.example)
+    given = frames.pop("applications")
+    if applications == "empty":
+        frames["applications"] = given.iloc[:0]
+
+    result = by_model(frames)[spec.name]
+
+    assert result.missing == ()
+    assert result.can_run
+    assert read_frames(spec, frames).applications == []
