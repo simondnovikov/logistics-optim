@@ -361,10 +361,13 @@ is a unit missing from any system there. `availability` is still `1 -
 systems_down / number_of_systems`, with `systems_down` taking every
 missing LRU to hold down a system of its own. It is therefore not the
 share of systems with all their units installed: two units missing from
-the same system hold down one system, not two. This is a mild limitation,
-left as it is: the table is computed, and no check reports it, since
-nothing in the table shows it. With a `quantity_per_system` of 1, the
-default, nothing changes.
+the same system hold down one system, not two. An SRU rate given directly
+is not multiplied, so with one the SRUs' rates can add up to more than 1%
+away from the bases', which `precompute` also warns of. This is a mild
+limitation: the table is computed, and `precompute` records a `warning`
+for each item with a quantity above 1 when the input gives
+`number_of_systems` (without it there is no availability column). With a
+`quantity_per_system` of 1, the default, nothing changes.
 
 ### `pipeline_means(params)`
 
@@ -416,7 +419,8 @@ call it.
 Records, when `raw` has them, each base's Model 1 input path check and each
 SRU's Model 4 path checks. It gives a `warning` when the SRUs' arrival
 rates add up to more than 1% away from the bases': the bases' sum is used
-as the workshop's arrival rate, and each SRU's own rate for its pipeline.
+as the workshop's arrival rate, and each SRU's own rate for its pipeline;
+and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`).
 It records as `info` each price of a spare LRU left blank, at the depot or
 at a base, and taken from the item's `unit_cost`, and a `cost_cap` left
 blank with the value it was given. Then a `warning` for each pipeline whose

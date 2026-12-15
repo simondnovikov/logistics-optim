@@ -208,9 +208,11 @@ is a unit missing from any system there. `availability` is still `1 -
 expected_backorders / number_of_systems`, which takes every missing unit
 to hold down a system of its own. It is therefore not the share of systems
 with all their units installed: two units missing from the same system
-hold down one system, not two. This is a mild limitation, left as it is:
-the table is computed, and no check reports it, since nothing in the table
-shows it. With a `quantity_per_system` of 1, the default, nothing changes.
+hold down one system, not two. This is a mild limitation: the table is
+computed, and `precompute` records a `warning` for each item with a
+quantity above 1 when the input gives `number_of_systems` (without it
+there is no availability column). With a `quantity_per_system` of 1, the
+default, nothing changes.
 
 The interpolation is an empirical fit to the source's simulations of
 depot-reparable items. Outside the cases it was fitted on its accuracy is
@@ -252,7 +254,7 @@ source's model, not an input error. S = 0 with T = 0 is computed.
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
-Records the bases' input paths; the arithmetic (Model 3's
+Records the bases' input paths; the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`); the arithmetic (Model 3's
 `precision_checks`, with the pooled system); an `info` check on the bounds;
 an `info` check with S, R, D, A, T and F (or, at T = 0, that F is 0); an
 `info` check on the range of total stock the source's cases covered

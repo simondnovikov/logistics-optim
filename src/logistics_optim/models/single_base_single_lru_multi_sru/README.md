@@ -252,9 +252,13 @@ is a unit missing from any system. `availability` is still the expected
 share of systems up with every LRU backorder an empty slot on a system of
 its own. It is therefore not the share of systems with all their units
 installed: two units missing from the same system hold down one system,
-not two. This is a mild limitation, left as it is: the table is computed,
-and no check reports it, since nothing in the table shows it. With a
-`quantity_per_system` of 1, the default, nothing changes.
+not two. An SRU rate given directly is not multiplied, so with one the
+SRUs' rates can add up to more than 1% away from the LRU's, which
+`precompute` also warns of. This is a mild limitation: the table is
+computed, and `precompute` records a `warning` for each item with a
+quantity above 1 when the input gives `number_of_systems` (without it
+there is no availability column). With a `quantity_per_system` of 1, the
+default, nothing changes.
 
 Deep in the SRU sequence, where two SRUs' next steps lower the expected
 backorders by amounts that differ only by double-precision noise, which
@@ -310,7 +314,7 @@ Raises the `ValueError` above. `analytic_efficient_curve`,
 Records, when `raw` has them, Model 1's input path checks for the LRU's
 arrival rate (when it gives one) and each SRU's path checks, and a
 `warning` when the SRUs' rates add up to more than 1% away from the LRU's
-own: the SRUs' sum is used. Then a `warning` for the LRU and each SRU
+own: the SRUs' sum is used. Then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), a `warning` for the LRU and each SRU
 whose largest mean is above 500, or one `info` check saying the
 computation runs in doubles or, when asked, in decimal; and an `info`
 check naming the approximation.

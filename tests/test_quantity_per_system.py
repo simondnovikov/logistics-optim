@@ -89,3 +89,34 @@ def test_the_items_sheets_quantity_is_read_not_left_to_model_9(name):
     frames["items"]["quantity_per_system"] = QUANTITY
 
     assert {row["quantity_per_system"] for row in item_rows(read_frames(spec, frames).model_dump())} == {QUANTITY}
+
+
+def pooled_warnings(spec: ModelSpec, raw: BaseModel) -> list:
+    return [check for check in spec.precompute(raw, spec.resolve(raw)) if "quantity_per_system" in check.finding]
+
+
+@pytest.mark.parametrize("name", MODELS[:-1])
+def test_models_1_to_6_warn_once_per_item_with_several_units(name):
+    spec = get_model(name)
+
+    warnings = pooled_warnings(spec, variant(spec, 2))
+
+    assert [check.item for check in warnings] == [row["item_name"] for row in item_rows(spec.example.model_dump())]
+    assert {(check.stage, check.level) for check in warnings} == {("precompute", "warning")}
+    assert warnings[0].finding.startswith("quantity_per_system is 2: each system carries 2 units of this item")
+    assert "not the share of systems with all their units installed" in warnings[0].decision
+    assert pooled_warnings(spec, variant(spec, 1)) == []
+
+
+def test_model_7_does_not_warn_its_availability_is_exact_for_any_quantity():
+    spec = get_model("finite_fleet_repair_channels")
+
+    assert pooled_warnings(spec, variant(spec, 2)) == []
+
+
+def test_no_warning_without_an_availability_column():
+    spec = get_model("single_base_single_lru")
+    raw = spec.raw_input(arrival_rate=2.0, mean_repair_time=10.0, unit_cost=1.0, quantity_per_system=2)
+
+    assert "availability" not in table(spec, raw).columns
+    assert pooled_warnings(spec, raw) == []

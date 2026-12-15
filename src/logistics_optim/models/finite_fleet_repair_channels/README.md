@@ -1,7 +1,8 @@
 # Model 7: a finite fleet with finite repair channels at the base and the depot
 
 A fleet of `number_of_systems` (M) systems, each with one repairable LRU
-installed, `y` spare LRUs, and two workshops with a finite number of repair
+installed (or `quantity_per_system` of them, which the model takes as one:
+see the range below), `y` spare LRUs, and two workshops with a finite number of repair
 channels each: `c_B` at the base, `c_D` at the depot. A failed LRU goes to
 the base workshop or straight to the depot; the base sends on those it
 cannot fix. A system whose LRU has failed is down until a spare is
@@ -28,7 +29,7 @@ the code implements are the source's; this file only names them.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `number_of_systems` | int, above 0 | M, the systems that should be operating. |
-| `failure_rate` | float, above 0 | `mu_U`, the failure rate of the LRU on one operating system. A system that is down does not fail. |
+| `failure_rate` | float, above 0 | `mu_U`, the failure rate of the LRU on one operating system, all its `quantity_per_system` units together. A system that is down does not fail. |
 | `share_to_base_repair` | float, 0 to 1 | `alpha`, the share of failed LRUs sent to the base workshop; `1 - alpha` go straight to the depot. |
 | `share_base_repair_to_depot` | float, 0 to 1 | `beta`, the share of those sent to the base that it cannot fix and sends on to the depot after its own repair time. |
 | `base_mean_repair_time` | float, above 0 | `1 / mu_B`, the mean time one base channel takes over one LRU. |
@@ -247,16 +248,15 @@ per target, from the table's `availability` column.
 
 ## Range, precision and checks
 
-With a `quantity_per_system` above 1 the installed units are one pooled
-item: `failure_rate` is that of a system with all its units, and a
-backorder is a unit missing from any system. The model takes every
-backorder to stop one system, so the fleet's failure rate falls by a whole
-system's for each missing unit, and `availability` is still `1 -
-expected_backorders / M`. It is therefore not the share of systems with
-all their units installed: two units missing from the same system hold
-down one system, not two. This is a mild limitation, left as it is: the
-table is computed, and no check reports it, since nothing in the table
-shows it. With a `quantity_per_system` of 1, the default, nothing changes.
+With a `quantity_per_system` Z above 1, `failure_rate` is that of a
+system's Z units together. The model takes a system that is down not to
+fail, so while it waits for a spare its other Z - 1 units do not fail
+either, and a system is never missing two units: the units missing are at
+most M, each is one system down, and the fleet fails at the operating
+systems' rate. That is this model with one LRU per system at Z times the
+rate of a unit, so `availability` is exactly the share of systems with all
+their units installed, under that assumption, and no check is needed. With
+a `quantity_per_system` of 1, the default, nothing changes.
 
 The arithmetic, double precision in logarithms or 50-digit decimals, is
 under `expectations` above.

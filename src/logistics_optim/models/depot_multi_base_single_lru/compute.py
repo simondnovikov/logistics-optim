@@ -20,6 +20,7 @@ from ...availability import (
     fleet_systems_down,
     fleet_systems_down_work,
     insert_availability,
+    pooled_units_checks,
     share_up_availability,
 )
 from ...checks import Check, out_of_range
@@ -157,9 +158,16 @@ def precompute(raw: object, params: DepotMultiBaseSingleLRUInput, *, raised_prec
     `ValueError` if it cannot be computed at all (`check_computable`)."""
     check_computable(params)
     paths = base_path_checks(raw) if hasattr(raw, "bases") else []
+    pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
     means = pipeline_means(params)
     bases = {base.base_name for base in params.bases}
-    return [*paths, *precision_checks(means, bases, raised_precision=raised_precision), _approximation_check(params)]
+    return [
+        *paths,
+        *pooled,
+        *precision_checks(means, bases, raised_precision=raised_precision),
+        _approximation_check(params),
+    ]
+
 
 
 def precision_checks(means: dict[str, float], bases: set[str], *, raised_precision: bool) -> list[Check]:

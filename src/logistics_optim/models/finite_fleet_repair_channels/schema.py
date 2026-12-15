@@ -11,9 +11,11 @@ class FiniteFleetRepairChannelsInput(BaseModel):
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
     number_of_systems: int = Field(
-        gt=0, description="Systems that should be operating (M), each with one LRU installed."
+        gt=0, description="Systems that should be operating (M), each with its quantity_per_system LRUs installed."
     )
-    failure_rate: float = Field(gt=0, description="Failures per time unit of one operating system's LRU (mu_U).")
+    failure_rate: float = Field(
+        gt=0, description="Failures per time unit of one operating system's LRUs together, all its units (mu_U)."
+    )
     share_to_base_repair: float = Field(
         ge=0, le=1, description="Share of failed LRUs sent to the base workshop (alpha); the rest go to the depot."
     )

@@ -238,6 +238,26 @@ def in_range_check(table: pd.DataFrame, item: str) -> Check:
     return Check("postcheck", item, "Every value is within its valid range.", "", "info")
 
 
+def pooled_units_checks(item: str, quantity_per_system: int, number_of_systems: int | None) -> list[Check]:
+    """A `warning` when `item` has several units on each system and the
+    table has an availability column (Models 1 to 6): the units are pooled
+    into one item, and the model's availability takes every missing unit to
+    hold down a system of its own."""
+    if quantity_per_system == 1 or number_of_systems is None:
+        return []
+    return [
+        Check(
+            "precompute",
+            item,
+            f"quantity_per_system is {quantity_per_system}: each system carries {quantity_per_system} units of "
+            "this item, and the model takes all of them as one pooled item.",
+            "It is run as it is. Its availability takes every missing unit to hold down a system of its own, so "
+            "it is not the share of systems with all their units installed.",
+            "warning",
+        )
+    ]
+
+
 def below_zero_checks(table: pd.DataFrame, item: str) -> list[Check]:
     """A `warning` when `single_lru_availability` (Model 6's column) is below
     zero somewhere in `table`: more expected backorders than systems. A

@@ -11,7 +11,11 @@ from decimal import Decimal, localcontext
 
 import pandas as pd
 
-from ...availability import aircraft_availability, insert_availability
+from ...availability import (
+    aircraft_availability,
+    insert_availability,
+    pooled_units_checks,
+)
 from ...checks import Check, out_of_range
 from ...precision import DECIMAL_DIGITS, decimal_context
 from ..single_base_single_lru.compute import (
@@ -145,6 +149,11 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
             raw_item, _as_model_1(item), raised_precision=raised_precision, decimal_values=raised_precision
         )
     ]
+    checks += [
+        check
+        for raw_item in getattr(raw, "items", [])
+        for check in pooled_units_checks(raw_item.item_name, raw_item.quantity_per_system, params.number_of_systems)
+    ]
     if raised_precision:
         total = Check(
             "precompute",
@@ -212,7 +221,8 @@ def _undefined_availability(table: pd.DataFrame) -> list[Check]:
             f"availability is blank in {int(undefined.sum())} of {len(table)} steps, the first at step "
             f"{undefined.idxmax()}: there some item's expected backorders exceed number_of_systems. The "
             "availability formula takes an item's expected backorders over number_of_systems as the "
-            "probability that a system is missing it, which cannot exceed 1.",
+            "probability that a system is missing it, which cannot exceed 1 (it takes one unit of each item on "
+            "each system).",
             "These steps are given no availability, and no availability target is met at them. Buying "
             "stock of the items short there moves past them.",
             "warning",

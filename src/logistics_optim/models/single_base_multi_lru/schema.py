@@ -44,8 +44,8 @@ class SingleBaseMultiLRUInput(BaseModel):
         default=None,
         gt=0,
         description=(
-            "Shared fleet size the LRUs are installed across, one unit of each per "
-            "system. Not used by the allocation algorithm itself; with it, the "
+            "Shared fleet size the LRUs are installed across, which the availability "
+            "column takes to carry one unit of each per system. Not used by the allocation algorithm itself; with it, the "
             "table's availability column (the Aircraft Availability Model's product "
             "over the items of 1 - EBO_j(s_j) / number_of_systems), read by "
             "availability-target lookups."

@@ -20,6 +20,7 @@ from ...availability import (
     fleet_systems_down,
     fleet_systems_down_work,
     insert_availability,
+    pooled_units_checks,
     share_up_availability,
 )
 from ...checks import Check, out_of_range
@@ -327,6 +328,7 @@ def precompute(
     check_computable(params)
     return [
         *_path_checks(raw, params),
+        *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
         *_default_checks(raw, params),
         *_precision_checks(params, raised_precision=raised_precision),
         _approximation_check(),

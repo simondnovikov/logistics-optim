@@ -95,7 +95,8 @@ Builds a table of backorder metrics (`p`, `shortage_prob`, `fill_rate`,
 from row `s-1` by exactly one purchased unit, this table also *is* the
 purchase order/cumulative-cost table. With `number_of_systems` it also has
 `availability`, right after `expected_backorders`: the expected share of
-systems up. Each system has one unit of the LRU installed, so a backorder
+systems up. Each system has one unit of the LRU installed (at a
+`quantity_per_system` of 1; for more, see the range below), so a backorder
 is an empty slot on a system of its own and at most the N systems are
 down; the expected systems down are `EBO(s) - EBO(s + N)`, for which the
 recursion is continued N stock levels past `max_stock_level`, keeping only
@@ -142,8 +143,9 @@ missing from any system. `availability` is still `1 - E[min(B, N)] / N`,
 which takes every missing unit to hold down a system of its own. It is
 therefore not the share of systems with all their units installed: two
 units missing from the same system hold down one system, not two. This is
-a mild limitation, left as it is: the table is computed, and no check
-reports it, since nothing in the table shows it. With a
+a mild limitation: the table is computed, and `precompute` records a
+`warning` for each item with a quantity above 1 when the input gives
+`number_of_systems` (without it there is no availability column). With a
 `quantity_per_system` of 1, the default, nothing changes.
 
 The recursion of `backorder_table` starts from `exp(-arrival_rate *
@@ -194,7 +196,7 @@ Whether `backorder_table` runs in decimal arithmetic.
 
 ### `precompute(raw, params, *, raised_precision=False, decimal_values=False)`
 
-The raw input's `path_checks()` when `raw` has them, then one `Check`:
+The raw input's `path_checks()` when `raw` has them, then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), then one `Check`:
 which arithmetic the recursion runs in and why. It is a `warning` whenever
 the product is above 500, whether or not raised precision was asked for,
 and `info` otherwise. A decimal decision says the results are rounded to

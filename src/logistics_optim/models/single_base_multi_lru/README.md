@@ -13,7 +13,7 @@ computes.
 |---|---|---|
 | `items` | list of at least 2 `LRUItem`, unique `item_name`s | The LRUs, one `LRUItem` each (below). |
 | `cost_cap` | float, above 0 | `C^max`, stops the allocation algorithm. |
-| `number_of_systems` | int above 0, optional | Shared: the systems that each carry one unit of every item; the allocation does not use it, only the `availability` column and its target lookups. |
+| `number_of_systems` | int above 0, optional | Shared: the systems, which the `availability` column takes to carry one unit of every item whatever the raw input's `quantity_per_system` (see the range below); the allocation does not use it, only that column and its target lookups. |
 
 `LRUItem`, one LRU's parameters — the same fields as Model 1's final
 schema, minus `number_of_systems` (that's shared, not per-item):
@@ -170,10 +170,14 @@ items of `1 - EBO_j / N` (`aircraft_availability` with every quantity 1,
 as `step_availability` computes it), which takes every system to carry one
 unit of each item and every missing unit to empty a system's only slot. It
 is therefore not the share of systems with all their units installed: two
-units missing from the same system hold down one system, not two. This is
-a mild limitation, left as it is: the table is computed, and no check
-reports it, since nothing in the table shows it. With a
-`quantity_per_system` of 1, the default, nothing changes.
+units missing from the same system hold down one system, not two. Pooled,
+an item's expected backorders exceed `number_of_systems` at more steps,
+where the column is blank (at a quantity of 4 on every item, 73 of the
+example's 84 steps; `postcheck` warns). This is a mild limitation: the
+table is computed, and `precompute` records a `warning` for each item with
+a quantity above 1 when the input gives `number_of_systems` (without it
+there is no availability column). With a `quantity_per_system` of 1, the
+default, nothing changes.
 
 Each item's range and precision are Model 1's (`item_tables` above).
 
@@ -181,7 +185,7 @@ Each item's range and precision are Model 1's (`item_tables` above).
 
 Every item's Model 1 checks, starting with the item's input path checks
 (at raised precision with `decimal_values`, since the item tables keep
-their `Decimal` values), then one for the running total; raises Model 1's
+their `Decimal` values), then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`) for each item, then one for the running total; raises Model 1's
 `ValueError` for an item beyond its range, like `item_tables` does.
 
 ### `postcheck(params, table, *, raised_precision=False)`

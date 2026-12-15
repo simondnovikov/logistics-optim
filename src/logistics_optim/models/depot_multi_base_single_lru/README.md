@@ -270,10 +270,11 @@ is a unit missing from any system there. `availability` is still `1 -
 systems_down / number_of_systems`, with `systems_down` taking every
 missing unit to hold down a system of its own. It is therefore not the
 share of systems with all their units installed: two units missing from
-the same system hold down one system, not two. This is a mild limitation,
-left as it is: the table is computed, and no check reports it, since
-nothing in the table shows it. With a `quantity_per_system` of 1, the
-default, nothing changes.
+the same system hold down one system, not two. This is a mild limitation:
+the table is computed, and `precompute` records a `warning` for each item
+with a quantity above 1 when the input gives `number_of_systems` (without
+it there is no availability column). With a `quantity_per_system` of 1,
+the default, nothing changes.
 
 ### `pipeline_means(params)`
 
@@ -316,7 +317,7 @@ Raises the `ValueError` above. `analytic_efficient_curve`,
 ### `precompute(raw, params, *, raised_precision=False)`
 
 Records the bases' input path checks (Model 1's, under the base's name)
-when `raw` has them; a `warning` for the depot and each base whose largest
+when `raw` has them, and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`); a `warning` for the depot and each base whose largest
 mean is above 500, or one `info` check saying the computation runs in
 doubles or, when asked, in decimal; and an `info` check naming the
 approximation. The arithmetic's part is `precision_checks(means, bases, *,
