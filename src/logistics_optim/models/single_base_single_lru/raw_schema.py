@@ -34,8 +34,8 @@ MTBR_HOURS_DESCRIPTION = (
     "repair shop receives them (not calendar time: see mtbr_calendar_time); quantity_per_system does not change it."
 )
 MTBR_CALENDAR_TIME_DESCRIPTION = (
-    "Mean calendar time between removals of the item on one system, all its installed units together, in "
-    "mtbr_calendar_time_unit; quantity_per_system does not change it."
+    "Mean calendar time between removals of the item on one operating system, all its installed units "
+    "together, in mtbr_calendar_time_unit; quantity_per_system does not change it."
 )
 REMOVALS_PER_1000_HOURS_DESCRIPTION = (
     "Removals of the item per 1,000 operating hours of a system, all its installed units together: "

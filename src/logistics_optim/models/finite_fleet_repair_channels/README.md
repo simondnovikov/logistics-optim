@@ -255,8 +255,8 @@ per target, from the table's `availability` column.
 
 With a `quantity_per_system` Q above 1, `failure_rate` is that of a
 system's Q units together, as the rate columns give it. The model takes a
-system that is down not to fail, so while it waits for a spare its other Q
-- 1 units do not fail either, and a system is never missing two units: the
+system that is down not to fail, so while it waits for a spare its other
+Q-1 units do not fail either, and a system is never missing two units: the
 units missing are at most M, each is one system down, and the fleet fails
 at the operating systems' rate. That is this model with one LRU per
 system, so `availability` is exactly the share of systems with all their

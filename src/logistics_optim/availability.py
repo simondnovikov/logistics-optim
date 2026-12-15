@@ -250,7 +250,8 @@ def pooled_units_checks(item: str, quantity_per_system: int, number_of_systems: 
             "precompute",
             item,
             f"quantity_per_system is {quantity_per_system}: each system carries {quantity_per_system} units of "
-            "this item, and the model takes all of them as one pooled item.",
+            "this item, and the model takes all of them as one pooled item. Its rate columns are read as the "
+            "item's removals over all its installed units together, not per installed unit.",
             "It is run as it is. Its availability takes every missing unit of an item to hold down a system of its "
             "own, so it is not the share of systems with all their units installed.",
             "warning",
