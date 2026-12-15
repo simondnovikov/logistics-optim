@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import math
 import sys
-from decimal import Decimal
 
 import pandas as pd
 
@@ -21,18 +20,20 @@ from ...availability import (
     single_lru_availability,
 )
 from ...checks import Check, out_of_range
+from ...precision import (
+    check_pipelines_computable,
+    pipelines_need_decimals,
+    rounding_checks,
+)
 from ..depot_multi_base_single_lru import compute as model_3
 from ..depot_multi_base_single_lru.compute import (  # noqa: F401 - re-exported, generic over table shape
     basket_for_availability_targets,
     southwest_boundary,
 )
 from ..single_base_single_lru.compute import (
-    DECIMAL_DIGITS,
-    RAISED_PRECISION_ABOVE,
     as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
-    decimal_context,
     finite_or_inf,
     table_work,
 )
@@ -120,19 +121,13 @@ def check_computable(params: DepotMultiBaseSingleLRULateralInput) -> None:
     `check_computable`, then the same for the pooled system's pipeline,
     and `check_interpolation_defined`."""
     model_3.check_computable(params.as_model_3())
-    mean = pooled_pipeline_mean(params)
-    context = decimal_context()
-    if not Decimal(-mean).exp(context).is_normal(context):
-        raise ValueError(
-            f"{POOLED}: the mean number of units in its pipeline, {mean:g}, is beyond the range of the "
-            f"recursions, which start from exp(-mean), even in {DECIMAL_DIGITS}-digit arithmetic"
-        )
+    check_pipelines_computable({POOLED: pooled_pipeline_mean(params)})
     check_interpolation_defined(params)
 
 
 def raised_precision_needed(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> bool:
     """Whether the computation, both bounds, runs in `DECIMAL_DIGITS`-digit arithmetic."""
-    return raised_precision or max(pipeline_means(params).values()) > RAISED_PRECISION_ABOVE
+    return raised_precision or pipelines_need_decimals(pipeline_means(params))
 
 
 def work(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> float:
@@ -411,7 +406,7 @@ def postcheck(
                 f"{column} goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
                 f"the first at {rises.idxmax()}."
             )
-    checks = model_3.decide_postcheck(findings, model, table, raised_precision=raised) + below_zero_checks(table, "all")
+    checks = rounding_checks(findings, table, in_decimal=raised) + below_zero_checks(table, "all")
     upper = table["expected_backorders_without_laterals"].astype(float)
     lower = table["expected_backorders_pooled"].astype(float)
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)

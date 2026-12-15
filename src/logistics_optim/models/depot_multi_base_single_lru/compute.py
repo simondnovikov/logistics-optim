@@ -19,21 +19,25 @@ from ...availability import (
     availability_findings,
     fleet_systems_down,
     fleet_systems_down_work,
-    in_range_check,
     insert_availability,
     share_up_availability,
 )
 from ...checks import Check, out_of_range
+from ...precision import (
+    check_pipelines_computable,
+    decimal_context,
+    pipeline_precision_checks,
+    pipelines_need_decimals,
+    rounding_checks,
+)
 from ..single_base_multi_lru.compute import allocation_work, efficient_solutions
 from ..single_base_single_lru.compute import (
-    DECIMAL_DIGITS,
     DECIMAL_ROW_WORK,
-    RAISED_PRECISION_ABOVE,
     as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
-    decimal_context,
     finite_or_inf,
+    poisson_step,
     table_work,
 )
 from ..single_base_single_lru.compute import (
@@ -138,18 +142,12 @@ def check_computable(params: DepotMultiBaseSingleLRUInput) -> None:
     """`ValueError` if no table can be computed for this input: some
     pipeline's probability of zero is not representable even in
     `DECIMAL_DIGITS`-digit arithmetic."""
-    context = decimal_context()
-    for name, mean in pipeline_means(params).items():
-        if not Decimal(-mean).exp(context).is_normal(context):
-            raise ValueError(
-                f"{name}: the mean number of units in its pipeline, {mean:g}, is beyond the range of the "
-                f"recursions, which start from exp(-mean), even in {DECIMAL_DIGITS}-digit arithmetic"
-            )
+    check_pipelines_computable(pipeline_means(params))
 
 
 def raised_precision_needed(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> bool:
     """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic."""
-    return raised_precision or max(pipeline_means(params).values()) > RAISED_PRECISION_ABOVE
+    return raised_precision or pipelines_need_decimals(pipeline_means(params))
 
 
 def precompute(raw: object, params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> list[Check]:
@@ -164,42 +162,14 @@ def precompute(raw: object, params: DepotMultiBaseSingleLRUInput, *, raised_prec
 
 
 def precision_checks(means: dict[str, float], bases: set[str], *, raised_precision: bool) -> list[Check]:
-    """The record of the arithmetic, from the largest mean of each pipeline
-    (`pipeline_means`; a base's is the one with no stock at the depot): a
-    `warning` for each above `RAISED_PRECISION_ABOVE`, or one `info` check."""
-    in_decimal = (
-        f"Every pipeline's recursion and the running totals of expected backorders are computed in "
-        f"{DECIMAL_DIGITS}-digit decimal arithmetic, and the results rounded to doubles."
+    """`pipeline_precision_checks` of the largest mean of each pipeline
+    (`pipeline_means`; a base's is the one with no stock at the depot)."""
+    return pipeline_precision_checks(
+        means,
+        raised_precision=raised_precision,
+        computed="Every pipeline's recursion and the running totals of expected backorders",
+        conditions=dict.fromkeys(bases, " with no stock at the depot"),
     )
-    checks = [
-        Check(
-            "precompute",
-            name,
-            f"The mean number of units in its pipeline{' with no stock at the depot' if name in bases else ''} is "
-            f"{mean:g}, above {RAISED_PRECISION_ABOVE:g}. The recursion starts from exp(-{mean:g}) or a larger "
-            "value: double precision cannot represent that beyond about 708, and below that its rounding residue "
-            "grows with the mean.",
-            in_decimal,
-            "warning",
-        )
-        for name, mean in means.items()
-        if mean > RAISED_PRECISION_ABOVE
-    ]
-    if checks:
-        return checks
-    if raised_precision:
-        return [Check("precompute", "all", "Raised precision was requested.", in_decimal, "info")]
-    largest = max(means, key=means.get)
-    return [
-        Check(
-            "precompute",
-            "all",
-            f"The mean number of units in every pipeline is at most {RAISED_PRECISION_ABOVE:g} "
-            f"(the largest, {largest}'s, is {means[largest]:g}).",
-            "The computation is run in double precision.",
-            "info",
-        )
-    ]
 
 
 def _approximation_check(params: DepotMultiBaseSingleLRUInput) -> Check:
@@ -224,7 +194,7 @@ def postcheck(
     findings = postcheck_findings(params, table)
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    return decide_postcheck(findings, params, table, raised_precision=raised_precision)
+    return rounding_checks(findings, table, in_decimal=raised_precision_needed(params, raised_precision=raised_precision))
 
 
 def postcheck_findings(
@@ -264,26 +234,6 @@ def postcheck_findings(
                 "pipelines were taken as empty there, although they hold a small positive number of units."
             )
     return findings
-
-
-def decide_postcheck(
-    findings: list[str], params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
-) -> list[Check]:
-    """The findings as `warning` checks, suggesting raised precision when the
-    table was computed in doubles, or `in_range_check` when there are none."""
-    if not findings:
-        return [in_range_check(table, "all")]
-    if raised_precision_needed(params, raised_precision=raised_precision):
-        decision = (
-            f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic; "
-            "read their values as zero, or lower cost_cap."
-        )
-        return [Check("postcheck", "all", finding, decision, "warning") for finding in findings]
-    decision = (
-        "This is rounding residue of double-precision arithmetic at stock levels where the true value is close to "
-        f"its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
-    )
-    return [Check("postcheck", "all", finding, decision, "warning", True) for finding in findings]
 
 
 def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -348,6 +298,17 @@ def negative_binomial_table(
         },
         index=stock_level,
     )
+
+
+def negative_binomial_step(mean: Any, ratio: Any) -> Callable[[int, Any], Any]:
+    """(3.15) as a step, P(X = k + 1) from k and P(X = k), in the
+    arithmetic of `mean` and `ratio` (`negative_binomial_table`'s)."""
+    return lambda k, p_k: (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p_k
+
+
+def empty_step(k: int, p_k: Any) -> Any:
+    """The step of an `empty_pipeline_table`: P(X = k) is zero past k = 0."""
+    return p_k * 0
 
 
 def empty_pipeline_table(name: str, mean: float, unit_cost: float, max_stock_level: int) -> pd.DataFrame:
@@ -445,14 +406,15 @@ def pipeline_step(arrival_rate: float, pipeline: tuple, table: pd.DataFrame) -> 
     binomial one, zero for an empty one."""
     kind, *values = pipeline
     if kind == "empty":
-        return lambda k, p_k: p_k * 0
+        return empty_step
     if kind == "negative binomial":
-        mean, ratio = values
-        return lambda k, p_k: (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p_k
-    lam_t = arrival_rate * values[0]
-    if isinstance(table["p"].iloc[-1], Decimal):
-        lam_t = Decimal(lam_t)
-    return lambda k, p_k: lam_t * p_k / (k + 1)
+        return negative_binomial_step(*values)
+    return table_poisson_step(arrival_rate * values[0], table)
+
+
+def table_poisson_step(mean: float, table: pd.DataFrame) -> Callable[[int, Any], Any]:
+    """Model 1's `poisson_step` in the arithmetic of a `backorder_table`."""
+    return poisson_step(Decimal(mean) if isinstance(table["p"].iloc[-1], Decimal) else mean)
 
 
 def _fixed_depot_solutions(

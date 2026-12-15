@@ -29,3 +29,13 @@ def convert_duration(value: float, *, from_unit: TimeUnit, to_unit: TimeUnit) ->
 def convert_rate(value: float, *, from_unit: TimeUnit, to_unit: TimeUnit) -> float:
     """Convert a "per from_unit" rate (e.g. arrivals/day) to "per to_unit"."""
     return value * _HOURS_PER_UNIT[to_unit] / _HOURS_PER_UNIT[from_unit]
+
+
+def days(value: float, unit: TimeUnit) -> float:
+    """A duration in `unit`, in days: the time unit every `resolve()` uses."""
+    return convert_duration(value, from_unit=unit, to_unit="day")
+
+
+def per_day(value: float, unit: TimeUnit) -> float:
+    """A rate per `unit`, per day."""
+    return convert_rate(value, from_unit=unit, to_unit="day")

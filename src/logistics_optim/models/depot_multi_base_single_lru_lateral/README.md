@@ -162,7 +162,7 @@ for the new expected backorders with Model 3's `southwest_boundary`.
 `interpolation_value`; this is `SPEC.core_table`. With `number_of_systems`
 it also has `availability`, right after `expected_backorders`:
 `logistics_optim.availability.single_lru_availability` of the expected
-backorders under lateral supply, as in Model 3 (one LRU per system). It
+backorders under lateral supply, with one LRU per system. It
 counts every backorder as a system down, also those beyond the systems
 there are, so wherever the backorders can exceed the systems it understates
 the share of systems up, and it is below zero where the expected backorders
@@ -253,15 +253,16 @@ the fitted range, or one `info` check saying every input is within it.
 Gives Model 3's findings on the upper bound (`postcheck_findings`, read
 from `expected_backorders_without_laterals`), `expected_backorders` and
 `expected_backorders_pooled` below zero or going up with total stock,
-suggesting raised precision when the table was computed in doubles. It also
-warns where `expected_backorders_pooled` is above
+suggesting raised precision when the table was computed in doubles
+(`logistics_optim.precision.rounding_checks`). It also warns where `expected_backorders_pooled` is above
 `expected_backorders_without_laterals` by more than rounding
 (`BOUND_TOLERANCE` and `ROUNDING_ULPS`): VARI-METRIC is an approximation,
 and with a short order and ship time it can come out below the pooled
 system. The interpolation is applied as given there, between the two
 values; the warning suggests reading `expected_backorders_without_laterals`
-(Model 3's result, with no fitted function) instead. With no finding it
-gives Model 3's `info` check (`in_range_check`); in every case it adds
+(Model 3's result, with no fitted function) instead. At T = 0 it says that
+the pooled value is the model's answer. With no finding it
+gives one `info` check (`in_range_check`); in every case it adds
 `below_zero_checks` of the availability.
 
 ### `table_rows(params, *, raised_precision=False)`

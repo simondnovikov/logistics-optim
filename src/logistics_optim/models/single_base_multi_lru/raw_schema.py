@@ -8,13 +8,13 @@ per-item unit conversion and arrival-rate derivation are identical to Model
 
 from __future__ import annotations
 
-from collections import Counter
 from typing import get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
 from pydantic_core.core_schema import ErrorType
 
+from ...names import refuse_repeated
 from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
 from ..single_base_single_lru.raw_schema import resolve as resolve_item
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
@@ -46,14 +46,7 @@ class SingleBaseMultiLRURawInput(BaseModel):
     def _item_names_differ(
         cls, items: list[SingleBaseSingleLRURawInput]
     ) -> list[SingleBaseSingleLRURawInput]:
-        counts = Counter(item.item_name for item in items)
-        repeated = sorted(name for name, count in counts.items() if count > 1)
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_item_name",
-                "item_name must differ between items; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
+        refuse_repeated([item.item_name for item in items], "item_name", "items")
         return items
 
 

@@ -283,7 +283,7 @@ class TabularLayout:
             required = [c for c in columns if model.model_fields[c].is_required()]
             paths = getattr(model, "INPUT_PATHS", {})
             records, positions = read[sheet]
-            if not records and (required or paths):
+            if not records and (required or paths) and not self._may_be_empty(sheet):
                 for column in required:
                     missing[sheet, column, ((column,),)] = None
                 for target, alternatives in paths.items():
@@ -303,6 +303,10 @@ class TabularLayout:
             MissingInput(sheet, target, alternatives, None if rows is None else tuple(rows))
             for (sheet, target, alternatives), rows in missing.items()
         ]
+
+    def _may_be_empty(self, sheet: str) -> bool:
+        """Whether `sheet` lists rows that the raw input can do without."""
+        return sheet in self.row_models and not self.raw_input.model_fields[sheet].is_required()
 
 
 def _worth_offering(still_needed: list[tuple[str, ...]]) -> tuple[tuple[str, ...], ...]:

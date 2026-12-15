@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ...names import check_unique
+
 
 class LRUItem(BaseModel):
     """One LRU type's parameters, same fields/units as Model 1's final schema."""
@@ -52,7 +54,5 @@ class SingleBaseMultiLRUInput(BaseModel):
 
     @model_validator(mode="after")
     def _check_unique_item_names(self) -> SingleBaseMultiLRUInput:
-        names = [item.item_name for item in self.items]
-        if len(names) != len(set(names)):
-            raise ValueError("item_name must be unique across items")
+        check_unique([item.item_name for item in self.items], "item_name", "items")
         return self

@@ -19,13 +19,12 @@ import pandas as pd
 
 from ...availability import decimal_expm1, decimal_log1p, log_component_availability
 from ...checks import Check, out_of_range
+from ...precision import DECIMAL_DIGITS, decimal_context
 from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_single_lru.compute import (
-    DECIMAL_DIGITS,
     as_work,
     backorder_table,
     check_computable,
-    decimal_context,
     finite_or_inf,
     raised_precision_needed,
     table_work,
@@ -96,8 +95,8 @@ def _fits_a_double(value: int) -> bool:
 def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[str, Any]:
     """Each item's units installed over the fleet: the sum of qpa *
     application_share * number_of_systems over the subtypes it is on, in
-    `Decimal` if `in_decimal`. `ValueError` in doubles where a qpa or a sum
-    is `beyond_largest_double`."""
+    `Decimal` if `in_decimal`. `ValueError` in doubles where the fleet, a
+    subtype's aircraft, a qpa or a sum is `beyond_largest_double`."""
     if in_decimal:
         return _exact_installed(params)
     beyond = beyond_largest_double(params)
@@ -179,8 +178,9 @@ def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) 
 
 def runs_in_decimal(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> bool:
     """Whether the run is computed at raised precision: when it is asked
-    for, when a use factor is `beyond_doubles`, or when a qpa or an item's
-    installed units are `beyond_largest_double`."""
+    for, when a use factor is `beyond_doubles`, or when the fleet, a
+    subtype's aircraft, a qpa or an item's installed units are
+    `beyond_largest_double`."""
     return raised_precision or bool(beyond_doubles(_exact_use_factors(params))) or bool(beyond_largest_double(params))
 
 
@@ -508,9 +508,9 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
 
 def analytic_shopping_list(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`shopping_list(component_tables(params, item_tables(params)),
-    params.cost_cap)`, at raised precision if asked, or if a use factor is
-    beyond the range of doubles or a qpa or installed units beyond the
-    largest double (`runs_in_decimal`)."""
+    params.cost_cap)`, at raised precision if asked, or if a use factor, the fleet,
+    a subtype's aircraft, a qpa or installed units are beyond the range of
+    doubles (`runs_in_decimal`)."""
     in_decimal, _, factors, _ = _arithmetic(params, raised_precision)
     tables = item_tables(params, raised_precision=in_decimal)
     return shopping_list(component_tables(params, tables, factors=factors), params.cost_cap)

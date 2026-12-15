@@ -36,7 +36,8 @@ sheets:
   arrival rate in any of Model 1's four ways, with Model 1's column names,
   units and meaning (`INPUT_PATHS` is Model 1's). `number_of_systems` here
   is the fleet at that base. `as_model_1()` turns the row into Model 1's
-  raw input, with placeholder repair time and cost; the arrival rate is
+  raw input (its `arrival_rate_columns`, with placeholder repair time and
+  cost); the arrival rate is
   Model 1's `arrival_rate_from_path`, and `path_checks()` is Model 1's.
   Base names must differ (`repeated_base_name`) and none may be `depot`
   (`reserved_base_name`).
@@ -118,7 +119,7 @@ time, in the arithmetic of the depot values given (`float` or `Decimal`).
 
 ### `negative_binomial_table(name, mean, ratio, unit_cost, max_stock_level)`
 
-A base's backorder table (`p`, `shortage_prob`, `expected_backorders`,
+A base's backorder table (`item`, `p`, `shortage_prob`, `expected_backorders`,
 `unit_cost`, `cumulative_cost`, index `stock_level`) when its pipeline is
 negative binomial with this mean and variance-to-mean `ratio`, above 1.
 
@@ -296,7 +297,8 @@ when `raw` has them; a `warning` for the depot and each base whose largest
 mean is above 500, or one `info` check saying the computation runs in
 doubles or, when asked, in decimal; and an `info` check naming the
 approximation. The arithmetic's part is `precision_checks(means, bases, *,
-raised_precision)`, which takes any pipelines' largest means (a base's,
+raised_precision)` (`logistics_optim.precision.pipeline_precision_checks`
+worded for a depot and its bases), which takes any pipelines' largest means (a base's,
 named in `bases`, being the one with no stock at the depot), so that Model
 6 adds its pooled system's.
 
@@ -320,12 +322,10 @@ Gives a `warning` for each of:
 It suggests raised precision when the table was computed in doubles, and
 gives one `info` check when it finds nothing.
 
-It is two functions besides `availability_findings`, which Model 6 reuses:
-`postcheck_findings(params, table, *, backorders="expected_backorders")`
-gives the findings above but the availability's, one sentence each,
+Model 6 reuses `postcheck_findings(params, table, *, backorders="expected_backorders")`,
+which gives the findings above but the availability's, one sentence each,
 reading the bases' expected backorders from the column `backorders`;
-`decide_postcheck(findings, params, table, *, raised_precision=False)`
-turns them into the checks.
+`logistics_optim.precision.rounding_checks` turns them into the checks.
 
 ### `table_rows(params, *, raised_precision=False)`
 

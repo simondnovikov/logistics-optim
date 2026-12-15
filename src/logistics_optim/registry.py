@@ -36,11 +36,11 @@ class ModelSpec:
     what the table shows that its reader has to know). All three take
     `raised_precision=True` to compute the same equations in more digits,
     which a postcheck finding may suggest (`Check.suggests_raised_precision`).
-    `table_rows(params, raised_precision=False)` is the most rows the core
+    `table_rows(params, *, raised_precision=False)` is the most rows the core
     table can have when computed at that precision, known before the core
     table is computed, so a caller can decline a table it has no room for;
     pass the same `raised_precision` as to `core_table` (most models'
-    bound does not depend on it). `work(params, raised_precision=False)`
+    bound does not depend on it). `work(params, *, raised_precision=False)`
     likewise bounds how many elementary steps computing it takes, so a
     caller can decline a computation that would take too long; most models
     count from the input alone, while Model 5 may compute its first two

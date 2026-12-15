@@ -16,13 +16,16 @@ from typing import ClassVar
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logistics_optim.checks import Check
-from logistics_optim.input_paths import check_input_paths, complete_path, complete_paths
-from logistics_optim.units import TimeUnit, convert_duration, convert_rate
+from logistics_optim.input_paths import (
+    arrival_rate_path_checks,
+    check_input_paths,
+    complete_path,
+    complete_paths,
+)
+from logistics_optim.units import TimeUnit, days, per_day
 
 from .compute import default_max_stock_level
 from .schema import SingleBaseSingleLRUInput
-
-_RESOLUTION_TIME_UNIT: TimeUnit = "day"
 
 
 class SingleBaseSingleLRURawInput(BaseModel):
@@ -119,69 +122,43 @@ class SingleBaseSingleLRURawInput(BaseModel):
     def path_checks(self) -> list[Check]:
         """Which path gave the arrival rate, and a warning for each other
         complete path whose arrival rate is more than 1% away from it."""
-        used, *others = complete_paths(self, "arrival_rate")
-        rate = arrival_rate_from_path(self, used)
-        checks = [
-            Check(
-                "precompute",
-                self.item_name,
-                f"The arrival rate can be computed from: {', '.join([used, *others])}.",
-                f"It is taken from the {used} path: {rate:g} per {_RESOLUTION_TIME_UNIT}.",
-                "info",
-            )
-        ]
-        for other in others:
-            try:
-                other_rate = arrival_rate_from_path(self, other)
-                if other_rate == 0 or not math.isfinite(other_rate):
-                    raise ArithmeticError(f"it comes out as {other_rate:g}")
-            except (ValueError, ArithmeticError) as error:
-                # a path not used never stops a run that the used one allows
-                checks.append(
-                    Check(
-                        "precompute",
-                        self.item_name,
-                        f"The {other} path's arrival rate cannot be computed: {error}.",
-                        f"The {used} path's value is used; check the {other} path's inputs.",
-                        "warning",
-                    )
-                )
-                continue
-            if abs(other_rate - rate) > PATHS_AGREE_WITHIN * rate:
-                checks.append(
-                    Check(
-                        "precompute",
-                        self.item_name,
-                        f"The {other} path gives an arrival rate of {other_rate:g} per {_RESOLUTION_TIME_UNIT}, "
-                        f"more than {PATHS_AGREE_WITHIN:.0%} away from the {used} path's {rate:g}.",
-                        f"The {used} path's value is used; check which of the two inputs is right.",
-                        "warning",
-                    )
-                )
-        return checks
+        paths = complete_paths(self, "arrival_rate")
+        return arrival_rate_path_checks(self.item_name, paths, lambda path: arrival_rate_from_path(self, path))
 
 
-# another complete path more than this fraction of the used path's value away is reported
-PATHS_AGREE_WITHIN = 0.01
+# the columns that give an arrival rate, in any raw input that has them with this meaning
+ARRIVAL_RATE_FIELDS = (
+    "arrival_rate",
+    "arrival_rate_time_unit",
+    "utilization_per_system",
+    "utilization_time_unit",
+    "mtbr_hours",
+    "mtbr_calendar_time",
+    "mtbr_calendar_time_unit",
+    "removals_per_1000_hours",
+    "number_of_systems",
+)
+
+
+def arrival_rate_columns(row: BaseModel, name: str) -> SingleBaseSingleLRURawInput:
+    """Another model's `row` with `ARRIVAL_RATE_FIELDS` as this raw input,
+    called `name`, for `arrival_rate_from_path` and `path_checks()`; its
+    repair time and cost are placeholders, not used."""
+    return SingleBaseSingleLRURawInput(
+        **row.model_dump(include=set(ARRIVAL_RATE_FIELDS)), mean_repair_time=1.0, unit_cost=1.0, item_name=name
+    )
 
 
 def arrival_rate_from_path(raw: SingleBaseSingleLRURawInput, path: str) -> float:
-    """The arrival rate per resolution unit, from one complete path."""
+    """The arrival rate per day, from one complete path."""
     if path == "direct":
-        return convert_rate(raw.arrival_rate, from_unit=raw.arrival_rate_time_unit, to_unit=_RESOLUTION_TIME_UNIT)
+        return per_day(raw.arrival_rate, raw.arrival_rate_time_unit)
     if path == "calendar":
-        mtbr = convert_duration(
-            raw.mtbr_calendar_time, from_unit=raw.mtbr_calendar_time_unit, to_unit=_RESOLUTION_TIME_UNIT
-        )
+        mtbr = days(raw.mtbr_calendar_time, raw.mtbr_calendar_time_unit)
         if mtbr == 0:
-            raise ValueError(f"{raw.item_name}: mtbr_calendar_time is zero once converted to {_RESOLUTION_TIME_UNIT}s")
+            raise ValueError(f"{raw.item_name}: mtbr_calendar_time is zero once converted to days")
         return raw.number_of_systems / mtbr
-    utilization_per_resolution_unit = convert_rate(
-        raw.utilization_per_system,
-        from_unit=raw.utilization_time_unit,
-        to_unit=_RESOLUTION_TIME_UNIT,
-    )
-    fleet_hours = raw.number_of_systems * utilization_per_resolution_unit
+    fleet_hours = raw.number_of_systems * per_day(raw.utilization_per_system, raw.utilization_time_unit)
     if path == "derived":
         return fleet_hours / raw.mtbr_hours
     return fleet_hours * raw.removals_per_1000_hours / 1000
@@ -192,9 +169,7 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
     common time unit before computing."""
     arrival_rate = arrival_rate_from_path(raw, complete_path(raw, "arrival_rate"))
 
-    mean_repair_time = convert_duration(
-        raw.mean_repair_time, from_unit=raw.mean_repair_time_unit, to_unit=_RESOLUTION_TIME_UNIT
-    )
+    mean_repair_time = days(raw.mean_repair_time, raw.mean_repair_time_unit)
 
     lam_t = arrival_rate * mean_repair_time
     if not math.isfinite(lam_t):

@@ -57,7 +57,9 @@ operating hours only, so converting 50 days to 1,200 hours and giving it
 as `mtbr_hours` would be wrong.
 
 `arrival_rate_from_path(raw, path)` computes the rate, per day, from one
-complete path (Model 3 uses it for its bases). `raw.path_checks()` records
+complete path. `arrival_rate_columns(row, name)` gives another model's row
+with the same arrival-rate columns (Models 3 to 7) as this raw input, for
+that function and for `path_checks()`. `raw.path_checks()` records
 which paths were complete and which was used (`info`), plus a `warning`
 for each other path whose arrival rate is more than `PATHS_AGREE_WITHIN`
 (1%) of the used value away from it, or cannot be computed at all.
@@ -104,8 +106,9 @@ cost-per-shortage tradeoff.
 
 ### `basket_for_target(table, *, target_ebo=None, budget=None)`
 
-Cheapest row meeting an absolute expected-backorders target and/or a
-budget cap.
+With `target_ebo`, the cheapest row meeting that expected-backorders
+target (within `budget`, if given); with only `budget`, the best row it
+pays for. `ValueError` when neither is given or no row qualifies.
 
 ### `basket_for_availability_targets(table, availability_targets)`
 
@@ -132,9 +135,9 @@ mean_repair_time)`.
   `backorder_variance`, at a product of 20 about `1e-15` in
   `shortage_prob`. Entries smaller than the error carry no meaningful
   digits, and at the default `max_stock_level` the last rows of
-  `shortage_prob` and `backorder_variance` are typically slightly negative
-  (`fill_rate` slightly above 1) even at a product of 2; `postcheck`
-  reports them.
+  `shortage_prob` and `backorder_variance` are often slightly negative, even
+  at a product of 2 (and `fill_rate` slightly above 1 at larger products,
+  such as 20); `postcheck` reports them.
 - Above 500, or with `raised_precision=True` at any product, the same
   recursion runs in `DECIMAL_DIGITS` (50) decimal digits and its results
   are rounded to doubles (`decimal_values=True` keeps the `Decimal`s); `p`

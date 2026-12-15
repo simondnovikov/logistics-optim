@@ -18,10 +18,9 @@ import pandas as pd
 
 from ...availability import single_lru_availability
 from ...checks import Check, out_of_range
+from ...precision import DECIMAL_DIGITS, decimal_context
 from ..single_base_single_lru.compute import (
-    DECIMAL_DIGITS,
     as_work,
-    decimal_context,
     finite_or_inf,
 )
 from .schema import FiniteFleetRepairChannelsInput

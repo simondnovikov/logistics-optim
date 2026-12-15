@@ -14,13 +14,13 @@ base is the item's `unit_cost`. Each time carries its own unit;
 from __future__ import annotations
 
 import math
-from collections import Counter
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 from pydantic_core import PydanticCustomError
 
 from logistics_optim.input_paths import complete_path
-from logistics_optim.units import TimeUnit, convert_duration
+from logistics_optim.names import refuse_repeated, refuse_reserved
+from logistics_optim.units import TimeUnit, days
 
 from ..depot_multi_base_single_lru.raw_schema import BaseRawInput as _Model3BaseRawInput
 from ..depot_multi_base_single_lru.schema import DEPOT
@@ -30,8 +30,6 @@ from ..single_base_single_lru_multi_sru.raw_schema import (
     SRURawInput as _Model4SRURawInput,
 )
 from .schema import DepotMultiBaseSingleLRUMultiSRUInput
-
-_RESOLUTION_TIME_UNIT: TimeUnit = "day"
 
 
 class ItemRawInput(BaseModel):
@@ -118,44 +116,24 @@ class DepotMultiBaseSingleLRUMultiSRURawInput(BaseModel):
     @field_validator("bases")
     @classmethod
     def _base_names(cls, bases: list[BaseRawInput]) -> list[BaseRawInput]:
-        counts = Counter(base.base_name for base in bases)
-        repeated = sorted(name for name, count in counts.items() if count > 1)
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_base_name",
-                "base_name must differ between bases; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
-        if DEPOT in counts:
-            raise PydanticCustomError(
-                "reserved_base_name", "no base may be named {name}, the depot's name", {"name": DEPOT}
-            )
+        names = [base.base_name for base in bases]
+        refuse_repeated(names, "base_name", "bases")
+        refuse_reserved(names, "base_name", "base", {DEPOT: "depot"})
         return bases
 
     @field_validator("srus")
     @classmethod
     def _sru_names(cls, srus: list[SRURawInput], info: ValidationInfo) -> list[SRURawInput]:
-        counts = Counter(sru.sru_name for sru in srus)
-        repeated = sorted(name for name, count in counts.items() if count > 1)
-        if repeated:
-            raise PydanticCustomError(
-                "repeated_sru_name",
-                "sru_name must differ between SRUs; repeated: {names}",
-                {"names": ", ".join(repeated)},
-            )
-        if DEPOT in counts:
-            raise PydanticCustomError("reserved_sru_name", "no SRU may be named {name}, the depot's name", {"name": DEPOT})
+        names = [sru.sru_name for sru in srus]
+        refuse_repeated(names, "sru_name", "SRUs")
+        refuse_reserved(names, "sru_name", "SRU", {DEPOT: "depot"})
         bases = info.data.get("bases")
-        shared = sorted(set(counts) & {base.base_name for base in bases or []})
+        shared = sorted(set(names) & {base.base_name for base in bases or []})
         if shared:
             raise PydanticCustomError(
                 "sru_named_as_base", "no SRU may have a base's name; shared: {names}", {"names": ", ".join(shared)}
             )
         return srus
-
-
-def _days(value: float, unit: TimeUnit) -> float:
-    return convert_duration(value, from_unit=unit, to_unit=_RESOLUTION_TIME_UNIT)
 
 
 def resolve(raw: DepotMultiBaseSingleLRUMultiSRURawInput) -> DepotMultiBaseSingleLRUMultiSRUInput:
@@ -170,10 +148,10 @@ def resolve(raw: DepotMultiBaseSingleLRUMultiSRURawInput) -> DepotMultiBaseSingl
     base_rates = [arrival_rate_from_path(base.as_model_1(), complete_path(base, "arrival_rate")) for base in raw.bases]
     lru_rate = math.fsum(base_rates)
     sru_rates = [sru.arrival_rate_per_day(complete_path(sru, "arrival_rate"), lru_rate) for sru in raw.srus]
-    sru_times = [_days(sru.mean_repair_time, sru.mean_repair_time_unit) for sru in raw.srus]
-    mean_repair_time = _days(item.mean_repair_time, item.mean_repair_time_unit)
-    to_depot = _days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
-    to_base = _days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
+    sru_times = [days(sru.mean_repair_time, sru.mean_repair_time_unit) for sru in raw.srus]
+    mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
+    to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
+    to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
 
     fleet_pipeline = lru_rate * (to_base + to_depot + mean_repair_time) + math.fsum(
         rate * time for rate, time in zip(sru_rates, sru_times, strict=True)
