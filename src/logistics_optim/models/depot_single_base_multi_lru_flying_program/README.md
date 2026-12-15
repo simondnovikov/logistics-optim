@@ -268,8 +268,8 @@ target.
 
 ## Range, precision and checks
 
-- Up to an item's largest pipeline mean of 500 (Model 1's
-  `RAISED_PRECISION_ABOVE`), its tables are computed in doubles. At the
+- Up to an item's largest pipeline mean of 500 (`RAISED_PRECISION_ABOVE`
+  of `logistics_optim.precision`), its tables are computed in doubles. At the
   default `cost_cap` that leaves rounding residue in the last rows:
   `expected_backorders` can be slightly negative (near `-1e-13`; in the
   example it comes from the base tables at a stocked depot, Model 3's

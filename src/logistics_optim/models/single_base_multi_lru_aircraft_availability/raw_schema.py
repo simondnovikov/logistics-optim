@@ -13,7 +13,6 @@ via `logistics_optim.units`.
 from __future__ import annotations
 
 import math
-from collections import Counter
 from typing import ClassVar
 
 from pydantic import (
@@ -33,7 +32,7 @@ from logistics_optim.input_paths import (
     complete_path,
     complete_paths,
 )
-from logistics_optim.names import refuse_repeated
+from logistics_optim.names import refuse_repeated, repeated
 from logistics_optim.units import TimeUnit, days, per_day
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -155,10 +154,6 @@ class ApplicationRawInput(BaseModel):
     )
 
 
-def _repeated(names: list[str]) -> list[str]:
-    return sorted(name for name, count in Counter(names).items() if count > 1)
-
-
 def per_flying_hour(item: ItemRawInput, sheets: dict[str, list] | None = None) -> bool:
     """Whether any complete path for the item's arrival rate counts it per
     flying hour, whichever path gives the rate: the data then says that its
@@ -217,12 +212,12 @@ class AircraftAvailabilityRawInput(BaseModel):
     def _applications(
         cls, applications: list[ApplicationRawInput], info: ValidationInfo
     ) -> list[ApplicationRawInput]:
-        repeated = _repeated([f"{a.item_name} on {a.subtype_name}" for a in applications])
-        if repeated:
+        again = repeated([f"{a.item_name} on {a.subtype_name}" for a in applications])
+        if again:
             raise PydanticCustomError(
                 "repeated_application",
                 "an item may be applied to a subtype only once; repeated: {names}",
-                {"names": ", ".join(repeated)},
+                {"names": ", ".join(again)},
             )
         if "items" in info.data and "subtypes" in info.data:
             items = {item.item_name for item in info.data["items"]}

@@ -58,10 +58,11 @@ as `mtbr_hours` would be wrong.
 
 `arrival_rate_from_path(raw, path)` computes the rate, per day, from one
 complete path. `arrival_rate_columns(row, name)` gives another model's row
-with the same arrival-rate columns (Models 3 to 7) as this raw input, for
+with the same arrival-rate columns (`ARRIVAL_RATE_FIELDS`; Models 3 to 7) as this raw input, for
 that function and for `path_checks()`. `raw.path_checks()` records
 which paths were complete and which was used (`info`), plus a `warning`
-for each other path whose arrival rate is more than `PATHS_AGREE_WITHIN`
+for each other path whose arrival rate is more than
+`logistics_optim.input_paths.PATHS_AGREE_WITHIN`
 (1%) of the used value away from it, or cannot be computed at all.
 
 ### `resolve(raw)`
@@ -87,7 +88,7 @@ is an empty slot on a system of its own and at most the N systems are
 down; the expected systems down are `EBO(s) - EBO(s + N)`, for which the
 recursion is continued N stock levels past `max_stock_level`, keeping only
 the `max_stock_level + 1` values of EBO it needs, so that memory does not
-grow with N (`logistics_optim.availability.expected_backorders_beyond`,
+grow with N (`poisson_step`, `logistics_optim.availability.expected_backorders_beyond`,
 `systems_down_from_backorders`), and the column is `1 - (EBO(s) - EBO(s +
 N)) / N` (`logistics_optim.availability.share_up_availability`), in the
 recursion's arithmetic. It is in [0, 1] and above `1 - expected_backorders

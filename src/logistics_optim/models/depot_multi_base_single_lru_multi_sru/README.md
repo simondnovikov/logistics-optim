@@ -360,7 +360,8 @@ depot or of any SRU. Every pipeline distribution's recursion starts from
 its probability of zero, which is no smaller than the exponential of minus
 that mean.
 
-- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE`, Model 1's), the
+- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE` of
+  `logistics_optim.precision`), the
   whole computation runs in doubles.
 - Above 500, or with `raised_precision=True`, it runs in 50-digit decimal
   arithmetic (`DECIMAL_DIGITS`): the SRU and base tables keep their

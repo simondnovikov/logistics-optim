@@ -261,7 +261,8 @@ class TabularLayout:
         the fewest columns that complete one, each set once
         (`_worth_offering`). A path's `<sheet>.<column>` is given when
         every row of that sheet gives the column. Says nothing about a
-        sheet `from_frames` rejects for a repeated name."""
+        sheet `from_frames` rejects for a repeated name, nor about one
+        without rows that the raw input can do without."""
         frames, duplicates = _normalised(frames)
         ambiguous = {p.sheet for p in self._ambiguities(duplicates)}
         missing: dict[tuple[str, str, tuple[tuple[str, ...], ...]], list[int] | None] = {}

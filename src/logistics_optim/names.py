@@ -10,15 +10,20 @@ from collections.abc import Iterable, Mapping
 from pydantic_core import PydanticCustomError
 
 
+def repeated(names: Iterable[str]) -> list[str]:
+    """The names given more than once, sorted."""
+    return sorted(name for name, count in Counter(names).items() if count > 1)
+
+
 def refuse_repeated(names: Iterable[str], column: str, rows: str) -> None:
     """A raw input's refusal of a `column` value given on more than one of
     its `rows` ("items"), listing them."""
-    repeated = sorted(name for name, count in Counter(names).items() if count > 1)
-    if repeated:
+    again = repeated(names)
+    if again:
         raise PydanticCustomError(
             f"repeated_{column}",
             f"{column} must differ between {rows}; repeated: {{names}}",
-            {"names": ", ".join(repeated)},
+            {"names": ", ".join(again)},
         )
 
 

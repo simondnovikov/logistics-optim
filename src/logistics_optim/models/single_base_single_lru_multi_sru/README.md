@@ -256,7 +256,8 @@ each SRU's. Every pipeline distribution's recursion starts from its
 probability of zero, which is no smaller than the exponential of minus
 that mean.
 
-- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE`, Model 1's), the
+- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE` of
+  `logistics_optim.precision`), the
   whole computation runs in doubles. Deep SRU stocks, which a large
   `cost_cap` reaches, then leave rounding residue in the SRUs' summed
   backorder variance: slightly negative values, and rows where it is not

@@ -138,8 +138,10 @@ mean, ratio)`. `base_tables` builds its tables from it, and
 ### `pipeline_step(arrival_rate, pipeline, table)`
 
 A base's step past the last row of its table, P(X = k + 1) from P(X = k),
-in the table's arithmetic: (1.5) for a Poisson pipeline, (3.15) for a
-negative binomial one, zero for an empty one.
+in the table's arithmetic: (1.5) for a Poisson pipeline (`table_poisson_step`,
+Model 1's `poisson_step`), (3.15) for a negative binomial one
+(`negative_binomial_step`), zero for an empty one (`empty_step`). Models 4
+and 5 continue their tables with the same steps.
 
 ### `base_tables(params, depot_stock, depot_ebo, depot_vbo, *, raised_precision=False, levels=None)`
 
@@ -260,7 +262,8 @@ no stock at the depot. Every pipeline distribution's recursion starts from
 its probability of zero, which is no smaller than the exponential of minus
 that mean.
 
-- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE`, Model 1's), the
+- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE` of
+  `logistics_optim.precision`), the
   whole computation runs in doubles, with Model 1's and Model 2's rounding
   behaviour: at the default `cost_cap` the last rows' expected backorders
   can be slightly negative, near `-1e-15`.
