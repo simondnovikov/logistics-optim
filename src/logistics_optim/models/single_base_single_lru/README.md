@@ -86,13 +86,22 @@ product. `ValueError` when that product is not a finite number.
 
 ### `backorder_table(params, *, raised_precision=False, decimal_values=False)`
 
-Builds a table of backorder metrics (`p`, `shortage_prob`, `fill_rate`,
-`expected_backorders`, `backorder_variance`, cost) for `s =
-0..max_stock_level`, one row per stock level. Because each row `s` differs
-from row `s-1` by exactly one purchased unit, this table also *is* the
-purchase order/cumulative-cost table. With `number_of_systems` it also has
-`availability`, right after `expected_backorders`: the expected share of
-systems up. Each system has one unit of the LRU installed (at a
+Builds a table of backorder metrics (`p`, `shortage_prob`,
+`no_shortage_prob`, `expected_backorders`, `backorder_variance`, cost) for
+`s = 0..max_stock_level`, one row per stock level. Because each row `s`
+differs from row `s-1` by exactly one purchased unit, this table also *is*
+the purchase order/cumulative-cost table.
+
+`shortage_prob` is the probability that more than `s` units are in repair
+at a random moment, so that at least one system is waiting;
+`no_shortage_prob` is one minus it, the probability that no system is
+waiting (sometimes called the ready rate). It is not the fill rate, the
+share of demands that find a spare on the shelf, which needs at most
+`s - 1` units in repair: `1 - shortage_prob` of row `s - 1`, and 0 with no
+stock. At `lambda * T = 20` and `s = 20` the two are 0.559 and 0.470.
+
+With `number_of_systems` it also has `availability`, right after
+`expected_backorders`: the expected share of systems up. Each system has one unit of the LRU installed (at a
 `quantity_per_system` of 1; for more, see the range below), so a backorder
 is an empty slot on a system of its own and at most the N systems are
 down; the expected systems down are `EBO(s) - EBO(s + N)`, for which the
@@ -158,8 +167,8 @@ mean_repair_time)`.
   `shortage_prob`. Entries smaller than the error carry no meaningful
   digits, and at the default `max_stock_level` the last rows of
   `shortage_prob` and `backorder_variance` are often slightly negative, even
-  at a product of 2 (and `fill_rate` slightly above 1 at larger products,
-  such as 20); `postcheck` reports them.
+  at a product of 2 (and `no_shortage_prob` slightly above 1 at larger
+  products, such as 20); `postcheck` reports them.
 - Above 500, or with `raised_precision=True` at any product, the same
   recursion runs in `DECIMAL_DIGITS` (50) decimal digits and its results
   are rounded to doubles (`decimal_values=True` keeps the `Decimal`s); `p`
@@ -209,7 +218,7 @@ The horizon `resolve()` picks when none is given, from the product
 ### `postcheck(params, table, *, raised_precision=False)`
 
 One `warning` per column with values outside its valid range (`p`,
-`shortage_prob`, `fill_rate`, `availability` in [0, 1];
+`shortage_prob`, `no_shortage_prob`, `availability` in [0, 1];
 `expected_backorders`, `backorder_variance` at least 0), and one where
 `availability` is below `1 - expected_backorders / number_of_systems` by
 more than rounding (`logistics_optim.availability.availability_findings`),
