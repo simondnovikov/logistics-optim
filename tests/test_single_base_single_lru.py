@@ -144,16 +144,16 @@ def test_recursion_beyond_the_double_range_matches_it_in_more_digits(lam_t, s_ma
 
 
 @pytest.mark.parametrize("raised", [False, True])
-@pytest.mark.parametrize("lam_t", [1e7, 1e18, 1e19, 1e201, 1e308])
-def test_recursion_starts_at_any_finite_product(lam_t, raised):
+@pytest.mark.parametrize("lam_t", [1e7, 1e15, 1e16, 1e18, 1e19, 1e35])
+def test_recursion_starts_at_any_product_up_to_the_limit(lam_t, raised):
     check_computable(beyond_doubles(lam_t, 3))
     table = backorder_table(beyond_doubles(lam_t, 3), raised_precision=raised)
 
     assert table["p"].tolist() == [0.0] * 4
     assert table["shortage_prob"].tolist() == [1.0] * 4
     assert table["expected_backorders"].iloc[0] == lam_t
-    if lam_t < 2**53:
-        assert table["expected_backorders"].tolist() == [lam_t, lam_t - 1, lam_t - 2, lam_t - 3]
+    # beyond 2^53 these are the decimal values rounded, which a double cannot tell apart
+    assert table["expected_backorders"].tolist() == [lam_t, lam_t - 1, lam_t - 2, lam_t - 3]
 
 
 @pytest.mark.parametrize("lam_t", [20.0, 2400.0])
@@ -178,19 +178,36 @@ def test_decimal_path_does_not_depend_on_the_host_applications_decimal_settings(
 @pytest.mark.parametrize(
     "function", [backorder_table, check_computable, lambda params: precompute(None, params, raised_precision=False)]
 )
-def test_input_is_refused_where_the_product_overflows_a_double(function):
-    params = beyond_doubles(1.0, 3).model_copy(update={"arrival_rate": 1e200, "mean_repair_time": 1e200})
+@pytest.mark.parametrize(("rate", "time"), [(1.01e35, 1.0), (1e201, 1.0), (1e308, 1.0), (1e200, 1e200)])
+def test_input_is_refused_above_what_decimals_resolve(function, rate, time):
+    params = beyond_doubles(1.0, 3).model_copy(update={"arrival_rate": rate, "mean_repair_time": time})
 
-    with pytest.raises(ValueError, match="pump: arrival_rate \\* mean_repair_time = inf is beyond the range of a double"):
+    with pytest.raises(ValueError, match="pump: arrival_rate \\* mean_repair_time = .* is above 1e\\+35, where even 50-digit"):
         function(params)
 
 
-@pytest.mark.parametrize("lam_t", [0.001, 20.0, 500.0, 500.1, 709.0, 2400.0, 1e18])
-def test_precompute_records_double_precision_at_any_product(lam_t):
+@pytest.mark.parametrize("raised", [False, True])
+@pytest.mark.parametrize("lam_t", [2.0**53, 1e16, 1e35])
+def test_a_product_doubles_cannot_subtract_from_runs_in_decimals_and_says_so(lam_t, raised):
+    params = beyond_doubles(lam_t, 4).model_copy(update={"number_of_systems": 3})
+
+    (check,) = precompute(None, params, raised_precision=raised)
+    table = backorder_table(params, raised_precision=raised)
+
+    assert check.level == "warning"
+    assert check.finding.startswith(f"arrival_rate * mean_repair_time = {lam_t:g} is at least 2^53")
+    assert check.decision == "The recursion is run in 50-digit decimal arithmetic and its results rounded to doubles."
+    # every system waits: in doubles the backorders would not fall from row to row, and availability would be 1
+    assert table["availability"].tolist() == [0.0] * 5
+    assert table["shortage_prob"].tolist() == [1.0] * 5
+
+
+@pytest.mark.parametrize("lam_t", [0.001, 20.0, 500.0, 500.1, 709.0, 2400.0, 1e15])
+def test_precompute_records_double_precision_below_2_to_the_53(lam_t):
     (check,) = precompute(None, beyond_doubles(lam_t))
 
     assert (check.stage, check.item, check.level) == ("precompute", "pump", "info")
-    assert check.finding.startswith(f"arrival_rate * mean_repair_time is {lam_t:g}; ")
+    assert check.finding.startswith(f"arrival_rate * mean_repair_time is {lam_t:g}, below 2^53; ")
     assert check.decision == "The recursion is run in double precision."
 
 
@@ -210,9 +227,9 @@ def test_precompute_says_whether_decimal_values_are_kept():
     assert kept.decision == "The recursion is run in 50-digit decimal arithmetic and its results kept in it."
 
 
-@pytest.mark.parametrize("lam_t", [20.0, 499.9, 500.1, 1e6])
-def test_precision_is_raised_only_on_request(lam_t):
-    assert raised_precision_needed(beyond_doubles(lam_t)) is False
+@pytest.mark.parametrize(("lam_t", "raised"), [(20.0, False), (500.1, False), (1e6, False), (2.0**53 - 2, False), (2.0**53, True)])
+def test_precision_is_raised_on_request_and_from_2_to_the_53(lam_t, raised):
+    assert raised_precision_needed(beyond_doubles(lam_t)) is raised
     assert raised_precision_needed(beyond_doubles(lam_t), raised_precision=True)
 
 
@@ -224,9 +241,8 @@ def test_postcheck_finds_the_double_precision_residue_and_suggests_raised_precis
     checks = postcheck(params, table)
 
     assert checks and all(check.level == "warning" and check.suggests_raised_precision for check in checks)
-    if column is not None:
-        assert any(check.finding.startswith(f"{column} is outside its valid range") for check in checks)
-        assert (table[column] < 0).any()
+    assert any(check.finding.startswith(f"{column} is outside its valid range") for check in checks)
+    assert (table[column] < 0).any()
 
 
 @pytest.mark.parametrize("lam_t", [2.0, 20.0, 300.0, 2400.0])

@@ -72,24 +72,37 @@ def poisson_step(mean: Any) -> Callable[[int, Any], Any]:
     return lambda k, p_k: mean * p_k / (k + 1)
 
 
+# The recursions subtract a shortage probability, at most 1, from expected
+# backorders of about the product, which a double resolves only below 2^53;
+# `DECIMAL_DIGITS` digits resolve it to within about 1e-15 up to this product
+DOUBLES_RESOLVE_BELOW = 2.0**53
+DECIMALS_RESOLVE_UP_TO = 1e35
+
+
 def check_computable(params: SingleBaseSingleLRUInput) -> None:
-    """`ValueError` if no table can be computed for this input: where
-    arrival_rate * mean_repair_time, each finite, overflows the double
-    range. Every finite product is computable: the recursion starts from
-    log P(X = 0) = -arrival_rate * mean_repair_time, not from its
-    exponential."""
+    """`ValueError` if no table can be computed for this input: above a
+    product arrival_rate * mean_repair_time of `DECIMALS_RESOLVE_UP_TO`,
+    where even `DECIMAL_DIGITS`-digit arithmetic no longer resolves the
+    recursions' subtractions (or where the product overflows a double).
+    The probabilities themselves are representable at any product: the
+    recursion starts from log P(X = 0) = -arrival_rate * mean_repair_time,
+    not from its exponential."""
     lam_t = params.arrival_rate * params.mean_repair_time
-    if not math.isfinite(lam_t):
+    if not lam_t <= DECIMALS_RESOLVE_UP_TO:
         raise ValueError(
-            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is beyond the range of a double"
+            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is above "
+            f"{DECIMALS_RESOLVE_UP_TO:g}, where even {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
+            "probability from expected backorders of that size"
         )
 
 
 def raised_precision_needed(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> bool:
     """Whether `backorder_table` runs in `DECIMAL_DIGITS`-digit arithmetic:
-    only when asked, since its probabilities are carried as logarithms,
-    representable in doubles for every product."""
-    return raised_precision
+    when asked, or from a product of `DOUBLES_RESOLVE_BELOW` (2^53) on,
+    where a double cannot subtract a shortage probability from expected
+    backorders that large. Below it doubles hold every probability, as a
+    logarithm."""
+    return raised_precision or params.arrival_rate * params.mean_repair_time >= DOUBLES_RESOLVE_BELOW
 
 
 def precompute(
@@ -113,6 +126,20 @@ def _precision_checks(
     params: SingleBaseSingleLRUInput, *, raised_precision: bool, decimal_values: bool
 ) -> list[Check]:
     kept = "kept in it." if decimal_values else "rounded to doubles."
+    lam_t = params.arrival_rate * params.mean_repair_time
+    if lam_t >= DOUBLES_RESOLVE_BELOW:
+        return [
+            Check(
+                "precompute",
+                params.item_name,
+                f"arrival_rate * mean_repair_time = {lam_t:g} is at least 2^53 (about "
+                f"{DOUBLES_RESOLVE_BELOW:.2g}). A double cannot subtract a shortage probability, at most 1, from "
+                "expected backorders that large, so in doubles the recursion would leave them unchanged from row "
+                "to row.",
+                f"The recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results {kept}",
+                "warning",
+            )
+        ]
     if raised_precision:
         return [
             Check(
@@ -123,13 +150,12 @@ def _precision_checks(
                 "info",
             )
         ]
-    lam_t = params.arrival_rate * params.mean_repair_time
     return [
         Check(
             "precompute",
             params.item_name,
-            f"arrival_rate * mean_repair_time is {lam_t:g}; the recursion's probabilities are carried as "
-            "logarithms, which double precision represents at any product.",
+            f"arrival_rate * mean_repair_time is {lam_t:g}, below 2^53; the recursion's probabilities are carried "
+            "as logarithms, which double precision represents at any product.",
             "The recursion is run in double precision.",
             "info",
         )
@@ -182,16 +208,17 @@ def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = Fal
 # The unit of every model's `work` estimate is one row of this recursion in
 # double precision. A row of a recursion in `DECIMAL_DIGITS`-digit
 # arithmetic (the other models' own), a row of this table in it, whose
-# probability is exponentiated from its logarithm, and building the table
-# around the rows, in that unit, measured on one machine:
+# probability is exponentiated from its logarithm (a 50-digit exp takes from
+# about 15 microseconds at a logarithm of -5 to 35 at -1e18), and building the
+# table around the rows, in that unit, measured on one machine:
 DECIMAL_ROW_WORK = 5.0
-DECIMAL_TABLE_ROW_WORK = 18.0
+DECIMAL_TABLE_ROW_WORK = 27.0
 TABLE_WORK = 250.0
 # and, in doubles and in decimals, a row's availability from the systems down,
 # and a stock level the recursion is continued past the table for them, its
 # probability exponentiated from its logarithm too
 AVAILABILITY_ROW_WORK = {False: 0.5, True: 2.0}
-CONTINUED_ROW_WORK = {False: 0.25, True: 16.0}
+CONTINUED_ROW_WORK = {False: 0.25, True: 27.0}
 
 
 def as_work(count: int) -> float:
@@ -239,10 +266,11 @@ def backorder_table(
 
     P(X = s), (1.3), is carried as its logarithm, log P(X = 0) = -lambda*T
     (`log_probabilities`), and exponentiated once, for the `p` column; R, EBO and VBO follow from it by (1.7), (1.11) and (1.18). In
-    doubles, or with `raised_precision` in `DECIMAL_DIGITS`-digit
-    arithmetic, the results rounded to doubles (`precompute` records
-    which); `decimal_values` keeps them as `Decimal` instead. `ValueError`
-    only where lambda*T overflows a double (`check_computable`).
+    doubles, or with `raised_precision` or from a product of
+    `DOUBLES_RESOLVE_BELOW` on in `DECIMAL_DIGITS`-digit arithmetic, the
+    results rounded to doubles (`precompute` records which);
+    `decimal_values` keeps them as `Decimal` instead. `ValueError` above a
+    product of `DECIMALS_RESOLVE_UP_TO` (`check_computable`).
 
     With `number_of_systems` N, the recursion runs on N stock levels past
     `max_stock_level`, from the same logarithms, keeping only the EBO it

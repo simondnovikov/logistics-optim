@@ -466,7 +466,7 @@ def test_item_beyond_the_old_double_range_is_computed_in_doubles():
     (rotor,) = [check for check in precompute(None, params) if check.item == "rotor"]
 
     assert rotor.level == "info"
-    assert rotor.finding.startswith("arrival_rate * mean_repair_time is 1000; ")
+    assert rotor.finding.startswith("arrival_rate * mean_repair_time is 1000, below 2^53; ")
     assert rotor.decision == "The recursion is run in double precision."
     assert table["expected_backorders"].iloc[0] == pytest.approx(1002.0)
     bought_out = sum(item["expected_backorders"].iloc[-1] for item in item_tables(params).values())
@@ -559,11 +559,17 @@ def test_item_beyond_any_arithmetic_is_refused_by_name_before_any_table_is_compu
         raise AssertionError(f"{params.item_name} was tabulated")
 
     monkeypatch.setattr(compute, "backorder_table", computed)
-    params = with_rotor(1e200, 5)
-    params.items[1] = params.items[1].model_copy(update={"mean_repair_time": 1e200})
+    with pytest.raises(ValueError, match="rotor: .* is above 1e\\+35"):
+        function(with_rotor(1e36, 5))
 
-    with pytest.raises(ValueError, match="rotor: .* beyond the range of a double"):
-        function(params)
+
+def test_item_beyond_what_doubles_subtract_is_computed_in_decimals_and_warned_about_by_name():
+    params = with_rotor(1e16, 5)
+
+    (warning,) = [check for check in precompute(None, params) if check.level == "warning"]
+
+    assert str(warning).startswith("rotor: arrival_rate * mean_repair_time = 1e+16 is at least 2^53")
+    assert analytic_efficient_solutions(params)["expected_backorders"].iloc[0] == pytest.approx(1e16 + 2.0)
 
 
 def test_table_rows_bounds_the_table_without_computing_it(params):

@@ -49,6 +49,13 @@ def model_1(p: BaseModel) -> list[Variant]:
         ("pipeline mean 100k", p.model_copy(update={"max_stock_level": 110_000, "arrival_rate": 10_000.0}), False),
         ("raised precision", p.model_copy(update={"max_stock_level": 30_000}), True),
         ("raised precision, pipeline mean 3,000", p.model_copy(update={"max_stock_level": 4_000, "arrival_rate": 300.0}), True),
+        # in decimals from 2^53 on, where each exp of a logarithm near -1e17 takes about twice as long
+        ("decimal, pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "arrival_rate": 1e16}), False),
+        (
+            "decimal, pipeline mean 1e17, fleet of 20k",
+            p.model_copy(update={"max_stock_level": 30, "arrival_rate": 1e16, "number_of_systems": 20_000}),
+            False,
+        ),
         # the recursion run as many stock levels further as there are systems
         ("fleet of 100k", p.model_copy(update={"number_of_systems": 100_000}), False),
         ("raised precision, fleet of 20k", p.model_copy(update={"number_of_systems": 20_000}), True),
