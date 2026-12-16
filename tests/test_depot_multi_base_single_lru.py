@@ -167,8 +167,9 @@ def test_negative_binomial_table_tends_to_poisson_as_the_ratio_tends_to_one():
     )
     near = negative_binomial_table("x", 4.0, 1 + 1e-9, 1.0, 20)
 
+    # each table's double recursions leave a residue of about 1e-15 in its last rows
     for column in ("p", "shortage_prob", "expected_backorders"):
-        assert near[column].tolist() == pytest.approx(poisson[column].tolist(), rel=1e-6, abs=1e-15)
+        assert near[column].tolist() == pytest.approx(poisson[column].tolist(), rel=1e-6, abs=4e-15)
 
 
 def test_vari_metric_is_metric_when_the_depot_holds_no_stock():

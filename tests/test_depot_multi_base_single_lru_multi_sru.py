@@ -687,14 +687,14 @@ def test_table_rows_bounds_the_table_at_the_precision_it_is_computed_in(raised_p
     params = DepotMultiBaseSingleLRUMultiSRUInput(
         depot_unit_cost=1.0,
         mean_repair_time=0.3,
-        transport_time_base_to_depot=0.5,
+        transport_time_base_to_depot=0.2,
         transport_time_depot_to_base=0.1,
-        bases=[Base(base_name="b0", arrival_rate=0.3, unit_cost=0.7)],
+        bases=[Base(base_name="b0", arrival_rate=0.6, unit_cost=0.7)],
         srus=[
-            SRU(sru_name="s0", arrival_rate=0.5, mean_repair_time=1.0, unit_cost=1.0),
-            SRU(sru_name="s1", arrival_rate=0.5, mean_repair_time=0.5, unit_cost=1.0),
+            SRU(sru_name="s0", arrival_rate=1.0, mean_repair_time=0.7, unit_cost=1.0),
+            SRU(sru_name="s1", arrival_rate=0.9, mean_repair_time=1.0, unit_cost=1.0),
         ],
-        cost_cap=15.0,
+        cost_cap=18.0,
     )
 
     rows = len(analytic_efficient_curve(params, raised_precision=raised_precision))

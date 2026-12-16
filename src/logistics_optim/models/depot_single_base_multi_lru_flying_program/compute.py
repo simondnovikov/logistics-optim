@@ -574,7 +574,7 @@ def table_rows(params: Params, *, raised_precision: bool = False) -> int:
 # decimal), and each candidate split, confidence and logarithm of an item table
 BASE_TABLE_WORK = 450.0
 ROW_WORK = 2.0
-DECIMAL_ROW_WORK = 8.0
+DECIMAL_ROW_WORK = 21.0
 SPLIT_WORK = 0.5
 CONFIDENCE_WORK = 1.0
 # a 50-digit logarithm takes 4 to 80 microseconds, by its argument

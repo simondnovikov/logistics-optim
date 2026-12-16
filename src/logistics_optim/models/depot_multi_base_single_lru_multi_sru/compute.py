@@ -46,7 +46,7 @@ from ..single_base_multi_lru.compute import (
     sum_over_states,
 )
 from ..single_base_single_lru.compute import (
-    DECIMAL_ROW_WORK,
+    DECIMAL_TABLE_ROW_WORK,
     TABLE_WORK,
     as_work,
     backorder_table,
@@ -164,7 +164,7 @@ def steps_1_2_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: 
     `DEPOT_CURVE_WORK` and a depot table of at most B / c_00 + 2 rows, each
     a point of Step 2; Model 2's `sum_over_states` bounds that sum over the
     SRU solutions."""
-    row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
+    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
     srus = len(params.srus)
     point = POINT_WORK + POINT_SRU_WORK * (len(params.bases) + srus)
     workshop = workshop_input(params)
@@ -209,7 +209,7 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
         or not _steps_1_2_computed(params, _workshop_table_rows(workshop), raised_precision=raised_precision)
     ):
         return finite_or_inf(every_point)
-    row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
+    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
     bases = len(params.bases)
     columns = bases + len(params.srus)
     point = POINT_WORK + POINT_SRU_WORK * columns
@@ -243,7 +243,7 @@ def _availability_terms(
     if not params.number_of_systems:
         return 0.0, 1.0, 0.0
     bases = len(params.bases)
-    row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
+    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
     curve = bases * (TABLE_WORK + (as_work(params.number_of_systems) + 2) * row_work)
     return curve, 2.0, fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
 
@@ -255,7 +255,7 @@ def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decima
     over them for at most b / min c_0j + 3 steps, each a point. Summed
     over a depot table, b falls by c_00 a row, so that sum is quadratic in
     B."""
-    row_work = DECIMAL_ROW_WORK if in_decimal else 1.0
+    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
     bases, srus = len(params.bases), len(params.srus)
     columns = bases + srus
     point = POINT_WORK + POINT_SRU_WORK * columns
