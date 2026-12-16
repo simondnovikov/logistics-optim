@@ -92,7 +92,8 @@ def check_computable(params: SingleBaseSingleLRUInput) -> None:
     lam_t = params.arrival_rate * params.mean_repair_time
     if not lam_t <= DECIMALS_RESOLVE_UP_TO:
         raise ValueError(
-            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is above "
+            # every digit a double has, so that a product just above the limit does not print as it
+            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t!r} is above "
             f"{DECIMALS_RESOLVE_UP_TO:g}, where even {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
             "probability of 1 from expected backorders of that size"
         )
