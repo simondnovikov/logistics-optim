@@ -2,7 +2,7 @@
 name: New model
 about: Analytic implementation of one more inventory model
 title: "Model N: <short description>"
-labels: epic, dim:model
+labels: dim:model
 ---
 
 Source: <author, title, section>.
