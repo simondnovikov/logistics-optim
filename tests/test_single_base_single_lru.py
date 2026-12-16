@@ -68,6 +68,8 @@ def test_table_matches_direct_computation(params):
         assert table.loc[s, "shortage_prob"] == pytest.approx(
             direct_shortage_prob(lam_t, s), abs=1e-9
         )
+        at_most_s = sum(math.exp(-lam_t) * lam_t**k / math.factorial(k) for k in range(s + 1))
+        assert table.loc[s, "no_shortage_prob"] == pytest.approx(at_most_s, abs=1e-9)
 
 
 def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
@@ -259,7 +261,7 @@ def test_postcheck_beyond_the_default_horizon_promises_only_what_raised_precisio
 
 def test_postcheck_shows_a_value_just_above_its_bound_as_it_is():
     params = beyond_doubles(20.0)
-    finding = next(check.finding for check in postcheck(params, backorder_table(params)) if "fill_rate" in check.finding)
+    finding = next(check.finding for check in postcheck(params, backorder_table(params)) if "no_shortage_prob" in check.finding)
 
     assert "the most extreme 1.0000000000000" in finding
 
