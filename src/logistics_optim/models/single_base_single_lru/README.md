@@ -193,9 +193,13 @@ which subtract.
   double. An explicit longer table reaches entries below about `1e-43`,
   from roughly fourteen standard deviations up, which again carry no
   meaningful digits and can be slightly negative.
-- Above a product of `1e35` (`DECIMALS_RESOLVE_UP_TO`) even 50 digits
-  resolve those subtractions to no better than about `1e-15`, and
-  `ValueError` is raised before anything is tabulated.
+- Above a product of `1e49` (`DECIMALS_RESOLVE_UP_TO`, 10 to the power
+  of one less than the digits) even 50 digits cannot subtract a shortage
+  probability of 1 from expected backorders that large, and `ValueError`
+  is raised before anything is tabulated. Up to there they subtract it
+  exactly: from a product of about `2.3e18` on, every probability of a
+  table that fits in memory is 0 in decimals, and every shortage
+  probability 1.
 - The table needs several hundred bytes per stock level while it is built.
   A `max_stock_level` beyond the machine's address space fails at once
   with `MemoryError`; one that merely exceeds its memory does not, so check

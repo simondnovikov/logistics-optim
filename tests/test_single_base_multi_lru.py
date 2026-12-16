@@ -559,8 +559,8 @@ def test_item_beyond_any_arithmetic_is_refused_by_name_before_any_table_is_compu
         raise AssertionError(f"{params.item_name} was tabulated")
 
     monkeypatch.setattr(compute, "backorder_table", computed)
-    with pytest.raises(ValueError, match="rotor: .* is above 1e\\+35"):
-        function(with_rotor(1e36, 5))
+    with pytest.raises(ValueError, match="rotor: .* is above 1e\\+49"):
+        function(with_rotor(1e50, 5))
 
 
 def test_item_beyond_what_doubles_subtract_is_computed_in_decimals_and_warned_about_by_name():

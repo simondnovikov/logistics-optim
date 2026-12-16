@@ -73,10 +73,12 @@ def poisson_step(mean: Any) -> Callable[[int, Any], Any]:
 
 
 # The recursions subtract a shortage probability, at most 1, from expected
-# backorders of about the product, which a double resolves only below 2^53;
-# `DECIMAL_DIGITS` digits resolve it to within about 1e-15 up to this product
+# backorders of about the product, which a double resolves only below 2^53,
+# and `DECIMAL_DIGITS` digits up to 10^(DECIMAL_DIGITS - 1). Past about 2.3e18
+# every probability of a table that fits in memory is 0 in decimals, so the
+# shortage probabilities subtracted are exactly 1.
 DOUBLES_RESOLVE_BELOW = 2.0**53
-DECIMALS_RESOLVE_UP_TO = 1e35
+DECIMALS_RESOLVE_UP_TO = 10.0 ** (DECIMAL_DIGITS - 1)
 
 
 def check_computable(params: SingleBaseSingleLRUInput) -> None:
@@ -92,7 +94,7 @@ def check_computable(params: SingleBaseSingleLRUInput) -> None:
         raise ValueError(
             f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t:g} is above "
             f"{DECIMALS_RESOLVE_UP_TO:g}, where even {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
-            "probability from expected backorders of that size"
+            "probability of 1 from expected backorders of that size"
         )
 
 

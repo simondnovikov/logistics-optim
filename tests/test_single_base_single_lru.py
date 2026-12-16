@@ -144,7 +144,7 @@ def test_recursion_beyond_the_double_range_matches_it_in_more_digits(lam_t, s_ma
 
 
 @pytest.mark.parametrize("raised", [False, True])
-@pytest.mark.parametrize("lam_t", [1e7, 1e15, 1e16, 1e18, 1e19, 1e35])
+@pytest.mark.parametrize("lam_t", [1e7, 1e15, 1e16, 1e18, 1e19, 1e35, 1e49])
 def test_recursion_starts_at_any_product_up_to_the_limit(lam_t, raised):
     check_computable(beyond_doubles(lam_t, 3))
     table = backorder_table(beyond_doubles(lam_t, 3), raised_precision=raised)
@@ -178,16 +178,16 @@ def test_decimal_path_does_not_depend_on_the_host_applications_decimal_settings(
 @pytest.mark.parametrize(
     "function", [backorder_table, check_computable, lambda params: precompute(None, params, raised_precision=False)]
 )
-@pytest.mark.parametrize(("rate", "time"), [(1.01e35, 1.0), (1e201, 1.0), (1e308, 1.0), (1e200, 1e200)])
+@pytest.mark.parametrize(("rate", "time"), [(1.01e49, 1.0), (1e201, 1.0), (1e308, 1.0), (1e200, 1e200)])
 def test_input_is_refused_above_what_decimals_resolve(function, rate, time):
     params = beyond_doubles(1.0, 3).model_copy(update={"arrival_rate": rate, "mean_repair_time": time})
 
-    with pytest.raises(ValueError, match="pump: arrival_rate \\* mean_repair_time = .* is above 1e\\+35, where even 50-digit"):
+    with pytest.raises(ValueError, match="pump: arrival_rate \\* mean_repair_time = .* is above 1e\\+49, where even 50-digit"):
         function(params)
 
 
 @pytest.mark.parametrize("raised", [False, True])
-@pytest.mark.parametrize("lam_t", [2.0**53, 1e16, 1e35])
+@pytest.mark.parametrize("lam_t", [2.0**53, 1e16, 1e35, 1e49])
 def test_a_product_doubles_cannot_subtract_from_runs_in_decimals_and_says_so(lam_t, raised):
     params = beyond_doubles(lam_t, 4).model_copy(update={"number_of_systems": 3})
 

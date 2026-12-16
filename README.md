@@ -55,8 +55,8 @@ the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model. Measured for version 0.23.0, on a machine
 where a unit took about 1 to 1.5 microseconds (so these ratios are about
 twice what they would be at 2.5 microseconds a unit), it is about 1.2 to 4 times for Model 1
-(the most with a fleet of 100,000 in doubles; 1.4 to 2.3 in decimals,
-products near `1e17` included), up to about 9 times for Model 2, about 2.4 to 4.5 times for
+(the most with a fleet of 100,000 in doubles; about 1.3 to 2.3 in
+decimals, products near `1e18` included), up to about 9 times for Model 2, about 2.4 to 4.5 times for
 Model 3, up to about 30 times for Model 4 (3.5 to 10 on its timing inputs,
 15 on one built to leave residue, 30 at raised precision with a fleet of
 500, where a negative binomial table's decimal continuation is counted at
