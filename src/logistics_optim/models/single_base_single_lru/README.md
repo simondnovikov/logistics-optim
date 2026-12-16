@@ -149,10 +149,12 @@ is a mild limitation: the table is computed, and `precompute` records a
 `backorder_table` carries `P(X = s)` as its logarithm, from `log P(X = 0)
 = -arrival_rate * mean_repair_time`, and exponentiates it once per row for
 the `p` column (`log_probabilities`, `logistics_optim.poisson`). In doubles
-the logarithm is Loader's saddle-point form, within a few units in the
-last place of its own size at any product, so `p` keeps its relative
-precision; in decimals it is the recursion `log P(X = s + 1) = log P(X =
-s) + log(product) - log(s + 1)`. `shortage_prob`, `expected_backorders`
+the logarithm is that of the Poisson probability itself, `s log(product) -
+product - log(s!)`, evaluated by Loader's saddle-point form, within a few
+units in the last place of its own size at any product, so `p` keeps its
+relative precision; in decimals it is the logarithm of the source's
+recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
+1)`. `shortage_prob`, `expected_backorders`
 and `backorder_variance` follow from `p` by the recursions of the source,
 which subtract.
 

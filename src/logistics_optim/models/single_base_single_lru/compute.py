@@ -54,9 +54,11 @@ def _recursion(lam_t: Any, p: list) -> tuple[list, list, list]:
 
 
 def log_probabilities(lam_t: Any, s_max: int) -> Any:
-    """log P(X = s) for s = 0..s_max, X Poisson with mean `lam_t`, (1.5)
-    carried as logarithms (`logistics_optim.poisson`): a list of `Decimal`s
-    for a `Decimal` mean, otherwise an array of doubles."""
+    """log P(X = s) for s = 0..s_max, X Poisson with mean `lam_t`
+    (`logistics_optim.poisson`): for a `Decimal` mean, a list of `Decimal`s
+    by the logarithm of recursion (1.5); otherwise an array of doubles, the
+    logarithm of (1.3) itself, which keeps its relative precision where the
+    recursion's running sum of logarithms would not."""
     if isinstance(lam_t, Decimal):
         return decimal_log_poisson(lam_t, s_max + 1)
     return log_poisson(lam_t, 0, s_max + 1)
@@ -235,9 +237,8 @@ def backorder_table(
     purchase order (this is the single-item degenerate case of the general
     "which item to buy next" sequence later models will produce).
 
-    P(X = s), (1.5), is carried as its logarithm from log P(X = 0) =
-    -lambda*T (`log_probabilities`) and exponentiated once, for the `p`
-    column; R, EBO and VBO follow from it by (1.7), (1.11) and (1.18). In
+    P(X = s), (1.3), is carried as its logarithm, log P(X = 0) = -lambda*T
+    (`log_probabilities`), and exponentiated once, for the `p` column; R, EBO and VBO follow from it by (1.7), (1.11) and (1.18). In
     doubles, or with `raised_precision` in `DECIMAL_DIGITS`-digit
     arithmetic, the results rounded to doubles (`precompute` records
     which); `decimal_values` keeps them as `Decimal` instead. `ValueError`
