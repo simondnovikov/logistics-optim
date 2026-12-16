@@ -98,7 +98,8 @@ is an empty slot on a system of its own and at most the N systems are
 down; the expected systems down are `EBO(s) - EBO(s + N)`, for which the
 recursion is continued N stock levels past `max_stock_level`, keeping only
 the `max_stock_level + 1` values of EBO it needs, so that memory does not
-grow with N (`poisson_step`, `logistics_optim.availability.expected_backorders_beyond`,
+grow with N (`logistics_optim.poisson.poisson_probabilities_beyond`,
+`logistics_optim.availability.expected_backorders_beyond`,
 `systems_down_from_backorders`), and the column is `1 - (EBO(s) - EBO(s +
 N)) / N` (`logistics_optim.availability.share_up_availability`), in the
 recursion's arithmetic. It is in [0, 1] and above `1 - expected_backorders
@@ -145,35 +146,46 @@ is a mild limitation: the table is computed, and `precompute` records a
 `number_of_systems` (without it there is no availability column). With a
 `quantity_per_system` of 1, the default, nothing changes.
 
-The recursion of `backorder_table` starts from `exp(-arrival_rate *
-mean_repair_time)`.
+`backorder_table` carries `P(X = s)` as its logarithm, from `log P(X = 0)
+= -arrival_rate * mean_repair_time`, and exponentiates it once per row for
+the `p` column (`log_probabilities`, `logistics_optim.poisson`). In doubles
+the logarithm is Loader's saddle-point form, within a few units in the
+last place of its own size at any product, so `p` keeps its relative
+precision; in decimals it is the recursion `log P(X = s + 1) = log P(X =
+s) + log(product) - log(s + 1)`. `shortage_prob`, `expected_backorders`
+and `backorder_variance` follow from `p` by the recursions of the source,
+which subtract.
 
-- Up to a product of `RAISED_PRECISION_ABOVE` (500) the recursion runs in
-  doubles; its starting value stays a normal double up to about 708, and
-  the switch is made with a margin below that. The repeated subtractions
-  leave an absolute rounding error that grows with the product and with
-  `max_stock_level`: at a product of 700 and the default `max_stock_level`
-  about `1e-12` in `expected_backorders` and `3e-10` in
-  `backorder_variance`, at a product of 20 about `1e-15` in
-  `shortage_prob`. Entries smaller than the error carry no meaningful
-  digits, and at the default `max_stock_level` the last rows of
-  `shortage_prob` and `backorder_variance` are often slightly negative, even
-  at a product of 2 (and `fill_rate` slightly above 1 at larger products,
-  such as 20); `postcheck` reports them.
-- Above 500, or with `raised_precision=True` at any product, the same
-  recursion runs in `DECIMAL_DIGITS` (50) decimal digits and its results
-  are rounded to doubles (`decimal_values=True` keeps the `Decimal`s); `p`
-  is then `0.0` wherever the true value is below the double range. This is
-  slower (about a second per 150,000 stock levels) and `precompute` records
-  it. The rounding error is of the same kind, some thirty orders of
-  magnitude smaller: up to the default `max_stock_level` (ten standard
+- The recursion runs in doubles at any finite product: a probability
+  below the double range is `0.0` in `p`, its logarithm still exact. The
+  repeated subtractions leave an absolute rounding error that grows with
+  the product and with `max_stock_level`. At the default
+  `max_stock_level`, measured against the decimal path: at a product of 2
+  about `1e-16` in `shortage_prob`, `2e-15` in `expected_backorders` and
+  `5e-14` in `backorder_variance`; at 700 about `6e-16`, `1e-13` and
+  `1e-11`; at 10,000 about `2e-15`, `3e-12` and `5e-09`; at 1,000,000
+  about `9e-15`, `2e-10` and `3e-06`. Entries smaller than the error
+  carry no meaningful digits, and the last rows of `shortage_prob`,
+  `expected_backorders` or `backorder_variance`, depending on the
+  product, are often slightly negative, even at a product of 2, and
+  `fill_rate` can be slightly above 1 (at a product of 5); `postcheck`
+  reports them.
+- With `raised_precision=True` the same recursions run in
+  `DECIMAL_DIGITS` (50) decimal digits and the results are rounded to
+  doubles (`decimal_values=True` keeps the `Decimal`s). Nothing switches
+  to it by itself: up to #74 the recursion did above a product of 500,
+  because it started from `exp(-product)`, which a double cannot hold
+  beyond about 708. It is slower, about 33 microseconds a stock level (a
+  second per 30,000), most of it the exponential of each row's
+  logarithm. The rounding error is of the same kind, some thirty orders
+  of magnitude smaller: up to the default `max_stock_level` (ten standard
   deviations above the product) every entry is the correctly rounded
   double. An explicit longer table reaches entries below about `1e-43`,
   from roughly fourteen standard deviations up, which again carry no
   meaningful digits and can be slightly negative.
-- Beyond a product of about `2.3e18` the starting value is not
-  representable in that arithmetic either, and `ValueError` is raised
-  before anything is tabulated.
+- A rate and a repair time whose product overflows a double (above about
+  `1.8e308`) raise `ValueError` before anything is tabulated; every finite
+  product is computed.
 - The table needs several hundred bytes per stock level while it is built.
   A `max_stock_level` beyond the machine's address space fails at once
   with `MemoryError`; one that merely exceeds its memory does not, so check
@@ -189,17 +201,18 @@ and `precompute` call it first.
 
 ### `raised_precision_needed(params, *, raised_precision=False)`
 
-Whether `backorder_table` runs in decimal arithmetic.
+Whether `backorder_table` runs in decimal arithmetic: only when
+`raised_precision` asks for it.
 
 ### `precompute(raw, params, *, raised_precision=False, decimal_values=False)`
 
 The raw input's `path_checks()` when `raw` has them, then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), then one `Check`:
-which arithmetic the recursion runs in and why. It is a `warning` whenever
-the product is above 500, whether or not raised precision was asked for,
-and `info` otherwise. A decimal decision says the results are rounded to
-doubles, or with `decimal_values` (the caller keeps `backorder_table`'s
-`Decimal` values, as Model 2 does at raised precision) that they are kept
-in decimal.
+which arithmetic the recursion runs in and why, always `info`: doubles,
+naming the product and that the probabilities are carried as logarithms,
+or decimals when raised precision was asked for. A decimal decision says
+the results are rounded to doubles, or with `decimal_values` (the caller
+keeps `backorder_table`'s `Decimal` values, as Model 2 does at raised
+precision) that they are kept in decimal.
 
 ### `default_max_stock_level(lam_t)`
 
@@ -216,9 +229,8 @@ more than rounding (`logistics_optim.availability.availability_findings`),
 suggesting raised precision when the table was computed in doubles; one
 `info` check when every value is in range. In doubles the rows far beyond
 the mean that leave rounding residue in the other columns can also leave
-`availability` a few units in the last place above 1 (the example: 14 of
-its 76 rows, by at most `7e-16`), or below that bound where the
-recursion's residue N levels further is negative. Raised precision is said
+`availability` a few units in the last place above 1, or below that bound
+where the recursion's residue N levels further is negative. Raised precision is said
 to remove such values only up to `default_max_stock_level`, which is as
 far as it does.
 
@@ -233,8 +245,9 @@ An upper bound on the elementary steps `backorder_table` takes at that
 precision, known without running it; its unit, one row of the recursion in
 double precision, is every model's. It is `table_work(rows,
 in_decimal=...)`: `TABLE_WORK` (250) for building the table, and per row
-1, or `DECIMAL_ROW_WORK` (5) in decimal arithmetic; with
-`number_of_systems` N, `CONTINUED_ROW_WORK` (0.25, or 1 in decimals) for
+1, or `DECIMAL_TABLE_ROW_WORK` (18) in decimal arithmetic, where each
+row's probability is exponentiated from its logarithm; with
+`number_of_systems` N, `CONTINUED_ROW_WORK` (0.25, or 16 in decimals) for
 each of the N stock levels the recursion is continued, and
 `AVAILABILITY_ROW_WORK` (0.5, or 2) for each row's availability. Every
 model's `work` counts what its computation can at most do, from closed
@@ -243,7 +256,9 @@ its README), and weighs each count by a constant measured on one machine,
 where a unit took about 2.5 microseconds; so it is an upper bound on the
 run time up to those constants, not an estimate of it. A count beyond a
 float is `inf` (`as_work`), and every model's `work` gives `inf` rather
-than NaN (`finite_or_inf`).
+than NaN (`finite_or_inf`). `DECIMAL_ROW_WORK` (5) is a row of a recursion
+of plain values in decimals, which the other models' own recursions
+count.
 
 ## Plots, example, registry
 

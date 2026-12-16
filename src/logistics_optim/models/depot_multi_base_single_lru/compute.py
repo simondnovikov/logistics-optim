@@ -33,7 +33,7 @@ from ...precision import (
 )
 from ..single_base_multi_lru.compute import allocation_work, efficient_solutions
 from ..single_base_single_lru.compute import (
-    DECIMAL_ROW_WORK,
+    DECIMAL_TABLE_ROW_WORK,
     as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
@@ -93,7 +93,7 @@ def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False
     return finite_or_inf(
         table_work(top + 1, in_decimal=in_decimal)
         + (top + 1) * (CURVE_WORK + bases * BASE_WORK)
-        + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
+        + bases * base_rows * (DECIMAL_TABLE_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
         + allocation_work(base_rows + top + 1, bases, in_decimal=in_decimal)
         + base_rows * POINT_WORK
         + availability_work(params, in_decimal=in_decimal)
@@ -113,7 +113,7 @@ def availability_work(params: DepotMultiBaseSingleLRUInput, *, in_decimal: bool)
     return (
         table_work(top + 1, in_decimal=in_decimal)
         + (top + 1) * bases * BASE_WORK
-        + bases * base_rows * (DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
+        + bases * base_rows * (DECIMAL_TABLE_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
         + (top + 1) * fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
     )
 

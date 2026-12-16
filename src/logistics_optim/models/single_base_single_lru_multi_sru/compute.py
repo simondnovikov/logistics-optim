@@ -20,6 +20,7 @@ from ...availability import (
     insert_availability,
     pooled_units_checks,
     share_up_availability,
+    stepped,
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
@@ -47,7 +48,7 @@ from ..single_base_multi_lru.compute import (
 from ..single_base_single_lru.compute import (
     AVAILABILITY_ROW_WORK,
     CONTINUED_ROW_WORK,
-    DECIMAL_ROW_WORK,
+    DECIMAL_TABLE_ROW_WORK,
     TABLE_WORK,
     as_work,
     backorder_table,
@@ -149,7 +150,7 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
     solutions."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     srus = len(params.srus)
-    table_row = DECIMAL_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK
+    table_row = DECIMAL_TABLE_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK
     row = table_row + POINT_WORK + POINT_SRU_WORK * srus
     curve = CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * row
     if params.number_of_systems:
@@ -400,8 +401,7 @@ def lru_table(
             if fleet:
                 last = table.iloc[-1]
                 beyond = expected_backorders_beyond(
-                    negative_binomial_step(mean, ratio),
-                    last["p"],
+                    stepped(negative_binomial_step(mean, ratio), last["p"], max_stock_level, fleet),
                     last["shortage_prob"],
                     last["expected_backorders"],
                     max_stock_level,

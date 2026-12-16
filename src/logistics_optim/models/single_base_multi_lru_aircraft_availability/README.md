@@ -269,7 +269,7 @@ list buys by availability per dollar, so this is the cheapest of its steps.
   are computed in `Decimal`. Where one would round to 0, a subnormal or
   infinity as a double (subtypes' utilizations or application shares
   hundreds of orders of magnitude apart), the whole run is computed at
-  raised precision, as Model 1 does above its threshold, and `precompute`
+  raised precision, and `precompute`
   records it as a `warning` naming the item and subtype. Only what is
   refused at raised precision too (an item with more expected
   backorders than its slots, above) is refused. Carrying the

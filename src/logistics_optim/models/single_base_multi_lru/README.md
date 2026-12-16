@@ -88,9 +88,10 @@ own resolved `max_stock_level * unit_cost`) if omitted.
 
 Each item's own Model 1-shaped `backorder_table` (items are independent,
 so this is literally Model 1 applied per item — including its range and
-precision: an item whose `arrival_rate * mean_repair_time` exceeds 500 is
-tabulated in decimal arithmetic, and one beyond about `2.3e18` raises
-`ValueError` before any item is tabulated). With `raised_precision`, every
+precision: every item is tabulated in doubles, its probabilities carried
+as logarithms, and one whose `arrival_rate * mean_repair_time` overflows a
+double raises `ValueError` before any item is tabulated). With
+`raised_precision`, every
 item is tabulated in decimal arithmetic and its table keeps the unrounded
 `Decimal` values.
 
