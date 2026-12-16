@@ -367,7 +367,8 @@ An upper bound on the elementary steps `analytic_shopping_list` takes, in
 Model 1's unit, known without running it. Each item builds a base table for
 every depot stock 0..s_max (`BASE_TABLE_WORK`, 450 units, each), of s_max -
 s_0 + N x `quantity_per_system` + 1 rows (`ROW_WORK`, 2, or
-`DECIMAL_ROW_WORK`, 8), tries every split (`SPLIT_WORK`, 0.5) and fills N +
+`DECIMAL_ROW_WORK`, 21: a Poisson row in decimals exponentiates its
+probability's logarithm), tries every split (`SPLIT_WORK`, 0.5) and fills N +
 1 logarithms of confidences per total stock (`CONFIDENCE_WORK`, 1, plus
 `DECIMAL_LOG_WORK`, 30, in decimal: a 50-digit logarithm takes 4 to 80
 microseconds, by its argument); each step of the list costs `STEP_WORK`

@@ -360,7 +360,8 @@ One more than `max_total_stock`, computed without the table.
 An upper bound on the elementary steps `analytic_efficient_curve` takes at
 that precision, in Model 1's unit, known without running it. Each depot
 stock s_0 gives every base a table of s^max - s_0 + 1 rows
-(`NEGATIVE_BINOMIAL_ROW_WORK` (2) a row, or Model 1's `DECIMAL_ROW_WORK`)
+(`NEGATIVE_BINOMIAL_ROW_WORK` (2) a row, or Model 1's `DECIMAL_TABLE_ROW_WORK`
+(27) in decimals, where a METRIC base's table is Model 1's)
 and Model 2's allocation at most s^max - s_0 + 2 steps over them, each a
 point of the curve (`POINT_WORK`, 3), so the work grows as the square of
 s^max times the number of bases. Each depot stock also costs `CURVE_WORK`

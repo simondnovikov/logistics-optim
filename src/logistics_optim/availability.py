@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -47,23 +47,35 @@ def share_up_availability(systems_down: pd.Series, number_of_systems: int) -> pd
 
 
 def expected_backorders_beyond(
-    next_p: Callable[[int, object], object], p: object, r: object, ebo: object, stock: int, number_of_systems: int
+    probabilities: Iterable, r: object, ebo: object, stock: int, number_of_systems: int
 ) -> list:
     """EBO at stock levels max(stock + 1, N)..stock + N, continuing a
     backorder table's recursions from its last row, `stock`, with that
-    row's P(X = stock) `p`, P(X > stock) `r` and EBO `ebo`: P(X = k + 1) is
-    `next_p(k, P(X = k))`, the table's own step, then R and EBO as in Model
-    1's recursions. Only the levels `systems_down_from_backorders` reads are
-    kept, so memory does not grow with N. In the arithmetic of the values
-    (in the active decimal context for `Decimal`s)."""
+    row's P(X > stock) `r` and EBO `ebo`: `probabilities` gives P(X = k)
+    for k = stock + 1..stock + N, one at a time (`stepped`, or for a
+    Poisson pipeline `logistics_optim.poisson.poisson_probabilities_beyond`),
+    and R and EBO follow as in Model 1's recursions. Only the levels
+    `systems_down_from_backorders` reads are kept, so memory does not grow
+    with N. In the arithmetic of the values (in the active decimal context
+    for `Decimal`s)."""
     keep_from = max(stock + 1, number_of_systems)
     kept = []
-    for k in range(stock, stock + number_of_systems):
-        p = next_p(k, p)
+    for k, p in zip(range(stock, stock + number_of_systems), probabilities, strict=False):
         ebo, r = ebo - r, r - p
         if k + 1 >= keep_from:
             kept.append(ebo)
+    if len(kept) != stock + number_of_systems - keep_from + 1:
+        raise ValueError(f"expected_backorders_beyond: fewer than {number_of_systems} probabilities")
     return kept
+
+
+def stepped(next_p: Callable[[int, object], object], p: object, stock: int, count: int) -> Iterator:
+    """P(X = k) for k = stock + 1..stock + count, one at a time, from P(X =
+    stock) `p` by a table's own step, `next_p(k, P(X = k))` giving P(X =
+    k + 1)."""
+    for k in range(stock, stock + count):
+        p = next_p(k, p)
+        yield p
 
 
 def systems_down_from_backorders(expected_backorders: Sequence, beyond: Sequence, number_of_systems: int) -> list:
@@ -153,7 +165,11 @@ def fleet_systems_down(
         last = table.iloc[-1]
         top = len(table) - 1
         beyond = expected_backorders_beyond(
-            steps[name], last["p"], last["shortage_prob"], last["expected_backorders"], top, number_of_systems
+            stepped(steps[name], last["p"], top, number_of_systems),
+            last["shortage_prob"],
+            last["expected_backorders"],
+            top,
+            number_of_systems,
         )
         down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, number_of_systems)
         return [down[int(level)] for level in levels[:, 0]]
