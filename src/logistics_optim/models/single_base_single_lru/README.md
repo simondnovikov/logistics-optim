@@ -179,7 +179,8 @@ which subtract.
   because it started from `exp(-product)`, which a double cannot hold
   beyond about 708. It is slower, about 33 microseconds a stock level (a
   second per 30,000), most of it the exponential of each row's
-  logarithm. The rounding error is of the same kind, some thirty orders
+  logarithm, and so is each of the N levels the recursion is continued
+  for `availability` (a fleet of 20,000: 0.65 seconds). The rounding error is of the same kind, some thirty orders
   of magnitude smaller: up to the default `max_stock_level` (ten standard
   deviations above the product) every entry is the correctly rounded
   double. An explicit longer table reaches entries below about `1e-43`,

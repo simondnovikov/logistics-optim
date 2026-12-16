@@ -52,22 +52,24 @@ inputs built to be slow) runs took up to about 4 microseconds per unit,
 and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model: about 1 to 2 times for Models 1, 3 and 6
-(with a fleet whose availability takes most of the run, about 2.6 times
-for Model 1 at 20,000 to 100,000 systems and 2.2 for Model 3 at 400), up
-to about 6 times for Model 2, up to about 15 times for Model 4 (2.3 to 5.6
-on its timing inputs, all with a fleet, 8 on one built to leave residue),
-about 1 to 4.5 times for Model 7 (about 0.6 for large fleets with many base
-channels and few spares), about 0.8 to 24 times for Model 8 (both ends at
-raised precision: the least with many applications at 1 level), about 1.4 to
-5 times for Model 9 (long flying programs, many items and decimal items
-included), and for Model 5 about 2.4 to 6 times on its
-timing inputs, all with a fleet of 36 to 300 (0.55 in that separate
-measurement), where its `work` computes those two steps (usually taking
-under a quarter of the run, at worst about all of it), and 32 to 240
-times on the two timing inputs where it does not, both with a fleet of
-36 (29 and 149 without one: the availability's cost is counted at every
-point Step 3 could reach). It is `inf` for an input too
+bound is depends on the model. Measured for version 0.23.0, on a machine
+where a unit took about 1 to 1.5 microseconds (so these ratios are about
+twice what they would be at 2.5 microseconds a unit), it is about 1.2 to 4 times for Model 1
+(the most with a fleet of 100,000 in doubles; 1.2 to 1.6 at raised
+precision), up to about 9 times for Model 2, about 2.4 to 4.5 times for
+Model 3, up to about 30 times for Model 4 (3.5 to 10 on its timing inputs,
+15 on one built to leave residue, 30 at raised precision with a fleet of
+500, where a negative binomial table's decimal continuation is counted at
+the cost of a Poisson one), about 4 to 16 times for Model 9 (the most for
+deep items at raised precision), and for Model 5 about 3.8 to 12 times on
+its timing inputs, where its `work` computes those two steps (usually
+taking under a quarter of the run, at worst about all of it), and 53 and
+350 times on the two timing inputs where it does not (the availability's
+cost is counted at every point Step 3 could reach). Measured earlier, at
+2.5 microseconds a unit: about 1 to 2 times for Model 6, about 1 to 4.5
+times for Model 7 (about 0.6 for large fleets with many base channels and
+few spares), and about 0.8 to 24 times for Model 8 (both ends at raised
+precision: the least with many applications at 1 level). It is `inf` for an input too
 large to count in a float, never NaN.
 
 Model 8's `work` bounds its `precompute` and `postcheck` as well as its
