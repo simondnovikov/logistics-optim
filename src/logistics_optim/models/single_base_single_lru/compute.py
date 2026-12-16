@@ -32,7 +32,7 @@ from .schema import SingleBaseSingleLRUInput
 _BOUNDS: dict[str, tuple[float | None, float | None]] = {
     "p": (0.0, 1.0),
     "shortage_prob": (0.0, 1.0),
-    "fill_rate": (0.0, 1.0),
+    "no_shortage_prob": (0.0, 1.0),
     "expected_backorders": (0.0, None),
     "backorder_variance": (0.0, None),
 }
@@ -296,8 +296,8 @@ def backorder_table(
             log_p = log_probabilities(lam_t, s_max)
             p = np.exp(log_p).tolist()
         r, ebo, vbo = _recursion(lam_t, p)
-        fill = [1 - x for x in r]
-        columns = [p, r, fill, ebo, vbo]
+        no_shortage = [1 - x for x in r]
+        columns = [p, r, no_shortage, ebo, vbo]
         if fleet:
             # (1.5) continued past the table from its logarithms, for EBO(s + N)
             probabilities = poisson_probabilities_beyond(lam_t, log_p[-1], s_max, fleet)
@@ -310,7 +310,7 @@ def backorder_table(
 
 
 def _table(
-    params: SingleBaseSingleLRUInput, p: list, r: list, fill: list, ebo: list, vbo: list, availability: list | None = None
+    params: SingleBaseSingleLRUInput, p: list, r: list, no_shortage: list, ebo: list, vbo: list, availability: list | None = None
 ) -> pd.DataFrame:
     s_max = params.max_stock_level
     stock_level = pd.RangeIndex(s_max + 1, name="stock_level")
@@ -319,7 +319,7 @@ def _table(
             "item": params.item_name,
             "p": p,
             "shortage_prob": r,
-            "fill_rate": fill,
+            "no_shortage_prob": no_shortage,
             "expected_backorders": ebo,
             "backorder_variance": vbo,
             "unit_cost": params.unit_cost,

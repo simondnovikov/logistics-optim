@@ -52,7 +52,7 @@ inputs built to be slow) runs took up to about 4 microseconds per unit,
 and up to about 4.6 in a separate measurement of Model 5 with many cheap
 bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model. Measured for version 0.23.0, on a machine
+bound is depends on the model. Measured for version 0.24.0, on a machine
 where a unit took about 1 to 1.5 microseconds (so these ratios are about
 twice what they would be at 2.5 microseconds a unit), it is about 1.2 to 4 times for Model 1
 (the most with a fleet of 100,000 in doubles; about 1.3 to 2.3 in
