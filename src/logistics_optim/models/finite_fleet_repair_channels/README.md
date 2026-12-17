@@ -187,7 +187,11 @@ depot channels, then that with B for each number of base channels and each
   natural logarithm and each sum is taken as its largest term times a sum
   of ratios (log-sum-exp), so no term over- or underflows at any fleet
   size, where plain doubles would. The results agree with 50-digit decimal
-  arithmetic to about 13 significant digits at a fleet of 400.
+  arithmetic to about 13 significant digits at fleets of 400 and 1,000.
+  Every sum is of positive terms, the source's probabilities and the
+  backorders they give, and none is subtracted from a larger value, so the
+  expected backorders keep those digits however small they are (the
+  example's go down to `2e-21`).
 - The sums run in blocks of at most `BLOCK_SIZE` (1,000,000) terms, so
   memory grows with `M + max_stock_level` (and the size of the box), not
   with its square: a box of 2,501 stock levels with one channel each took

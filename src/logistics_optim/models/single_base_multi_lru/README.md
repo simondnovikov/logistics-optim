@@ -106,13 +106,15 @@ quotient), `cumulative_cost`, `expected_backorders`, and one
 `availability` right after `expected_backorders` (`step_availability`),
 which the allocation itself does not read. Models 3 to 5 call it over
 their bases' or SRUs' tables without `number_of_systems`.
-`expected_backorders` is accumulated step by step from the items' total
-(Step 2), in the arithmetic of the tables' values. From double tables it
-carries a rounding error that grows with that total and with the number of
-items (up to about `2e-12` for a total near 1000, `1e-10` near 20000) and
-can end slightly below zero; from the `Decimal` tables of
-`item_tables(raised_precision=True)` it is kept in 50 digits. The returned
-table holds doubles either way.
+`expected_backorders` is the items' own expected backorders at the step's
+stock levels, added up afresh at every step, (2.2), not the running total
+of Step 2: that one subtracts a shortage probability a step and keeps the
+rounding of its first values, so that far down the list it has no correct
+digit and can end below zero. From double tables the sum is rounded once
+(`logistics_optim.precision.rounded_sum`), so it is within a few units in
+the last place of the tables' own precision and never goes up; from the
+`Decimal` tables of `item_tables(raised_precision=True)` it is taken in 50
+digits. The returned table holds doubles either way.
 
 ### `step_availability(item_tables, table, number_of_systems)`
 
@@ -189,20 +191,20 @@ Each item's range and precision are Model 1's (`item_tables` above).
 
 Every item's Model 1 checks, starting with the item's input path checks
 (at raised precision with `decimal_values`, since the item tables keep
-their `Decimal` values), then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`) for each item, then one for the running total; raises Model 1's
+their `Decimal` values), then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`) for each item, then one for the total; raises Model 1's
 `ValueError` for an item beyond its range, like `item_tables` does.
 
 ### `postcheck(params, table, *, raised_precision=False)`
 
-A `warning` for each sign of double rounding residue: a running total of
+A `warning` for each value that rounding alone could give: a total of
 `expected_backorders` below zero or going up, a negative `marginal_value`
 (the paper's quotients are positive), an `availability` outside [0, 1]
-(above 1 where an item's expected backorders came out below zero). It
-suggests raised precision when the tables were computed in doubles; at
-raised precision the findings are still `warning`s, without that
-suggestion. With none of these findings it gives one `info` check. It does not see a running total that is wrong but still
-positive: at the default lengths it can end near `1e-13` where the true
-value is far smaller. When `availability` is NaN at some steps (see
+(above 1 where an item's expected backorders came out below zero). In
+doubles the tables and the total leave none on the inputs measured (700
+random ones); a finding there suggests raised precision. At raised
+precision, far past the items' default `max_stock_level`, the tables'
+recursions leave some, and the finding says that doubles resolve them.
+With none of these findings it gives one `info` check. When `availability` is NaN at some steps (see
 `step_availability`), one more `warning` says at how many.
 
 ### `table_rows(params, *, raised_precision=False)`
@@ -218,10 +220,10 @@ An upper bound on the elementary steps `analytic_efficient_solutions`
 takes, in Model 1's unit, known without running it: `RUN_WORK` (1,000),
 Model 1's `tables_work` for the items' tables (each distinct pipeline
 once), and `allocation_work(steps, items,
-in_decimal=...)` for the allocation: `STEP_WORK` (5) a step and
-`QUOTIENT_WORK` (5.5), or `DECIMAL_QUOTIENT_WORK` (6) with `Decimal`
-tables, per item and step, as every step forms the quotient of every item
-in play and writes every item's stock.
+in_decimal=...)` for the allocation: `STEP_WORK` (3) a step and
+`QUOTIENT_WORK` (0.5), or `DECIMAL_QUOTIENT_WORK` (0.6) with `Decimal`
+tables, per item and step, as every step compares the quotients of the
+items, adds up their expected backorders and writes every item's stock.
 
 - `allocation_steps(costs, levels, cost_cap)` bounds the steps. Each step
   buys one unit, and every step but the last ends below the cap, so there

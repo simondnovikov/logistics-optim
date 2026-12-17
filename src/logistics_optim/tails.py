@@ -10,9 +10,10 @@ near that of its first rows while the values it is subtracted from fall,
 and far beyond the mean it has no correct digit left.
 
 Every sum is of the probabilities P(X = k) themselves, each exponentiated
-from its logarithm (for a Poisson pipeline Loader's form,
-`logistics_optim.poisson.log_poisson`, within a few units in the last
-place of its own size), and runs over whichever side of the mean has the
+from its logarithm (Loader's form, for a Poisson pipeline
+`logistics_optim.poisson.log_poisson` and for a negative binomial one
+`logistics_optim.negative_binomial.log_negative_binomial`, within a few
+units in the last place of its own size), and runs over whichever side of the mean has the
 small terms, so that every term added is positive and each sum grows from
 its small end:
 
@@ -29,6 +30,11 @@ its small end:
   EBO(s) = mean - s + A(s), VBO(s) = Var(X) - E[Z^2] - 2 (mean - s) A(s)
   - A(s)^2, where the subtracted terms are small next to Var(X), and R(s)
   = 1 - F(s). The developer allowed this form below the mean (#89).
+
+A negative binomial's mean can lie far out in its right tail (its mass near
+0 and a few large values), where 1 - F would cancel: its rows are split one
+standard deviation below the mean instead of at it, where F is at most 1/2
+(Cantelli).
 
 The probabilities are taken `CHUNK` stock levels at a time, each sum
 carried from one chunk to the next, so that memory grows with the rows
@@ -48,6 +54,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .negative_binomial import log_negative_binomial
 from .poisson import log_poisson
 
 # stock levels whose probabilities are held at once
@@ -73,6 +80,11 @@ class Moments(NamedTuple):
 # log(1 + u) - u >= u^2 / (2 (1 + u / 3)), and P(X <= mean - t) <=
 # exp(-t^2 / (2 mean))
 _LOG_ZERO = 750.0
+# below it a double starts to lose digits (the smallest normal one is 2e-308)
+_SMALLEST_PRECISE = 1e-290
+# and how far P(X = k) has to fall past the rows before the tail beyond adds
+# nothing to them: 2^-66, and the bound's other factors (`_right_end`)
+_LOG_NEGLIGIBLE = 110.0
 
 
 def _poisson_reach(mean: float) -> int:
@@ -100,17 +112,73 @@ def poisson_backorder_moments(mean: float, start: int, stop: int) -> Moments:
         stop,
         lowest=max(0, math.floor(mean) - _poisson_reach(mean)),
         zero_from=_poisson_zero_from(mean),
+        right_from=_poisson_right_from(mean),
         # P(X = k + 1) / P(X = k) = mean / (k + 1), falling with k
         ratio_from=lambda k: mean / (k + 1),
     )
 
 
-def _split(mean: float, start: float, stop: float) -> float:
-    """The first of rows start..stop-1 summed from the right: those above
-    the mean, and every row of a mean below 1, where row 0's R(0) = 1 -
-    P(X <= 0) would cancel."""
-    first = math.floor(mean) + 1 if mean >= 1 else 0
-    return min(max(first, start), stop)
+def negative_binomial_backorder_moments(mean: float, excess: float, start: int, stop: int) -> Moments:
+    """`poisson_backorder_moments` for a negative binomial X with this
+    finite, non-negative mean and `excess` V - 1, its variance-to-mean
+    ratio V less 1; the Poisson's own where the excess is at most 0 or the
+    mean 0."""
+    if excess <= 0 or mean == 0:
+        return poisson_backorder_moments(mean, start, stop)
+    mean, excess = float(mean), float(excess)
+    ratio = 1 + excess
+    # P(X = k + 1) / P(X = k) = (mean + (V - 1) k) / (V (k + 1)) approaches (V - 1) / V from one side
+    limit = excess / ratio
+    return backorder_moments(
+        lambda first, end: log_negative_binomial(mean, excess, first, end),
+        mean,
+        mean * ratio,
+        start,
+        stop,
+        lowest=max(0, math.floor(mean) - _negative_binomial_reach(mean, ratio)),
+        zero_from=_negative_binomial_zero_from(mean, ratio, _LOG_ZERO),
+        settled_from=_negative_binomial_settled_from(mean, ratio, stop),
+        right_from=_negative_binomial_right_from(mean, ratio),
+        ratio_from=lambda k: np.maximum((mean + excess * k) / (ratio * (k + 1)), limit),
+    )
+
+
+def _negative_binomial_reach(mean: float, ratio: float) -> int:
+    """`_poisson_reach` with the variance mean V: P(X <= mean - t) <=
+    exp(-t^2 / (2 mean V)), as tilting X down only lowers its variance."""
+    return math.ceil(math.sqrt(2 * _LOG_ZERO) * math.sqrt(mean) * math.sqrt(ratio)) + 2
+
+
+def _negative_binomial_zero_from(mean: float, ratio: float, log_below: float) -> int:
+    """A stock level from which P(X > s) is below exp(-`log_below`). X's
+    cumulants are n sum_j (j - 1)! S(m, j) (V - 1)^j, S(m, j) the Stirling
+    numbers of the second kind, at most m! / 2 times the variance v = mean
+    V times V^(m - 2), so X is sub-gamma with scale V: P(X >= mean + t) <=
+    exp(-t^2 / (2 (v + V t))), which is exp(-L) at t = L V + sqrt(L^2 V^2 +
+    2 L v)."""
+    spread = log_below * ratio
+    root = math.hypot(spread, math.sqrt(2 * log_below) * math.sqrt(mean) * math.sqrt(ratio))
+    return math.ceil(mean + spread + root) + 1
+
+
+def _negative_binomial_settled_from(mean: float, ratio: float, stop: int) -> int:
+    """A level by which the tail past row `stop` adds nothing to the rows
+    (`_right_end`), within which that is looked for: as far past `stop`, or
+    the mean, as P(X > s) takes to fall by exp(-`_LOG_NEGLIGIBLE`)."""
+    fall = _negative_binomial_zero_from(mean, ratio, _LOG_NEGLIGIBLE) - math.floor(mean)
+    return max(stop, math.floor(mean)) + fall
+
+
+def _poisson_right_from(mean: float) -> int:
+    """The first row summed from the right: the first above the mean, or
+    every row of a mean below 1, where row 0's R(0) = 1 - P(X <= 0) would
+    cancel."""
+    return math.floor(mean) + 1 if mean >= 1 else 0
+
+
+def _negative_binomial_right_from(mean: float, ratio: float) -> int:
+    """The same, one standard deviation lower (module docstring)."""
+    return max(0, math.floor(mean - math.sqrt(mean) * math.sqrt(ratio)) + 1)
 
 
 def poisson_levels_read(mean: float, start: float, stop: float) -> float:
@@ -119,7 +187,7 @@ def poisson_levels_read(mean: float, start: float, stop: float) -> float:
     evaluating them, for `work`: its rows, and the levels below them that
     the left sums start from and above them up to where the right sums
     start."""
-    split = _split(mean, start, stop)
+    split = min(max(_poisson_right_from(mean), start), stop)
     levels = stop - start
     if start < split:
         lowest = min(max(math.floor(mean) - _poisson_reach(mean), 0), split)
@@ -127,6 +195,35 @@ def poisson_levels_read(mean: float, start: float, stop: float) -> float:
     if split < stop:
         levels += max(0, _poisson_zero_from(mean) - stop)
     return float(levels)
+
+
+def levels_beyond(
+    mean: float, ratio: float, rows: float, *, least_mean: float = 0.0, from_zero: bool = True
+) -> float:
+    """At most the stock levels beyond its own rows whose probabilities a
+    table evaluates, for `work`: for any last row up to `rows`, any mean
+    from `least_mean` up to `mean` and any variance-to-mean ratio from 1
+    (the Poisson) up to `ratio`, known without evaluating them.
+
+    The tail is read only where some row is summed from the right, which
+    the rows of a table far below its mean are not, from the last row, at
+    least a standard deviation below the mean, to where it is zero or
+    negligible (`_negative_binomial_settled_from`). A table whose rows do
+    not start at 0 (`from_zero`) also reads the levels below them from
+    where P(X <= k) is a double. Where that and the rows are more than
+    `CHUNK`, they count up to three times, as the search for the place
+    doubles its probes and the sums read the levels again."""
+    if not (math.isfinite(mean) and math.isfinite(ratio) and math.isfinite(least_mean)):
+        return math.inf
+    beyond = 0.0
+    # both levels below the mean rise with it where they are positive; a mean just above 0 has the first at 0
+    if rows > (_negative_binomial_right_from(least_mean, ratio) if least_mean >= 1 else 0):
+        last = max(_poisson_zero_from(mean), _negative_binomial_zero_from(mean, ratio, _LOG_NEGLIGIBLE))
+        beyond = last - math.floor(mean) + math.sqrt(mean) * math.sqrt(ratio) + 1
+    if not from_zero:
+        lowest = max(0, math.floor(least_mean) - _negative_binomial_reach(least_mean, ratio))
+        beyond += min(_negative_binomial_reach(mean, ratio), max(0.0, rows - lowest))
+    return beyond if rows + beyond <= CHUNK else 3 * beyond
 
 
 def backorder_moments(
@@ -138,27 +235,32 @@ def backorder_moments(
     *,
     lowest: int,
     zero_from: int,
+    right_from: int,
     ratio_from: Callable[[np.ndarray], np.ndarray],
+    settled_from: int | None = None,
 ) -> Moments:
     """R(s), EBO(s), VBO(s) and P(X <= s) for s = start..stop-1 of a
     distribution on the integers from 0 with this mean and variance, from
     its `log_pmf(first, end)`, log P(X = k) for k = first..end-1 (module
     docstring). Below `lowest`, P(X <= k) is zero in doubles, and from
-    `zero_from` on, P(X > k) is; `ratio_from(k)` bounds P(X = j + 1) / P(X
-    = j) for every j >= k."""
-    split = _split(mean, start, stop)
-    # the levels the sums read: from `lowest` for rows below the mean, up to `zero_from` for rows above it
+    `zero_from` on, P(X > k) is; the rows from `right_from` on are summed
+    from the right; `ratio_from(k)` bounds P(X = j + 1) / P(X = j) for
+    every j >= k. `settled_from`, where the tail is expected to add nothing
+    to the rows any more, only saves evaluations: the probabilities up to it
+    are taken at once, where they are at most `CHUNK`."""
+    split = min(max(right_from, start), stop)
+    # the levels the sums read: from `lowest` for rows summed from the left, up to `zero_from` for the others
     low = min(max(lowest, 0), split) if start < split else split
-    high = zero_from if split < stop else split
+    high = min(zero_from, settled_from or zero_from) if split < stop else split
     if 0 < high - low <= CHUNK:
         # few enough to take every probability at once: one evaluation, sliced
-        held = log_pmf(low, high)
-        log_pmf = lambda first, end: held[first - low : end - low]
+        held, evaluate = log_pmf(low, high), log_pmf
+        log_pmf = lambda first, end: held[first - low : end - low] if end <= high else evaluate(first, end)
     parts = []
     if start < split:
         parts.append(_from_left(log_pmf, mean, variance, start, split, lowest))
     if split < stop:
-        parts.append(_from_right(log_pmf, split, stop, _right_end(log_pmf, split, stop, zero_from, ratio_from)))
+        parts.append(_from_right(log_pmf, split, stop, _right_end(log_pmf, split, stop, zero_from, ratio_from, high)))
     moments = parts[0] if len(parts) == 1 else Moments(*(np.concatenate(c) for c in zip(*parts, strict=True)))
     if start == 0:
         # (1.8): with no stock every unit in the pipeline is a backorder, EBO(0) the mean and VBO(0) the
@@ -210,6 +312,7 @@ def _right_end(
     stop: int,
     zero_from: int,
     ratio_from: Callable[[np.ndarray], np.ndarray],
+    held_to: int,
 ) -> int:
     """Where the right sums of rows start..stop-1 may start: the first
     level K from `stop` on where what the tail beyond it adds to any row's
@@ -217,7 +320,8 @@ def _right_end(
     `zero_from`. With rho = `ratio_from(K)` below 1, the probabilities from
     K on are at most P(X = K) rho^i, so the tail adds at most about (K -
     start + 1)^2 P(X = K) / (1 - rho)^3 to a row, whose value is at least
-    P(X = stop)."""
+    P(X = stop). No probe crosses `held_to`, up to which the probabilities
+    may be held already."""
     if stop >= zero_from:
         return zero_from
     (log_stop,) = log_pmf(stop, stop + 1)
@@ -226,7 +330,7 @@ def _right_end(
     target = log_stop - 66 * math.log(2)
     first, step = stop, 64
     while first < zero_from:
-        end = min(first + step, zero_from)
+        end = min(first + step, zero_from, held_to if first < held_to else zero_from)
         k = np.arange(first, end, dtype=float)
         rho = np.minimum(ratio_from(k), 1.0)
         with np.errstate(divide="ignore"):
@@ -268,6 +372,21 @@ def _from_right(log_pmf: Callable[[int, int], np.ndarray], start: int, stop: int
     else:
         p, r, ebo, second = (np.zeros(rows) for _ in range(4))
     return Moments(p, r, ebo, second - ebo * ebo, 1 - r, np.full(rows, np.nan))
+
+
+def log_at_most(mean: float, excess: float, moments: Moments) -> np.ndarray:
+    """log P(X <= s) for every row s of `moments`, the
+    `negative_binomial_backorder_moments` of this mean and excess from row
+    0 on: log(1 - R(s)) from R(s) where that is the smaller of the two, log
+    F(s) where F(s) is, and where F(s) is below the range of a double the
+    logarithm of the same sum, from the logarithms of its terms."""
+    with np.errstate(divide="ignore"):
+        log = np.where(moments.r < 0.5, np.log1p(-moments.r), np.log(moments.at_most))
+    # F rises with s: the rows below the range come first
+    tiny = int(np.count_nonzero(moments.at_most < _SMALLEST_PRECISE))
+    if tiny:
+        log[:tiny] = np.logaddexp.accumulate(log_negative_binomial(mean, excess, 0, tiny))
+    return log
 
 
 def share_up(table: Moments, beyond: Moments, number_of_systems: int) -> np.ndarray:

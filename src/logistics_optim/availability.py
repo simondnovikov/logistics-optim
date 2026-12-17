@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -19,6 +19,9 @@ import numpy as np
 import pandas as pd
 
 from .checks import Check, out_of_range
+from .negative_binomial import decimal_probabilities_beyond
+from .poisson import decimal_expm1, decimal_log1p
+from .tails import negative_binomial_backorder_moments, share_up
 
 # availability may fall below its bound 1 - EBO / N by this many units in the last place of 1
 ROUNDING_ULPS = 64
@@ -52,9 +55,9 @@ def expected_backorders_beyond(
     """EBO at stock levels max(stock + 1, N)..stock + N, continuing a
     backorder table's recursions from its last row, `stock`, with that
     row's P(X > stock) `r` and EBO `ebo`: `probabilities` gives P(X = k)
-    for k = stock + 1..stock + N, one at a time (`stepped`, or for a
-    Poisson pipeline `logistics_optim.poisson.poisson_probabilities_beyond`),
-    and R and EBO follow as in Model 1's recursions. Only the levels
+    for k = stock + 1..stock + N, one at a time
+    (`logistics_optim.poisson.poisson_probabilities_beyond`,
+    `logistics_optim.negative_binomial.decimal_probabilities_beyond`), and R and EBO follow as in Model 1's recursions. Only the levels
     `systems_down_from_backorders` reads are kept, so memory does not grow
     with N. In the arithmetic of the values (in the active decimal context
     for `Decimal`s)."""
@@ -69,15 +72,6 @@ def expected_backorders_beyond(
     return kept
 
 
-def stepped(next_p: Callable[[int, object], object], p: object, stock: int, count: int) -> Iterator:
-    """P(X = k) for k = stock + 1..stock + count, one at a time, from P(X =
-    stock) `p` by a table's own step, `next_p(k, P(X = k))` giving P(X =
-    k + 1)."""
-    for k in range(stock, stock + count):
-        p = next_p(k, p)
-        yield p
-
-
 def systems_down_from_backorders(expected_backorders: Sequence, beyond: Sequence, number_of_systems: int) -> list:
     """E[min(B(s), N)] for every stock level s of one pipeline's backorder
     table, B(s) = (X - s)+ for the number X in the pipeline: EBO(s) -
@@ -90,13 +84,86 @@ def systems_down_from_backorders(expected_backorders: Sequence, beyond: Sequence
     return [low - high for low, high in zip(ebo, shifted, strict=True)]
 
 
+# a pipeline's distribution: its mean and its excess, the variance-to-mean
+# ratio less 1, negative binomial above an excess of 0 and Poisson at 0; a
+# mean of 0 is an empty one
+Distribution = tuple[Any, Any]
+
+
+def _largest_stock(stock: pd.DataFrame, names: Iterable[str]) -> tuple[np.ndarray, list[int]]:
+    levels = stock[[f"stock_level_{name}" for name in names]].to_numpy(dtype=int)
+    return levels, levels.max(axis=0).tolist()
+
+
+def fleet_systems(
+    distributions: Mapping[str, Distribution], stock: pd.DataFrame, number_of_systems: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """E[min(B, N)], the expected systems down, and 1 - E[min(B, N)] / N,
+    the expected share up, for each row of `stock`, in doubles: B is the
+    backorders at every site added up, each site's B_j = (X_j - s_j)+ for
+    its pipeline X_j (`distributions`, as doubles) at its stock s_j (column
+    `stock_level_<name>`), the sites taken as independent.
+
+    With one site they are EBO(s) - EBO(s + N) and
+    `logistics_optim.tails.share_up`, which reads only the levels of the
+    stocks and the N above them, so memory does not grow with N. With
+    several, P(B = k) for k below N is the convolution of the sites'
+    P(B_j = k) (P(X_j <= s_j) at 0, P(X_j = s_j + k) above), cut at N - 1
+    after each site, which leaves those entries exact, and P(B >= N) adds
+    up with them, sum_k P(A = k) P(B_j >= N - k) for the sites A before.
+    Then E[min(B, N)] = sum_k k P(B = k) + N P(B >= N), and the share up is
+    sum_k (1 - k / N) P(B = k): every term is a probability from its own
+    definition and none is subtracted, so that the smaller of the two
+    keeps its relative precision."""
+    levels, tops = _largest_stock(stock, distributions)
+    fleet = number_of_systems
+    if len(distributions) == 1:
+        ((mean, excess),) = distributions.values()
+        table = negative_binomial_backorder_moments(mean, excess, 0, tops[0] + 1)
+        beyond = negative_binomial_backorder_moments(mean, excess, max(tops[0] + 1, fleet), tops[0] + 1 + fleet)
+        up = share_up(table, beyond, fleet)
+        # EBO(s) - EBO(s + N) far below the mean is the difference of two values of about the mean
+        down = np.where(up < 0.5, fleet * (1 - up), table.ebo - np.concatenate([table.ebo[fleet:], beyond.ebo]))
+        return down[levels[:, 0]], up[levels[:, 0]]
+    # a distribution several sites have is tabulated once, up to the largest of their stocks
+    largest: dict[Distribution, int] = {}
+    for distribution, top in zip(distributions.values(), tops, strict=True):
+        largest[distribution] = max(largest.get(distribution, 0), top)
+    moments = {
+        (mean, excess): negative_binomial_backorder_moments(mean, excess, 0, top + fleet)
+        for (mean, excess), top in largest.items()
+    }
+    sites = [moments[distribution] for distribution in distributions.values()]
+    downs, ups = [], []
+    for row in levels.tolist():
+        total, at_least = np.ones(1), 0.0
+        for site, level in zip(sites, row, strict=True):
+            # P(B_j >= N - k) for k = 0, 1, ... is P(X_j > s_j + N - 1 - k)
+            reaching = site.r[level : level + fleet][::-1]
+            at_least += float(np.dot(total, reaching[: len(total)]))
+            own = np.concatenate([site.at_most[level : level + 1], site.p[level + 1 : level + fleet]])
+            total = np.convolve(total, _trimmed(own))[:fleet]
+        k = np.arange(len(total))
+        down = float(np.dot(k, total)) + fleet * at_least
+        up = float(np.dot(fleet - k, total))
+        downs.append(down)
+        ups.append(1 - down / fleet if down < up else up / fleet)
+    return np.array(downs), np.array(ups)
+
+
+def _trimmed(values: np.ndarray) -> np.ndarray:
+    """`values` without the zeros at its end (entries below the double
+    range), which change no sum; at least one entry."""
+    return np.trim_zeros(values, "b") if values.any() else values[:1]
+
+
 def backorder_distribution(p: Sequence, shortage_prob: Sequence, stock: int, number_of_systems: int) -> np.ndarray:
     """P(B = k) for k = 0..N-1, B = (X - stock)+, from one pipeline's
-    backorder table: P(X = k) (`p`) and P(X > k) (`shortage_prob`), which
-    need rows up to stock + N - 1. P(B = 0) is P(X <= stock), P(B = k)
-    for k >= 1 is P(X = stock + k). In the arithmetic of the values."""
-    p = np.asarray(p)
-    head = np.array([1 - shortage_prob[stock]], dtype=p.dtype)
+    backorder table in `Decimal`s: P(X = k) (`p`) and P(X > k)
+    (`shortage_prob`), which need rows up to stock + N - 1. P(B = 0) is P(X
+    <= stock), P(B = k) for k >= 1 is P(X = stock + k)."""
+    p = np.asarray(p, dtype=object)
+    head = np.array([1 - shortage_prob[stock]], dtype=object)
     return np.concatenate([head, p[stock + 1 : stock + number_of_systems]])
 
 
@@ -104,108 +171,80 @@ def total_backorder_distribution(distributions: Sequence[np.ndarray], number_of_
     """P(B = k) for k = 0..N-1 of the sum B of independent backorders, each
     given by its P(B_j = k) for k = 0..N-1 (`backorder_distribution`): their
     convolution, cut at N - 1 after each step, which leaves those entries
-    exact, as every term is non-negative. In `Decimal`s in the active
-    decimal context where the distributions hold them, otherwise in
-    doubles, where zeros at the end of a distribution (entries below the
-    double range) are dropped first, which changes no sum."""
-    if isinstance(distributions[0][0], Decimal):
-        arrays = [np.asarray(distribution, dtype=object) for distribution in distributions]
-        total = arrays[0][:number_of_systems]
-        for array in arrays[1:]:
-            # only the entries kept: half the pairs of a full convolution, each a Decimal product
-            reversed_, length = array[::-1], len(array)
-            entries = []
-            for k in range(min(number_of_systems, len(total) + length - 1)):
-                # sum_i total[i] array[k - i] over i = low..high, array[k - i] = reversed_[length - 1 - k + i]
-                low, high = max(k - length + 1, 0), min(k, len(total) - 1)
-                entries.append(np.dot(total[low : high + 1], reversed_[length - 1 - k + low : length - k + high]))
-            total = np.array(entries, dtype=object)
-        return total
-    arrays = [np.asarray(distribution, dtype=float) for distribution in distributions]
-    arrays = [np.trim_zeros(array, "b") if array.any() else array[:1] for array in arrays]
+    exact, as every term is non-negative. In the active decimal context."""
+    arrays = [np.asarray(distribution, dtype=object) for distribution in distributions]
     total = arrays[0][:number_of_systems]
     for array in arrays[1:]:
-        total = np.convolve(total, array)[:number_of_systems]
+        # only the entries kept: half the pairs of a full convolution, each a Decimal product
+        reversed_, length = array[::-1], len(array)
+        entries = []
+        for k in range(min(number_of_systems, len(total) + length - 1)):
+            # sum_i total[i] array[k - i] over i = low..high, array[k - i] = reversed_[length - 1 - k + i]
+            low, high = max(k - length + 1, 0), min(k, len(total) - 1)
+            entries.append(np.dot(total[low : high + 1], reversed_[length - 1 - k + low : length - k + high]))
+        total = np.array(entries, dtype=object)
     return total
 
 
-def continued_probabilities(p: Sequence, next_p: Callable[[int, object], object], length: int) -> list:
-    """P(X = k) for k = 0..length-1: a backorder table's `p` column, and past
-    its last row the table's own step, `next_p(k, P(X = k))` giving
-    P(X = k + 1). In the arithmetic of the values (in the active decimal
-    context for `Decimal`s)."""
-    values = list(p[:length])
-    for k in range(len(values) - 1, length - 1):
-        values.append(next_p(k, values[k]))
-    return values
-
-
-def fleet_systems_down(
+def decimal_fleet_systems_down(
     tables: Mapping[str, pd.DataFrame],
     stock: pd.DataFrame,
     number_of_systems: int,
-    steps: Mapping[str, Callable[[int, object], object]],
-) -> list:
-    """E[min(B, N)] for each row of `stock`, B the backorders at every
-    site added up, each site's (X_j - s_j)+ from its backorder table in
-    `tables` at its stock s_j (column `stock_level_<name>`), the sites
-    taken as independent (`total_backorder_distribution`). A table need
-    not be longer than the largest stock read from it: past its last row
-    it is continued by its pipeline's step in `steps` (`next_p(k, P(X =
-    k))`, giving P(X = k + 1)). With one site this is EBO(s) - EBO(s + N)
+    distributions: Mapping[str, Distribution],
+) -> list[Decimal]:
+    """`fleet_systems`' E[min(B, N)] in the active decimal context, from each
+    site's backorder table in `tables`, in `Decimal`s. A table need not be
+    longer than the largest stock read from it: past its last row it is
+    continued by the recursion of its pipeline's probabilities
+    (`decimal_probabilities_beyond`, with `distributions` in `Decimal`s).
+    With one site this is EBO(s) - EBO(s + N)
     (`systems_down_from_backorders`), continued N levels past the table
     keeping only the values read (`expected_backorders_beyond`), so memory
     does not grow with N. With several, each site's P(X = k) is continued
     to its largest stock + N - 1 for the convolution, a value per level and
-    no table rows. In the tables' arithmetic, in the active decimal context
-    for `Decimal`s."""
-    levels = stock[[f"stock_level_{name}" for name in tables]].to_numpy()
+    no table rows."""
+    levels, tops = _largest_stock(stock, tables)
+
+    def beyond(name: str, count: int) -> Iterable[Decimal]:
+        p = tables[name]["p"]
+        return decimal_probabilities_beyond(*distributions[name], p.iloc[-1].ln(), len(p) - 1, count)
+
     if len(tables) == 1:
         ((name, table),) = tables.items()
-        last = table.iloc[-1]
-        top = len(table) - 1
-        beyond = expected_backorders_beyond(
-            stepped(steps[name], last["p"], top, number_of_systems),
-            last["shortage_prob"],
-            last["expected_backorders"],
-            top,
-            number_of_systems,
+        ebo, r = table["expected_backorders"].tolist(), table["shortage_prob"].iloc[-1]
+        past = expected_backorders_beyond(
+            beyond(name, number_of_systems), r, ebo[-1], len(table) - 1, number_of_systems
         )
-        down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, number_of_systems)
-        return [down[int(level)] for level in levels[:, 0]]
-    columns = {}
-    for (name, table), top in zip(tables.items(), levels.max(axis=0), strict=True):
-        p = continued_probabilities(table["p"].tolist(), steps[name], int(top) + number_of_systems)
-        dtype = object if isinstance(p[0], Decimal) else float
-        columns[name] = (np.asarray(p, dtype=dtype), table["shortage_prob"].to_numpy())
+        down = systems_down_from_backorders(ebo, past, number_of_systems)
+        return [down[level] for level in levels[:, 0].tolist()]
+    columns = []
+    for (name, table), top in zip(tables.items(), tops, strict=True):
+        p = table["p"].tolist()
+        p += beyond(name, max(top + number_of_systems - len(p), 0))
+        columns.append((np.array(p, dtype=object), table["shortage_prob"].tolist()))
     down = []
-    for row in levels:
-        distributions = [
-            backorder_distribution(p, shortage_prob, int(level), number_of_systems)
-            for (p, shortage_prob), level in zip(columns.values(), row, strict=True)
+    for row in levels.tolist():
+        sites = [
+            backorder_distribution(p, shortage_prob, level, number_of_systems)
+            for (p, shortage_prob), level in zip(columns, row, strict=True)
         ]
-        down.append(expected_min(total_backorder_distribution(distributions, number_of_systems), number_of_systems))
+        down.append(expected_min(total_backorder_distribution(sites, number_of_systems), number_of_systems))
     return down
 
 
-def expected_min(distribution: Sequence, number_of_systems: int) -> object:
+def expected_min(distribution: Sequence, number_of_systems: int) -> Decimal:
     """E[min(B, N)] from P(B = k) for k = 0..N-1 (or fewer, the rest zero):
-    sum_k k P(B = k) + N P(B >= N), with P(B >= N) the mass left over. In
-    `Decimal`s in the active decimal context where the distribution holds
-    them, otherwise in doubles, each sum correctly rounded (`math.fsum`), so
-    that the mass left over is not lost to the rounding of N terms."""
-    if isinstance(distribution[0], Decimal):
-        below = sum((k * value for k, value in enumerate(distribution)), Decimal(0))
-        return below + number_of_systems * (1 - sum(distribution, Decimal(0)))
-    values = np.asarray(distribution, dtype=float)
-    below = math.fsum(np.arange(len(values)) * values)
-    return below + number_of_systems * (1 - math.fsum(values))
+    sum_k k P(B = k) + N P(B >= N), with P(B >= N) the mass left over, in
+    the active decimal context."""
+    below = sum((k * value for k, value in enumerate(distribution)), Decimal(0))
+    return below + number_of_systems * (1 - sum(distribution, Decimal(0)))
 
 
 # In the unit of Model 1's `work` (a row of its recursion in doubles), in
-# doubles and in decimals: `fleet_systems_down`'s work for one row, more for
-# each site (its distribution and convolution call) and for each entry of a
-# distribution (`expected_min`'s sums), and for each pair of entries convolved
+# doubles (`fleet_systems`) and in decimals (`decimal_fleet_systems_down`):
+# the work for one row, more for each site (its distribution and convolution
+# call) and for each entry of a distribution (the sums over it), and for each
+# pair of entries convolved
 FLEET_ROW_WORK = {False: 20.0, True: 40.0}
 FLEET_SITE_WORK = {False: 10.0, True: 20.0}
 FLEET_ENTRY_WORK = {False: 1.0, True: 2.0}
@@ -213,7 +252,7 @@ CONVOLUTION_PAIR_WORK = {False: 0.001, True: 0.2}
 
 
 def fleet_systems_down_work(sites: int, number_of_systems: int, *, in_decimal: bool) -> float:
-    """An upper bound on the work of `fleet_systems_down` for one row: each
+    """An upper bound on the work of `fleet_systems` for one row: each
     site's distribution of N entries, and the convolution of each after
     the first with the total so far, at most N x N pairs. Infinite, never
     an `OverflowError`, for an N beyond the range of a float."""
@@ -351,44 +390,6 @@ def _in_decimal(value: Any) -> bool:
 
 def _elementwise(function: Any, value: Any) -> Any:
     return np.frompyfunc(function, 1, 1)(value) if isinstance(value, np.ndarray) else function(value)
-
-
-# where |z| is below this, ln(1 + z) and exp(z) - 1 are summed as their series
-SERIES_BELOW = Decimal("0.01")
-
-
-def decimal_log1p(z: Decimal) -> Decimal:
-    """ln(1 + z) to the context's precision: the series z - z^2/2 + ...
-    where |z| is small, so that 1 + z does not lose z's digits."""
-    if z.is_nan() or abs(z) >= SERIES_BELOW:
-        return (1 + z).ln()
-    total = Decimal(0)
-    power = z
-    k = 1
-    while True:
-        new = total + power / k
-        if new == total:
-            return total
-        total = new
-        power *= -z
-        k += 1
-
-
-def decimal_expm1(y: Decimal) -> Decimal:
-    """exp(y) - 1 to the context's precision: the series y + y^2/2! + ...
-    where |y| is small, so that exp(y) does not round to 1."""
-    if y.is_nan() or abs(y) >= SERIES_BELOW:
-        return y.exp() - 1
-    total = Decimal(0)
-    term = y
-    k = 1
-    while True:
-        new = total + term
-        if new == total:
-            return total
-        total = new
-        k += 1
-        term = term * y / k
 
 
 def log_aircraft_availability(

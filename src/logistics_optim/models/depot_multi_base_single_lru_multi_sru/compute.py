@@ -8,16 +8,17 @@ Reference: Svanberg, Section 5, equations (5.1)-(5.6) and Steps 1-3.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from decimal import Decimal, localcontext
-from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from ...availability import (
+    Distribution,
     availability_findings,
-    fleet_systems_down,
+    decimal_fleet_systems_down,
+    fleet_systems,
     fleet_systems_down_work,
     insert_availability,
     pooled_units_checks,
@@ -29,14 +30,14 @@ from ...precision import (
     check_pipelines_computable,
     decimal_context,
     pipeline_precision_checks,
-    pipelines_need_decimals,
+    rounded_sum,
     rounding_checks,
 )
+from ...tails import levels_beyond
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
     empty_pipeline_table,
-    empty_step,
-    table_poisson_step,
+    least_backorders,
 )
 from ..depot_multi_base_single_lru.schema import DEPOT
 from ..single_base_multi_lru.compute import (
@@ -47,9 +48,12 @@ from ..single_base_multi_lru.compute import (
 )
 from ..single_base_single_lru.compute import (
     DECIMAL_TABLE_ROW_WORK,
+    LEVEL_BEYOND_WORK,
+    SUMMED_ROW_WORK,
     TABLE_WORK,
     as_work,
     backorder_table,
+    backorder_tables,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     finite_or_inf,
 )
@@ -62,6 +66,7 @@ from ..single_base_single_lru_multi_sru.compute import (
     basket_for_availability_targets,  # noqa: F401 - re-exported, the same table shape
     efficient_curve,
     lru_spares_within,
+    max_sru_stock,
     sru_levels,
     sru_steps,
     sru_tables,
@@ -79,8 +84,8 @@ STEP_2_ROWS_COMPUTED = 20_000
 
 
 def lru_arrival_rate(params: DepotMultiBaseSingleLRUMultiSRUInput) -> float:
-    """lambda_00: the bases' arrival rates added up."""
-    return math.fsum(base.arrival_rate for base in params.bases)
+    """lambda_00: the bases' arrival rates added up, infinite beyond a double."""
+    return rounded_sum([base.arrival_rate for base in params.bases])
 
 
 def depot_time(params: DepotMultiBaseSingleLRUMultiSRUInput) -> float:
@@ -158,19 +163,65 @@ STEPS_1_2_WORK_COMPUTED = 2e6
 STEPS_1_2_PAY_OFF = 10.0
 
 
+def _row_work(in_decimal: bool) -> float:
+    """The work of a row of a Poisson table, Model 1's."""
+    return DECIMAL_TABLE_ROW_WORK if in_decimal else SUMMED_ROW_WORK
+
+
+def _least_means(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[str, float]:
+    """At most the least mean the depot's and each base's pipeline can have
+    at any stocks the cap pays for, (5.2) and (5.3)."""
+    workshop = workshop_input(params)
+    stocks = max_sru_stock(workshop)
+    rate = lru_arrival_rate(params)
+    srus = sum(least_backorders(sru.arrival_rate * sru.mean_repair_time, as_work(stocks[sru.sru_name])) for sru in params.srus)
+    depot = rate * depot_time(params) + srus
+    at_the_depot = least_backorders(depot, as_work(lru_spares_within(workshop, 0.0)))
+    waiting = params.transport_time_depot_to_base + at_the_depot / rate
+    return {DEPOT: depot} | {base.base_name: base.arrival_rate * waiting for base in params.bases}
+
+
+def _depot_table_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:
+    """The work of one of the depot's tables beyond its rows: building it,
+    and in doubles the stock levels beyond them it reads
+    (`logistics_optim.tails.levels_beyond`)."""
+    if in_decimal:
+        return TABLE_WORK
+    rows = params.cost_cap / params.depot_unit_cost + 3
+    beyond = levels_beyond(pipeline_means(params)[DEPOT], 1.0, rows, least_mean=_least_means(params)[DEPOT])
+    return TABLE_WORK + beyond * LEVEL_BEYOND_WORK
+
+
+def _base_tables_work(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool, above: float | None = None
+) -> float:
+    """The same for every base's tables at one depot stock: of their own rows,
+    or of the levels `above` them."""
+    if in_decimal:
+        return TABLE_WORK * len(params.bases)
+    means, least = pipeline_means(params), _least_means(params)
+    beyond = 0.0
+    for base in params.bases:
+        rows = params.cost_cap / base.unit_cost + 3 + (above or 0.0)
+        name = base.base_name
+        beyond += levels_beyond(means[name], 1.0, rows, least_mean=least[name], from_zero=above is None)
+    return TABLE_WORK * len(params.bases) + beyond * LEVEL_BEYOND_WORK
+
+
 def steps_1_2_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:
     """An upper bound on the work of Steps 1 and 2: Model 4's `step_1_work`
     on `workshop_input`, and for each SRU solution, with B of the cap left,
     `DEPOT_CURVE_WORK` and a depot table of at most B / c_00 + 2 rows, each
     a point of Step 2; Model 2's `sum_over_states` bounds that sum over the
     SRU solutions."""
-    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
+    row_work = _row_work(in_decimal)
     srus = len(params.srus)
     point = POINT_WORK + POINT_SRU_WORK * (len(params.bases) + srus)
     workshop = workshop_input(params)
     costs, levels = sru_levels(workshop)
+    table = _depot_table_work(params, in_decimal=in_decimal)
     depot_curve = (
-        DEPOT_CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * (row_work + point),
+        DEPOT_CURVE_WORK + table + CURVE_SRU_WORK * srus + 2 * (row_work + point),
         (row_work + point) / params.depot_unit_cost,
         0.0,
     )
@@ -182,8 +233,7 @@ def _steps_1_2_computed(
 ) -> bool:
     if step_2_rows > STEP_2_ROWS_COMPUTED:
         return False
-    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
-    return steps_1_2_work(params, in_decimal=in_decimal) <= STEPS_1_2_WORK_COMPUTED
+    return steps_1_2_work(params, in_decimal=raised_precision) <= STEPS_1_2_WORK_COMPUTED
 
 
 def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> float:
@@ -198,7 +248,7 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
     most `allocation_steps` steps at the cheapest base's price, each a
     point, and the run's `RUN_WORK` (Model 4's) is added; otherwise every
     point of Step 2 is given a curve (`_every_point_work`)."""
-    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
+    in_decimal = raised_precision
     workshop = workshop_input(params)
     step_1 = step_1_work(workshop, in_decimal=in_decimal)
     every_point = step_1 + _every_point_work(params, in_decimal=in_decimal)
@@ -209,25 +259,26 @@ def work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool
         or not _steps_1_2_computed(params, _workshop_table_rows(workshop), raised_precision=raised_precision)
     ):
         return finite_or_inf(every_point)
-    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
+    row_work = _row_work(in_decimal)
     bases = len(params.bases)
     columns = bases + len(params.srus)
     point = POINT_WORK + POINT_SRU_WORK * columns
     cheapest = min(base.unit_cost for base in params.bases)
     inverse_prices = sum(1 / base.unit_cost for base in params.bases)
     allowance = cost_cap_allowance(params)
-    curve = CURVE_WORK + CURVE_SRU_WORK * columns + bases * (CURVE_BASE_WORK + TABLE_WORK + 2 * row_work)
+    tables = _base_tables_work(params, in_decimal=in_decimal)
+    curve = CURVE_WORK + CURVE_SRU_WORK * columns + bases * (CURVE_BASE_WORK + 2 * row_work) + tables
     curve_again, tables_again, point_again = _availability_terms(params, in_decimal=in_decimal)
     curve, point = curve + curve_again, point + point_again
     step_3 = 0.0
     for budget in _bases_budgets(params, raised_precision=raised_precision):
         # each base's table holds `base_spares_within` rows past 0 and one more,
         # at most (b + allowance) / c_0j + 2 rows
-        tables = tables_again * row_work * max(budget + allowance, 0.0) * inverse_prices
+        rows = tables_again * row_work * max(budget + allowance, 0.0) * inverse_prices
         # every step but the last ends within the budget, at least the cheapest
         # base's price a step: as `allocation_steps` with that base's stock unbounded
         steps = allocation_steps([cheapest], [math.inf], max(budget, cheapest))
-        step_3 += curve + tables + allocation_work(steps, bases, in_decimal=in_decimal) + (steps + 1) * point
+        step_3 += curve + rows + allocation_work(steps, bases, in_decimal=in_decimal) + (steps + 1) * point
     # the run's own overhead, Model 4's, which the bound without Steps 1 and 2 leaves out
     return finite_or_inf(RUN_WORK + steps_1_2 + step_3)
 
@@ -236,15 +287,17 @@ def _availability_terms(
     params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decimal: bool
 ) -> tuple[float, float, float]:
     """`work`'s share for `systems_down`, for each of Step 3's curves: its
-    work beyond the bases' tables computed again (their `TABLE_WORK` and N
-    more rows each), how many times the tables' rows are computed (twice
+    work beyond the rows of the bases' tables computed again (the tables
+    twice, at their rows and N levels above them, and N more rows each), how many times the tables' rows are computed (twice
     with `number_of_systems`), and the work of each point
     (`fleet_systems_down_work`). Nothing more without `number_of_systems`."""
     if not params.number_of_systems:
         return 0.0, 1.0, 0.0
     bases = len(params.bases)
-    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
-    curve = bases * (TABLE_WORK + (as_work(params.number_of_systems) + 2) * row_work)
+    row_work = _row_work(in_decimal)
+    tables = _base_tables_work(params, in_decimal=in_decimal)
+    tables += _base_tables_work(params, in_decimal=in_decimal, above=as_work(params.number_of_systems))
+    curve = tables + bases * (as_work(params.number_of_systems) + 2) * row_work
     return curve, 2.0, fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
 
 
@@ -255,7 +308,7 @@ def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decima
     over them for at most b / min c_0j + 3 steps, each a point. Summed
     over a depot table, b falls by c_00 a row, so that sum is quadratic in
     B."""
-    row_work = DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0
+    row_work = _row_work(in_decimal)
     bases, srus = len(params.bases), len(params.srus)
     columns = bases + srus
     point = POINT_WORK + POINT_SRU_WORK * columns
@@ -269,7 +322,8 @@ def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decima
     fixed = (
         CURVE_WORK
         + CURVE_SRU_WORK * columns
-        + bases * (CURVE_BASE_WORK + TABLE_WORK + 3 * row_work)
+        + bases * (CURVE_BASE_WORK + 3 * row_work)
+        + _base_tables_work(params, in_decimal=in_decimal)
         + curve_again
         + tables_again * row_work * cost_cap_allowance(params) * sum(1 / cost for cost in base_costs)
         + 3 * step
@@ -280,8 +334,9 @@ def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decima
     # row while not negative, summed over them at most B^2 / (2 c_00) + B
     depot_cost = params.depot_unit_cost
     each = fixed + row_work + point
+    table = _depot_table_work(params, in_decimal=in_decimal)
     polynomial = (
-        DEPOT_CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * each,
+        DEPOT_CURVE_WORK + table + CURVE_SRU_WORK * srus + 2 * each,
         each / depot_cost + per_budget,
         per_budget / (2 * depot_cost),
     )
@@ -292,8 +347,7 @@ def _every_point_work(params: DepotMultiBaseSingleLRUMultiSRUInput, *, in_decima
 def pipeline_means(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[str, float]:
     """The largest mean of each pipeline the computation tabulates: the
     LRU's at the depot with no SRU stock (5.2), each SRU's (5.1), and each
-    base's with no stock at the depot either (5.3). Each distribution's
-    probability of zero is at least exp(-mean)."""
+    base's with no stock at the depot either (5.3)."""
     lam_00 = lru_arrival_rate(params)
     srus = {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
     depot = lam_00 * depot_time(params) + math.fsum(srus.values())
@@ -304,16 +358,18 @@ def pipeline_means(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[str, fl
     return {DEPOT: depot} | srus | bases
 
 
-def check_computable(params: DepotMultiBaseSingleLRUMultiSRUInput) -> None:
+def check_computable(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> None:
     """`ValueError` if no table can be computed for this input: some
-    pipeline's probability of zero is not representable even in
-    `DECIMAL_DIGITS`-digit arithmetic."""
-    check_pipelines_computable(pipeline_means(params))
+    pipeline's mean is not a finite double or, with `raised_precision`, is
+    beyond what `DECIMAL_DIGITS`-digit arithmetic resolves
+    (`check_pipelines_computable`)."""
+    check_pipelines_computable(pipeline_means(params), raised_precision=raised_precision)
 
 
 def raised_precision_needed(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> bool:
-    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic."""
-    return raised_precision or pipelines_need_decimals(pipeline_means(params))
+    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic:
+    only when asked, as in Model 3."""
+    return raised_precision
 
 
 def precompute(
@@ -324,7 +380,7 @@ def precompute(
     the prices and the cost cap taken by default,
     the arithmetic and the pipeline distributions. `ValueError` if it
     cannot be computed at all (`check_computable`)."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     return [
         *_path_checks(raw, params),
         *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
@@ -390,12 +446,10 @@ def _default_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -
 
 
 def _precision_checks(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool) -> list[Check]:
-    bases = [base.base_name for base in params.bases]
     return pipeline_precision_checks(
         pipeline_means(params),
         raised_precision=raised_precision,
-        computed="The SRUs', the depot's and the bases' recursions and the running totals of expected backorders",
-        conditions=dict.fromkeys(bases, " with no stock at the depot or of any SRU") | {DEPOT: " with no SRU stock"},
+        computed="The SRUs', the depot's and the bases' recursions and the totals of expected backorders",
     )
 
 
@@ -448,23 +502,24 @@ def postcheck(
                 f"expected_backorders goes up with the LRU stock in {int(rises.sum())} of {len(table)} rows, the "
                 f"first at SRU solution {int(first['sru_step'])} and LRU stock {int(first['lru_stock'])}."
             )
+    empty_rows = []
     empty = table["depot_distribution"] == "empty"
     if empty.any():
-        findings.append(
+        empty_rows.append(
             f"The LRU's pipeline at the depot has no positive mean in {int(empty.sum())} of {len(table)} rows, the "
             f"first at solution {empty.idxmax()}; with no transport time to the depot and no repair time it was "
             "taken as empty there, although it holds a small positive number of units."
         )
     empty = table["base_distribution"] == "empty"
     if empty.any():
-        findings.append(
+        empty_rows.append(
             f"The bases' pipelines have no positive mean in {int(empty.sum())} of {len(table)} rows, the first at "
             f"solution {empty.idxmax()}; with no transport time from the depot they were taken as empty there, "
             "although they hold a small positive number of units."
         )
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    return rounding_checks(findings, table, in_decimal=raised_precision_needed(params, raised_precision=raised_precision))
+    return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_rows)
 
 
 def _sru_stock(params: DepotMultiBaseSingleLRUMultiSRUInput, row: pd.Series) -> dict[str, int]:
@@ -480,10 +535,9 @@ def sru_solutions(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precis
     """Step 1: Model 4's efficient SRU solutions for the depot's workshop
     (`workshop_input`), every step whose SRU cost is within `cost_cap`. One
     row per step (index `sru_step`), Model 4's `sru_solutions` columns."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     workshop = workshop_input(params)
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
-    steps = sru_steps(workshop, sru_tables(workshop, raised_precision=raised))
+    steps = sru_steps(workshop, sru_tables(workshop, raised_precision=raised_precision))
     return steps.astype({"expected_backorders": float, "backorder_variance": float})
 
 
@@ -512,8 +566,7 @@ def depot_lru_table(
         max_stock_level=max_stock_level,
         item_name=DEPOT,
     )
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
-    return backorder_table(poisson, raised_precision=raised), "poisson"
+    return backorder_table(poisson, raised_precision=raised_precision), "poisson"
 
 
 def _depot_curve(
@@ -547,11 +600,10 @@ def depot_curves(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precisi
     stock, `sru_step`, `cumulative_cost`, `expected_backorders` (5.5),
     `depot_expected_backorders` (EBO_00), `sru_expected_backorders` (the
     SRUs' summed EBO_i0) and `depot_distribution` (`depot_lru_table`'s)."""
-    check_computable(params)
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    check_computable(params, raised_precision=raised_precision)
     workshop = workshop_input(params)
-    for step, solution in sru_steps(workshop, sru_tables(workshop, raised_precision=raised)).iterrows():
-        yield _depot_curve(params, int(step), solution, raised_precision=raised)
+    for step, solution in sru_steps(workshop, sru_tables(workshop, raised_precision=raised_precision)).iterrows():
+        yield _depot_curve(params, int(step), solution, raised_precision=raised_precision)
 
 
 def depot_solutions(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -598,38 +650,39 @@ def base_tables(
     with mean (5.3), Model 1's `backorder_table` with lambda_0j and T_db +
     EBO_00 / lambda_00 as the time. Empty (`empty_pipeline_table`) where
     that time is not positive as a double, which only happens with no
-    transport time from the depot. At raised precision the tables hold
-    `Decimal` values."""
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    transport time from the depot. Bases with the same arrival rate and
+    stock levels share one table (Model 1's `backorder_tables`). At raised
+    precision the tables hold `Decimal` values."""
     pipeline_time = params.transport_time_depot_to_base + depot_ebo / lru_arrival_rate(params)
-    tables = {}
-    for base in params.bases:
-        levels = max_stock_levels[base.base_name]
-        if pipeline_time <= 0:
-            zero = Decimal(0) if raised else 0.0
-            tables[base.base_name] = empty_pipeline_table(base.base_name, zero, base.unit_cost, levels)
-            continue
-        poisson = SingleBaseSingleLRUInput(
+    if pipeline_time <= 0:
+        zero = Decimal(0) if raised_precision else 0.0
+        return {
+            base.base_name: empty_pipeline_table(base.base_name, zero, base.unit_cost, max_stock_levels[base.base_name])
+            for base in params.bases
+        }
+    inputs = [
+        SingleBaseSingleLRUInput(
             arrival_rate=base.arrival_rate,
             mean_repair_time=pipeline_time,
             unit_cost=base.unit_cost,
-            max_stock_level=levels,
+            max_stock_level=max_stock_levels[base.base_name],
             item_name=base.base_name,
         )
-        tables[base.base_name] = backorder_table(poisson, raised_precision=raised, decimal_values=raised)
-    return tables
+        for base in params.bases
+    ]
+    tables = backorder_tables(inputs, raised_precision=raised_precision, decimal_values=raised_precision)
+    return {base.base_name: table for base, table in zip(params.bases, tables, strict=True)}
 
 
-def base_step(
-    params: DepotMultiBaseSingleLRUMultiSRUInput, base: Base, depot_ebo: float, table: pd.DataFrame
-) -> Callable[[int, Any], Any]:
-    """The step of a base's table from `base_tables` past its last row,
-    P(X = k + 1) from P(X = k), in the table's arithmetic: (1.5) for its
-    Poisson pipeline, zero where the pipeline is empty."""
+def base_distribution(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, base: Base, depot_ebo: float, number: type = float
+) -> Distribution:
+    """The base's pipeline in `base_tables` as its mean and
+    excess, 0 for a Poisson pipeline, in `number`s (`float` or `Decimal`), as
+    `logistics_optim.availability` takes it: a mean of 0 where the
+    pipeline is empty."""
     pipeline_time = params.transport_time_depot_to_base + depot_ebo / lru_arrival_rate(params)
-    if pipeline_time <= 0:
-        return empty_step
-    return table_poisson_step(base.arrival_rate * pipeline_time, table)
+    return number(base.arrival_rate * max(pipeline_time, 0.0)), number(0)
 
 
 def base_curve(
@@ -691,12 +744,13 @@ def restricted_curves(
     left out has the same cost as one kept and no fewer expected
     backorders, so the convex hull of all of Step 3's points is that of
     these. With one LRU price everywhere, a cost is a total LRU stock."""
-    check_computable(params)
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
-    step_2 = depot_solutions(params, raised_precision=raised)
+    check_computable(params, raised_precision=raised_precision)
+    step_2 = depot_solutions(params, raised_precision=raised_precision)
     efficient = step_2[step_2["efficient"]].sort_values(["sru_step", DEPOT_STOCK])
     for _, solutions in efficient.groupby("sru_step", sort=True):
-        yield _least_at_each_cost([base_curve(params, row, raised_precision=raised) for _, row in solutions.iterrows()])
+        yield _least_at_each_cost(
+            [base_curve(params, row, raised_precision=raised_precision) for _, row in solutions.iterrows()]
+        )
 
 
 def analytic_efficient_curve(
@@ -704,17 +758,14 @@ def analytic_efficient_curve(
 ) -> pd.DataFrame:
     """Step 3's convex hull: Model 4's `efficient_curve(restricted_curves(params))`,
     at raised precision if asked, with `availability` when
-    `number_of_systems` is given (`share_up_availability` of
-    `systems_down`: the whole fleet's expected systems down); `ValueError`
-    before anything is computed if the input cannot be (`check_computable`)."""
-    check_computable(params)
+    `number_of_systems` is given: the expected share of the whole fleet that
+    is up (`systems_down`); `ValueError` before anything is computed if the
+    input cannot be (`check_computable`)."""
+    check_computable(params, raised_precision=raised_precision)
     table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
     if params.number_of_systems is None:
         return table
-    with localcontext(decimal_context()):
-        down = systems_down(params, table, raised_precision=raised_precision)
-        availability = share_up_availability(down, params.number_of_systems)
-    return insert_availability(table, availability.astype(float))
+    return insert_availability(table, _fleet(params, table, raised_precision=raised_precision)["availability"])
 
 
 def systems_down(
@@ -723,20 +774,34 @@ def systems_down(
     """E[min(B, N)] at each row of a Step 3 `table`, B the bases'
     backorders added up (5.6) and N = `number_of_systems`, the whole fleet:
     each base's backorders from its Poisson pipeline given the row's
-    EBO_00 (`base_tables` up to the row's largest stock at that base,
-    continued past it by `base_step`), the bases taken as independent
-    (`fleet_systems_down`): this package's assumption, as METRIC gives no
-    joint distribution of the bases; for two
-    positively quadrant dependent bases it understates the share up
-    against the same marginals joined as they are. In the arithmetic of the run
-    (`Decimal`s at raised precision)."""
+    EBO_00 (`base_distribution`), the bases taken as independent
+    (`fleet_systems`; at raised precision `decimal_fleet_systems_down`, from
+    `base_tables` up to the row's largest stock at that base): this
+    package's assumption, as METRIC gives no joint distribution of the
+    bases; for two positively quadrant dependent bases it understates the
+    share up against the same marginals joined as they are. In the
+    arithmetic of the run (`Decimal`s at raised precision)."""
+    return _fleet(params, table, raised_precision=raised_precision)["systems_down"]
+
+
+def _fleet(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, table: pd.DataFrame, *, raised_precision: bool
+) -> pd.DataFrame:
+    """`systems_down` and the `availability` it gives, at each row of `table`."""
     fleet = params.number_of_systems
-    columns = [f"stock_level_{base.base_name}" for base in params.bases]
-    down = pd.Series(None, index=table.index, dtype=object)
+    number = Decimal if raised_precision else float
+    parts = []
     for depot_ebo, rows in table.groupby("depot_expected_backorders", sort=False):
-        levels = {base.base_name: int(rows[column].max()) for base, column in zip(params.bases, columns, strict=True)}
-        tables = base_tables(params, float(depot_ebo), levels, raised_precision=raised_precision)
-        steps = {base.base_name: base_step(params, base, float(depot_ebo), tables[base.base_name]) for base in params.bases}
-        with localcontext(decimal_context()):
-            down[rows.index] = fleet_systems_down(tables, rows, fleet, steps)
-    return down
+        distributions = {
+            base.base_name: base_distribution(params, base, float(depot_ebo), number) for base in params.bases
+        }
+        if raised_precision:
+            levels = {name: int(rows[f"stock_level_{name}"].max()) for name in distributions}
+            tables = base_tables(params, float(depot_ebo), levels, raised_precision=True)
+            with localcontext(decimal_context()):
+                down = pd.Series(decimal_fleet_systems_down(tables, rows, fleet, distributions), dtype=object)
+                up = share_up_availability(down, fleet).astype(float)
+        else:
+            down, up = fleet_systems(distributions, rows, fleet)
+        parts.append(pd.DataFrame({"systems_down": down, "availability": up}).set_index(rows.index))
+    return pd.concat(parts).loc[table.index]

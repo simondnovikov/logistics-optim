@@ -24,8 +24,8 @@ from logistics_optim.registry import get_model, list_models
 
 # `work` is an upper bound: a run takes at most C_MAX seconds per unit of it on
 # the development machine (where a unit, a row of Model 1's recursion, takes
-# about UNIT, and runs stay under 4e-6 per unit; Model 5 with 30-60 cheap bases, not an input here, reached 4.6e-6), with a margin for timer noise
-# and a loaded machine; faster machines stay further below
+# about UNIT, and runs stay under 4e-6 per unit), with a margin for timer noise and
+# a loaded machine; faster machines stay further below
 UNIT = 2.5e-6
 C_MAX = 7e-6
 
@@ -337,7 +337,7 @@ def model_9(p: BaseModel) -> list[Variant]:
             for i in range(count)
         ]
 
-    # a surge forty times the example's, its radar's pipeline above 500 units, so in decimal
+    # a surge forty times the example's, its radar's pipeline above 500 units
     surge = [period.model_copy(update={"flying_hours_per_day": period.flying_hours_per_day * 40}) for period in p.flying_program]
     cheap = [p.items[0].model_copy(update={"item_name": f"c{i}", "unit_cost": 1.0, "max_stock_level": 20}) for i in range(80)]
 
@@ -366,7 +366,7 @@ def model_9(p: BaseModel) -> list[Variant]:
         ("items 5 times as deep", p.model_copy(update={"items": items(4, 5)}), False),
         ("deep, raised precision", p.model_copy(update={"items": items(2, 6)}), True),
         (
-            "decimal, pipeline mean 520",
+            "pipeline mean 520",
             p.model_copy(
                 update={
                     "flying_program": surge,
@@ -397,9 +397,9 @@ def model_9(p: BaseModel) -> list[Variant]:
             p.model_copy(update={"items": shallow(20, 3), "number_of_systems": 100, "cost_cap": 1e12}),
             True,
         ),
-        # the surge's item in decimal, its shopping list's logarithms with it, at 30 values of D
+        # the surge's item, its confidences next to 0 at little stock, at 30 values of D
         (
-            "decimal, 100 deep, 30 systems",
+            "pipeline mean 520, 100 deep, 30 systems",
             p.model_copy(
                 update={
                     "flying_program": surge,
@@ -422,7 +422,7 @@ def model_6(p: BaseModel) -> list[Variant]:
         ("12 bases", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap * 1.5}), False),
         ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap * 2}), False),
         ("raised precision", p, True),
-        # the pooled system's pipeline above 500 where Model 3's are not: both bounds in decimals
+        # the pooled system's pipeline above 500 where Model 3's are not
         ("pooled above 500", p.model_copy(update={"transport_time_depot_to_base": 800.0}), False),
     ]
 
@@ -715,11 +715,12 @@ def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
 
     assert time.perf_counter() - start < 0.1
     assert not math.isnan(work)
-    # Models 2, 6 and 8 do not run their tables further for a fleet, and Model 1 in doubles reads the
-    # levels N above its rows, not the N levels between
-    if name not in ("single_base_single_lru", "single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
+    # Models 2, 6 and 8 do not run their tables further for a fleet, and Models 1 and 4 in doubles read
+    # the levels N above their rows, not the N levels between
+    one_pipeline = ("single_base_single_lru", "single_base_single_lru_multi_sru")
+    if name not in (*one_pipeline, "single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
         assert work >= 1e154
-    if name == "single_base_single_lru":
+    if name in one_pipeline:
         assert spec.work(params, raised_precision=True) >= 1e154
 
 

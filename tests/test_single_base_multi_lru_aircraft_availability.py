@@ -705,19 +705,23 @@ def test_raised_precision_agrees_with_doubles(params):
     assert {c.level for c in postcheck(params, raised, raised_precision=True)} == {"info"}
 
 
-def test_rounding_residue_is_reported_with_raised_precision_as_the_remedy():
-    # at the default horizons, the doubles' backorders end below zero
+def test_the_list_leaves_no_residue_at_either_precision_and_one_found_suggests_the_other():
+    # at the default horizons the running totals of doubles ended below zero
     items = [
         Item(item_name="a", arrival_rate=6.0, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=148),
         Item(item_name="b", arrival_rate=5.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=38),
     ]
     params = one_subtype(items, 400, cost_cap=1e6)
     table = analytic_shopping_list(params)
+    raised = analytic_shopping_list(params, raised_precision=True)
+    assert [c.level for c in postcheck(params, table)] == ["info"]
+    assert [c.level for c in postcheck(params, raised, raised_precision=True)] == ["info"]
+    for column in ("expected_backorders", "log_availability"):
+        assert table[column].tolist() == pytest.approx(raised[column].tolist(), rel=1e-13, abs=0), column
+
+    table.loc[table.index[-1], "expected_backorders"] = -1e-15
     warnings = [c for c in postcheck(params, table) if c.level == "warning"]
     assert warnings and all(c.suggests_raised_precision for c in warnings)
-
-    raised = analytic_shopping_list(params, raised_precision=True)
-    assert [c.level for c in postcheck(params, raised, raised_precision=True)] == ["info"]
 
 
 def test_postcheck_finds_one_items_negative_backorders_when_the_total_stays_positive(monkeypatch):

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from decimal import Decimal, localcontext
 from typing import Any
 
@@ -25,7 +25,7 @@ from ...availability import (
 )
 from ...checks import Check, out_of_range
 from ...poisson import decimal_log_poisson, log_poisson, poisson_probabilities_beyond
-from ...precision import DECIMAL_DIGITS, decimal_context
+from ...precision import DECIMAL_DIGITS, DECIMALS_RESOLVE_UP_TO, decimal_context
 from ...tails import poisson_backorder_moments, poisson_levels_read, share_up
 from .schema import SingleBaseSingleLRUInput
 
@@ -62,21 +62,6 @@ def log_probabilities(lam_t: Any, s_max: int) -> Any:
     if isinstance(lam_t, Decimal):
         return decimal_log_poisson(lam_t, s_max + 1)
     return log_poisson(lam_t, 0, s_max + 1)
-
-
-def poisson_step(mean: Any) -> Callable[[int, Any], Any]:
-    """(1.5) as a step, P(X = k + 1) from k and P(X = k), for a Poisson
-    pipeline with this mean, in the arithmetic of `mean`. Model 1's own
-    table carries these probabilities as logarithms instead
-    (`log_probabilities`)."""
-    return lambda k, p_k: mean * p_k / (k + 1)
-
-
-# The recursions of the decimal path subtract a shortage probability, at
-# most 1, from expected backorders of about the product, which
-# `DECIMAL_DIGITS` digits resolve up to 10^(DECIMAL_DIGITS - 1). The double
-# path sums its rows from the definitions and subtracts nothing that large.
-DECIMALS_RESOLVE_UP_TO = 10.0 ** (DECIMAL_DIGITS - 1)
 
 
 def check_computable(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> None:
@@ -195,19 +180,18 @@ def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = Fal
 
 
 # The unit of every model's `work` estimate is one row of this recursion in
-# double precision. A row of a recursion in `DECIMAL_DIGITS`-digit
-# arithmetic (the other models' own), a row of this table in it, whose
-# probability is exponentiated from its logarithm (a 50-digit exp takes from
-# about 15 microseconds at a logarithm of -5 to 35 at -1e18), and building the
-# table around the rows, in that unit, measured on one machine:
-DECIMAL_ROW_WORK = 5.0
+# double precision. A row of this table in `DECIMAL_DIGITS`-digit
+# arithmetic, whose probability is exponentiated from its logarithm (a
+# 50-digit exp takes from about 15 microseconds at a logarithm of -5 to 35 at
+# -1e18), and building the table around the rows, in that unit, measured on
+# one machine:
 DECIMAL_TABLE_ROW_WORK = 27.0
 TABLE_WORK = 250.0
 # and, in doubles and in decimals, a row's availability from the systems down,
-# and a stock level the recursion is continued past the table for them, its
-# probability exponentiated from its logarithm too
+# and in decimals a stock level the recursion is continued past the table for
+# them, its probability exponentiated from its logarithm too
 AVAILABILITY_ROW_WORK = {False: 0.5, True: 2.0}
-CONTINUED_ROW_WORK = {False: 0.25, True: 27.0}
+CONTINUED_ROW_WORK = 27.0
 # and a stock level of this table in doubles, whose probability and the sums
 # over it take about a third of a row of the recursion, and a copy
 # of a table for an item of the same pipeline (`backorder_tables`) and each of
@@ -215,6 +199,8 @@ CONTINUED_ROW_WORK = {False: 0.25, True: 27.0}
 SUMMED_ROW_WORK = 0.5
 TABLE_COPY_WORK = 100.0
 COPY_ROW_WORK = 0.1
+# and of one read beyond the rows of a table, by a model that counts them apart
+LEVEL_BEYOND_WORK = 0.15
 
 
 def as_work(count: int) -> float:
@@ -229,9 +215,16 @@ def finite_or_inf(work: float) -> float:
     return math.inf if math.isnan(work) else work
 
 
-def table_work(rows: float, *, in_decimal: bool) -> float:
-    """The work of one `backorder_table` of `rows` rows."""
-    return TABLE_WORK + rows * (DECIMAL_TABLE_ROW_WORK if in_decimal else 1.0)
+def table_work(rows: float, mean: float, *, in_decimal: bool) -> float:
+    """The work of one `backorder_table` of `rows` rows for a pipeline with
+    this mean, without `number_of_systems`: in doubles the stock levels
+    whose probabilities it sums (`logistics_optim.tails.poisson_levels_read`,
+    `SUMMED_ROW_WORK`), in decimals its rows."""
+    if in_decimal:
+        return TABLE_WORK + rows * DECIMAL_TABLE_ROW_WORK
+    if not math.isfinite(mean) or rows == math.inf:
+        return math.inf
+    return TABLE_WORK + poisson_levels_read(mean, 0.0, rows) * SUMMED_ROW_WORK
 
 
 def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
@@ -248,20 +241,16 @@ def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) ->
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     rows = as_work(table_rows(params))
     fleet = params.number_of_systems
-    if not in_decimal:
-        lam_t = params.arrival_rate * params.mean_repair_time
-        if not math.isfinite(lam_t) or rows == math.inf:
-            return math.inf
-        levels = poisson_levels_read(lam_t, 0.0, rows)
-        if not fleet:
-            return finite_or_inf(TABLE_WORK + levels * SUMMED_ROW_WORK)
+    lam_t = params.arrival_rate * params.mean_repair_time
+    table = table_work(rows, lam_t, in_decimal=in_decimal)
+    if not fleet or table == math.inf:
+        return finite_or_inf(table)
+    if in_decimal:
+        continued = as_work(fleet) * CONTINUED_ROW_WORK
+    else:
         first = max(rows, as_work(fleet))
-        levels += poisson_levels_read(lam_t, first, first + rows)
-        return finite_or_inf(TABLE_WORK + levels * SUMMED_ROW_WORK + rows * AVAILABILITY_ROW_WORK[False])
-    if not fleet:
-        return finite_or_inf(table_work(rows, in_decimal=True))
-    continued = as_work(fleet) * CONTINUED_ROW_WORK[True]
-    return finite_or_inf(table_work(rows, in_decimal=True) + continued + rows * AVAILABILITY_ROW_WORK[True])
+        continued = poisson_levels_read(lam_t, first, first + rows) * SUMMED_ROW_WORK
+    return finite_or_inf(table + continued + rows * AVAILABILITY_ROW_WORK[in_decimal])
 
 
 def backorder_table(

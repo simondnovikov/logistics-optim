@@ -265,13 +265,16 @@ from the transport time from the depot and the depot's backorders. It is
 Model 1's `backorder_table`, or Model 3's `empty_pipeline_table` where the
 pipeline time is not positive as a double: only with no transport time from
 the depot and the depot's backorders at or below zero in the arithmetic
-used (`postcheck` reports it).
+used (`postcheck` reports it). Bases with the same arrival rate and stock
+range share one table, each with its own name and price (Model 1's
+`backorder_tables`).
 
-### `base_step(params, base, depot_ebo, table)`
+### `base_distribution(params, base, depot_ebo, number=float)`
 
-A base's step past the last row of its `base_tables` table, P(X = k + 1)
-from P(X = k), in the table's arithmetic: Model 1's (1.5) for its Poisson
-pipeline, zero where the pipeline is empty.
+A base's pipeline in `base_tables` as its mean and its excess over a
+Poisson's variance, 0, in `number`s (`float` or `Decimal`), the form
+`logistics_optim.availability.fleet_systems` takes: a mean of 0 where the
+pipeline is empty.
 
 ### `base_curve(params, depot_solution, *, raised_precision=False)`
 
@@ -329,12 +332,13 @@ number_of_systems` where the bases' backorders can exceed the fleet.
 The expected systems down at each row of a Step 3 table: E[min(B, N)] for
 the bases' backorders (5.6) added up, B, and the fleet N. For each of Step
 2's solutions in the table (rows of one `depot_expected_backorders`) it
-computes `base_tables` again up to the largest stock at each base there,
-continues each table past its last row by its own step (`base_step`),
-keeping values, not table rows, and, as Model 3's `systems_down` does,
-takes EBO(s) - EBO(s + N) with one base (memory does not grow with N) or
-convolves the bases' backorder distributions at the row's stock with
-several (`logistics_optim.availability.fleet_systems_down`). METRIC gives
+sums the levels of each base's pipeline (`base_distribution`) up to N past
+its largest stock there and, as Model 3's `systems_down` does, takes EBO(s)
+- EBO(s + N) with one base (in doubles neither time nor memory grows with
+N) or convolves the bases' backorder distributions at the row's stock with
+several (`logistics_optim.availability.fleet_systems`; at raised precision
+`decimal_fleet_systems_down`, from `base_tables` continued past their last
+rows). METRIC gives
 only each base's own distribution; taking the bases as independent is this
 package's assumption, made because the share of systems up needs their
 joint distribution and the source does not define it. The bases' backorders
@@ -378,31 +382,32 @@ the default, nothing changes.
 
 Gives the largest mean each pipeline has: the LRU's at the depot with no
 SRU stock (named `depot`), each SRU's, and each base's with no stock at the
-depot or of any SRU. Every pipeline distribution's recursion starts from
-its probability of zero, which is no smaller than the exponential of minus
-that mean.
+depot or of any SRU.
 
-- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE` of
-  `logistics_optim.precision`), the
-  whole computation runs in doubles.
-- Above 500, or with `raised_precision=True`, it runs in 50-digit decimal
-  arithmetic (`DECIMAL_DIGITS`): the SRU and base tables keep their
-  `Decimal` values, as do Model 2's running totals and the SRUs' sums, and
-  the results are rounded to doubles; the depot's table is computed in
-  that arithmetic and rounded to doubles. `raised_precision_needed` says
-  which. The depot's and the bases'
+- In doubles every row of every table is summed from its definition
+  (`logistics_optim.tails`), which keeps its relative precision at any mean
+  and any stock.
+- With `raised_precision=True` the computation runs in 50-digit decimal
+  arithmetic (`DECIMAL_DIGITS`), all three steps of it: the SRU and base
+  tables follow by the source's recursions and keep their `Decimal` values,
+  as do the SRUs' sums, and the results are rounded to doubles; the depot's
+  table is computed in that arithmetic and rounded to doubles. The depot's
+  and the bases'
   pipeline times are passed to Model 1's `backorder_table` as doubles, so
-  they carry a relative error of about `1e-16` either way.
-- Beyond a mean of about `2.3e18` the starting probability is not
-  representable in that arithmetic either: `check_computable`
-  raises `ValueError` naming the depot, the SRU or the base, before
-  anything is computed.
+  they carry a relative error of about `1e-16` either way. Far beyond a
+  pipeline's mean the recursions lose their digits, as Model 1's do, where
+  doubles keep theirs.
+- A mean that is not a finite double is refused, and at raised precision
+  one above `1e49` (`logistics_optim.precision.DECIMALS_RESOLVE_UP_TO`),
+  where 50 digits do not resolve the recursions' subtractions:
+  `check_computable` raises `ValueError` naming the depot, the SRU or the
+  base, before anything is computed.
 - The table has at most a row per SRU solution and cost, but
   the work grows with the number of Step 2's efficient solutions times
   the LRU spares left for each, and with the number of bases, each of
   which gets its own table for each of those solutions: the example's
-  1,566 rows take about a second (0.7 s of it without the availability,
-  and 0.8 against 2.3 s at raised precision), while 150 bases at a `table_rows` of
+  1,566 rows take about 0.7 seconds (0.5 of it without the availability,
+  and 0.7 of 2 s at raised precision), while 150 bases at a `table_rows` of
   about 15,000 took 51 seconds. The default `cost_cap` (when the raw input leaves it blank) can
   allow far more when the SRUs are much cheaper than the LRU, the usual
   case: on the example's input Model 4's bound on Step 2 alone is then
@@ -411,9 +416,10 @@ that mean.
 
 ### `raised_precision_needed(params, *, raised_precision=False)`
 
-Whether the computation runs in decimal arithmetic (above).
+Whether the computation runs in decimal arithmetic: only when
+`raised_precision` asks for it.
 
-### `check_computable(params)`
+### `check_computable(params, *, raised_precision=False)`
 
 Raises the `ValueError` above. `analytic_efficient_curve`,
 `restricted_curves`, `depot_curves`, `sru_solutions` and `precompute`
@@ -428,9 +434,9 @@ as the workshop's arrival rate, and each SRU's own rate for its pipeline;
 and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`).
 It records as `info` each price of a spare LRU left blank, at the depot or
 at a base, and taken from the item's `unit_cost`, and a `cost_cap` left
-blank with the value it was given. Then a `warning` for each pipeline whose
-largest mean is above 500, or one `info` check saying the computation runs
-in doubles or, when asked, in decimal; and an `info` check naming the
+blank with the value it was given. Then one `info` check saying
+the computation runs in doubles, with the largest pipeline mean, or, when
+asked, in decimal; and an `info` check naming the
 approximation, METRIC.
 
 ### `postcheck(params, table, *, raised_precision=False)`
@@ -446,14 +452,15 @@ Gives a `warning` for each of:
 - with one price at the depot and every base, `expected_backorders` going
   up with the total LRU stock on one SRU solution's curve, where each row
   is the least backorders at its total LRU stock;
-- rows where the depot's pipeline was taken as empty;
-- rows where the bases' pipelines were taken as empty;
 - `availability` outside [0, 1], or below `1 - expected_backorders /
   number_of_systems` by more than rounding
   (`logistics_optim.availability.availability_findings`).
 
 It suggests raised precision when the table was computed in doubles, and
-gives one `info` check when it finds nothing.
+gives one `info` check when it finds nothing. It also records the rows where
+the depot's or the bases' pipelines were taken as empty: `info` in doubles,
+where their mean is below the smallest positive double, and a `warning` at
+raised precision, whose recursions lose it sooner.
 
 ### `table_rows(params, *, raised_precision=False)`
 
@@ -501,10 +508,10 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   so that sum is quadratic in B, and `sum_over_states` bounds it over
   the SRU solutions. As only some of Step 2's points are efficient,
   this is far above the run. On the two inputs of `tests/test_work.py`
-  it applies to, both with the example's fleet of 36, it was 32 (the
-  input built to leave residue) and 240 (`Step 2 not computed`);
-  without the fleet 29 and 149, the availability's cost being counted
-  at every point Step 3 could reach.
+  it applies to, both with the example's fleet of 36, it was about 210 (the
+  one whose steps run far past the SRUs' pipelines) and 470 times (`Step 2
+  not computed`); without the fleet 190 and 250, the availability's cost
+  being counted at every point Step 3 could reach.
 - Steps 1 and 2 are computed, at the precision given, only where
   `table_rows` computes them too (Model 4's bound on Step 2's points
   at most `STEP_2_ROWS_COMPUTED`, and `steps_1_2_work` at most
@@ -523,24 +530,21 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   (3,000) for the run's own overhead, which is most of a small run.
 - With `number_of_systems` N, both bounds add `systems_down`'s work
   (`_availability_terms`): each of Step 3's curves has its bases'
-  tables computed twice, the second time continued N levels further,
+  tables computed twice, the second time up to N levels further,
   and each point
   `logistics_optim.availability.fleet_systems_down_work`, up to N x N
   products for each base after the first: at raised precision, where
   each is a `Decimal`'s, the largest term with a large fleet (the
-  example with a fleet of 300: 1.6 s in doubles, 68 s at raised
-  precision, `work` 8.2e7).
-- The bound is then about 2.4 to 6 times the run on the inputs of
-  `tests/test_work.py`, all with a fleet of 36 to 300 (3.7 on the
-  example, 4.1 just below `STEP_2_ROWS_COMPUTED`, 5.8 with a fleet of
-  300; before the availability was counted, 1.2 to 4), the lowest on
-  its cheap bases, where the bases' tables are most of the run.
-  Measured outside the test on a loaded machine, 30 or 60 such
-  bases ran at up to about 4.6e-6 s per unit, the bound about 0.55
-  times the run; the constants then rest on the test's `C_MAX`. On 300 random inputs it was 2 times at the median and up to 41
-  times, the loosest all runs under half a second.
-- Evaluating it takes about as long as Steps 1 and 2 of the run: 6%
-  to 26% of the run on the inputs of `tests/test_work.py` (23% to 26%
+  example with a fleet of 300: 0.7 s in doubles, 43 s at raised
+  precision, `work` 8.5e7).
+- The bound is then about 3.6 to 14 times the run on the inputs of
+  `tests/test_work.py`, all with a fleet of 36 to 300 (6.6 on the
+  example, 7.4 just below `STEP_2_ROWS_COMPUTED`, 14 with a fleet of
+  300), on a machine where a unit took about 1 to 1.5 microseconds.
+  Outside the test, 3 to 150 bases far cheaper than the depot ran at no
+  more than 1 microsecond per unit there.
+- Evaluating it takes about as long as Steps 1 and 2 of the run: 5%
+  to 22% of the run on the inputs of `tests/test_work.py` (21%
   on the example), and up to about as long as the run where Step 2 is
   most of it and the bound without it is still over 10 times looser
   (many SRU solutions, few of them efficient); `STEPS_1_2_WORK_COMPUTED`

@@ -159,17 +159,19 @@ def test_raised_precision_agrees_with_doubles():
     assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
 
 
-def test_a_pooled_pipeline_above_the_threshold_computes_both_bounds_in_decimals():
-    # 130 a day over 1 + 3 + 1 days: a pooled mean of 650, the depot's 520, base a's 406.25
+def test_a_large_pooled_pipeline_is_computed_in_doubles_as_at_raised_precision():
+    # 1,300 a day over 1 + 3 + 1 days: a pooled mean of 6,500, where exp(-mean) is below the range of a double
     params = small(cost_cap=3.0).model_copy(
-        update={"bases": [Base(base_name="a", arrival_rate=81.25), Base(base_name="b", arrival_rate=48.75)]}
+        update={"bases": [Base(base_name="a", arrival_rate=812.5), Base(base_name="b", arrival_rate=487.5)]}
     )
 
-    warnings = [check for check in precompute(None, params) if check.level == "warning" and check.stage == "precompute"]
+    checks = [check for check in precompute(None, params) if check.item != "interpolation"]
+    table = analytic_lateral_curve(params)
+    raised = analytic_lateral_curve(params, raised_precision=True)
 
-    assert [check.item for check in warnings if check.item != "interpolation"] == ["depot", "pooled system"]
-    assert compute.raised_precision_needed(params)
-    assert analytic_lateral_curve(params).loc[0, "expected_backorders"] == pytest.approx(650.0)
+    assert all(check.level == "info" for check in checks)
+    assert table.loc[0, "expected_backorders"] == pytest.approx(6500.0)
+    assert table["expected_backorders"].tolist() == pytest.approx(raised["expected_backorders"].tolist(), rel=1e-14)
 
 
 def test_inputs_outside_the_fitted_range_are_warned_about_one_by_one():
@@ -269,14 +271,34 @@ def test_a_tiny_order_and_ship_time_leaves_the_whole_gap():
     assert interpolation_value(params) == 1.0
 
 
-def test_a_pooled_pipeline_beyond_any_arithmetic_is_refused_by_name():
-    # beyond about 2.3e18: the pooled system's 0.8 * 4e18, with base a's 0.5 * 4e18 still within
+def test_a_pooled_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision():
+    # beyond 1e49: the pooled system's 0.8 * 1.5e49, with base a's 0.5 * 1.5e49 still within
     params = small().model_copy(update={"mean_repair_time": 1.0, "transport_time_base_to_depot": 0.0})
+    at_the_depot = params.model_copy(update={"mean_repair_time": 1e50})
+    pooled = params.model_copy(update={"transport_time_depot_to_base": 1.5e49})
+    precompute(None, at_the_depot)
+    precompute(None, pooled)
 
     with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline"):
-        precompute(None, params.model_copy(update={"mean_repair_time": 1e19}))
+        precompute(None, at_the_depot, raised_precision=True)
     with pytest.raises(ValueError, match="pooled system: the mean number of units in its pipeline"):
-        precompute(None, params.model_copy(update={"transport_time_depot_to_base": 4e18}))
+        precompute(None, pooled, raised_precision=True)
+
+
+@pytest.mark.parametrize("bounds_reversed", [False, True])
+def test_postcheck_records_the_rows_whose_pipelines_were_taken_as_empty(bounds_reversed):
+    params = small(lateral_supply_time=0.0).model_copy(update={"transport_time_depot_to_base": 0.0})
+    table = analytic_lateral_curve(params)
+    table.loc[8, "depot_expected_backorders"] = 0.0
+    if bounds_reversed:
+        table.loc[3, "expected_backorders_pooled"] = table.loc[3, "expected_backorders_without_laterals"] * 1.01
+
+    checks = postcheck(params, table)
+
+    (empty,) = [check for check in checks if "taken as empty" in check.finding]
+    assert empty.level == "info" and not empty.suggests_raised_precision
+    in_range = [check for check in checks if check.finding.startswith("Every value")]
+    assert len(in_range) == (0 if bounds_reversed else 1)
 
 
 def test_postcheck_flags_a_lower_bound_above_the_upper_one():
