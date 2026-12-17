@@ -193,10 +193,12 @@ summed backorders. The distribution:
 - Negative binomial (Model 3's `negative_binomial_table`) under
   `vari-metric` when an SRU is stocked.
 - Poisson again, the negative binomial's limit, where the SRUs' backorder
-  variance does not come out above their mean although an SRU is stocked:
-  only rounding of two
-  nearly equal values gives that. It takes SRU pipelines of a tiny fraction of a unit,
-  and the backorders it misstates are then far below any that matter. The
+  variance does not come out above their mean although an SRU is stocked.
+  The source's analysis has it above, but as doubles the two are equal where
+  the SRU stocks are so deep that both are at or below the smallest doubles
+  (a stock of 176 at a mean of 1, 372 at 20), or where the SRUs' pipelines
+  are a tiny fraction of a unit. The excess is then 0 to a double, and the
+  backorders it could change are far below any that matter. The
   variance-to-mean ratio less 1 is formed from the SRUs' values alone, so
   that a great many LRUs in repair do not round it away.
 - Empty (Model 3's `empty_pipeline_table`) where the mean divided by the

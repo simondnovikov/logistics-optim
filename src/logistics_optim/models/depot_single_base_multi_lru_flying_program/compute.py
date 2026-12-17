@@ -280,8 +280,8 @@ def base_table(
     - as negative binomial under `vari-metric` when the depot holds stock:
       Model 3's `negative_binomial_table`;
     - as Poisson again where the depot's variance does not come out above
-      its mean although it holds stock, which only rounding of two nearly
-      equal values produces;
+      its mean although it holds stock, equal as doubles at a very deep depot
+      stock or a tiny depot pipeline;
     - as empty (Model 3's `empty_pipeline_table`) where the mean is not
       positive.
     `p` is the pipeline's distribution and Pr(BO <= k) at base stock s is

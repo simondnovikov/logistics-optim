@@ -398,8 +398,9 @@ def lru_table(
     1's `backorder_table` with lambda_0 and the time mean / lambda_0.
     Negative binomial (4.8)-(4.9) under `vari-metric` when an SRU is
     stocked (`negative_binomial_table`), or its Poisson limit where the SRUs'
-    variance does not come out above their mean, which (4.5)-(4.6) rule out
-    and only rounding of two nearly equal values produces. Empty (`empty_pipeline_table`) where the
+    variance does not come out above their mean, which (4.5)-(4.6) rule out but
+    doubles give where both are next to the smallest one or the SRUs'
+    pipelines are a tiny fraction of a unit. Empty (`empty_pipeline_table`) where the
     mean is not positive as a pipeline time in doubles, which only happens
     with no LRU repair time. In the arithmetic of `sru_ebo` and `sru_vbo`
     (`float`, or `Decimal` at raised precision).

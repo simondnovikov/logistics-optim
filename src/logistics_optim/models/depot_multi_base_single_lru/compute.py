@@ -471,8 +471,8 @@ def base_tables(
     (3.10) is Model 1's `backorder_table` with T_j = T_db + EBO_0/lambda_0;
     a negative binomial one is `negative_binomial_table`. Where the
     depot's variance does not come out above its mean with the depot holding
-    stock, which (3.11)-(3.12) rule out and only rounding of two nearly equal
-    values produces, the Poisson
+    stock, which (3.11)-(3.12) rule out but doubles give where both are next to the
+    smallest one or the depot's pipeline is a tiny fraction of a unit, the Poisson
     limit (3.16)-(3.17) is used. Where the mean is not positive (no transport
     time from the depot and EBO_0 at or below zero in the arithmetic used),
     `empty_pipeline_table`. Bases with the same arrival rate have the same
