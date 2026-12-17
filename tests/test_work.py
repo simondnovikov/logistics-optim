@@ -32,8 +32,9 @@ C_MAX = 7e-6
 Variant = tuple[str, BaseModel, bool]
 
 # SRUs whose shortage probabilities run out (cheap) or are left (dear) long
-# before the cap: Step 1 then goes on buying the cheap one at quotients of
-# rounding residue, one solution per spare
+# before the cap: while Model 1's tables were the recursions in doubles, Step 1
+# went on buying the cheap one at quotients of rounding residue, one solution
+# per spare; from the definitions its quotients stay positive and tiny
 RESIDUE_SRUS = [
     SRU(sru_name="cheap", arrival_rate=0.1, mean_repair_time=1.0, unit_cost=0.025),
     SRU(sru_name="dear", arrival_rate=1.0, mean_repair_time=10.0, unit_cost=1.0),
@@ -44,20 +45,28 @@ def model_1(p: BaseModel) -> list[Variant]:
     return [
         ("example", p, False),
         ("100k rows", p.model_copy(update={"max_stock_level": 100_000}), False),
-        # in doubles at any pipeline mean, its probabilities carried as logarithms
+        # in doubles at any pipeline mean, every row summed from the tail probabilities
         ("pipeline mean 600", p.model_copy(update={"max_stock_level": 30_000, "arrival_rate": 60.0}), False),
         ("pipeline mean 100k", p.model_copy(update={"max_stock_level": 110_000, "arrival_rate": 10_000.0}), False),
+        ("pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "arrival_rate": 1e16}), False),
+        # rows up to the mean, summed from the left tail, from about 39 standard deviations below it
+        ("pipeline mean 1e6, rows to the mean", p.model_copy(update={"max_stock_level": 1_000_000, "arrival_rate": 1e5}), False),
         ("raised precision", p.model_copy(update={"max_stock_level": 30_000}), True),
         ("raised precision, pipeline mean 3,000", p.model_copy(update={"max_stock_level": 4_000, "arrival_rate": 300.0}), True),
-        # in decimals from 2^53 on, where each exp of a logarithm near -1e17 takes about twice as long
-        ("decimal, pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "arrival_rate": 1e16}), False),
+        # each exp of a logarithm near -1e17 takes about twice as long
+        ("raised precision, pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "arrival_rate": 1e16}), True),
         (
-            "decimal, pipeline mean 1e17, fleet of 20k",
+            "raised precision, pipeline mean 1e17, fleet of 20k",
             p.model_copy(update={"max_stock_level": 30, "arrival_rate": 1e16, "number_of_systems": 20_000}),
+            True,
+        ),
+        # in doubles the levels N above the rows; in decimals the recursion run N stock levels further
+        ("fleet of 100k", p.model_copy(update={"number_of_systems": 100_000}), False),
+        (
+            "pipeline mean 1e5, fleet of 100k",
+            p.model_copy(update={"max_stock_level": 120_000, "arrival_rate": 1e4, "number_of_systems": 100_000}),
             False,
         ),
-        # the recursion run as many stock levels further as there are systems
-        ("fleet of 100k", p.model_copy(update={"number_of_systems": 100_000}), False),
         ("raised precision, fleet of 20k", p.model_copy(update={"number_of_systems": 20_000}), True),
     ]
 
@@ -675,7 +684,8 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
     work = spec.work(params.model_copy(update=update))
 
     assert time.perf_counter() - start < 0.1
-    assert work >= 1e200 and not math.isnan(work)
+    # a stock level of a table in doubles is a quarter of a unit
+    assert work >= 1e199 and not math.isnan(work)
 
 
 @pytest.mark.parametrize("name", list(VARIANTS))
@@ -695,9 +705,12 @@ def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
 
     assert time.perf_counter() - start < 0.1
     assert not math.isnan(work)
-    # Models 2, 6 and 8 do not run their tables further for a fleet
-    if name not in ("single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
+    # Models 2, 6 and 8 do not run their tables further for a fleet, and Model 1 in doubles reads the
+    # levels N above its rows, not the N levels between
+    if name not in ("single_base_single_lru", "single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
         assert work >= 1e154
+    if name == "single_base_single_lru":
+        assert spec.work(params, raised_precision=True) >= 1e154
 
 
 SHEETS = {

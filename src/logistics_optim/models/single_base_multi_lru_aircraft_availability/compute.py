@@ -24,10 +24,10 @@ from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_single_lru.compute import (
     as_work,
     backorder_table,
+    backorder_tables,
     check_computable,
     finite_or_inf,
-    raised_precision_needed,
-    table_work,
+    tables_work,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -333,11 +333,9 @@ def item_tables(params: AircraftAvailabilityInput, *, raised_precision: bool = F
     computed, if one of them cannot be."""
     model_1_inputs = [_as_model_1(item) for item in params.items]
     for item in model_1_inputs:
-        check_computable(item)
-    return {
-        item.item_name: backorder_table(item, raised_precision=raised_precision, decimal_values=raised_precision)
-        for item in model_1_inputs
-    }
+        check_computable(item, raised_precision=raised_precision)
+    tables = backorder_tables(model_1_inputs, raised_precision=raised_precision, decimal_values=raised_precision)
+    return {item.item_name: table for item, table in zip(model_1_inputs, tables, strict=True)}
 
 
 def component_tables(
@@ -566,7 +564,8 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     """An upper bound, up to the constants measured for it, on the
     elementary steps `analytic_shopping_list(params,
     raised_precision=raised_precision)` takes, known without running it:
-    Model 1's `table_work` for each item's table, its levels from the stock
+    Model 1's `tables_work` for the items' tables (one per distinct
+    pipeline), its levels from the stock
     on hand with their applications, and the steps of the list. It also
     counts the item tables `precompute` (up to the stock on hand) and
     `postcheck` (up to `max_stock_level` at most, and for an item it never
@@ -580,12 +579,12 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
         applications[a.item_name] += 1
     raised_precision = runs_in_decimal(params, raised_precision=raised_precision)
     times = DECIMAL_TIMES if raised_precision else 1.0
-    tables = levels = terms = 0.0
+    tables = 2 * tables_work([_as_model_1(item) for item in params.items], raised_precision=raised_precision)
+    tables += 2 * tables_work(
+        [_as_model_1(item, item.stock_on_hand) for item in params.items], raised_precision=raised_precision
+    )
+    levels = terms = 0.0
     for item in params.items:
-        in_decimal = raised_precision_needed(_as_model_1(item), raised_precision=raised_precision)
-        rows = as_work(item.max_stock_level) + 1
-        tables += 2 * table_work(rows, in_decimal=in_decimal)
-        tables += 2 * table_work(as_work(item.stock_on_hand) + 1, in_decimal=in_decimal)
         stock_levels = as_work(item.max_stock_level - item.stock_on_hand + 1)
         levels += stock_levels * (LEVEL_WORK + APPLICATION_WORK * applications[item.item_name])
         if applications[item.item_name]:
@@ -839,7 +838,13 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
     arithmetic the run used (`runs_in_decimal`)."""
     raised_precision, installed, factors, _ = _arithmetic(params, raised_precision)
     reached = [_as_model_1(item, int(table[f"stock_level_{item.item_name}"].max())) for item in params.items]
-    tables = {item.item_name: backorder_table(item, raised_precision=raised_precision) for item in reached}
+    tables = dict(
+        zip(
+            (item.item_name for item in reached),
+            backorder_tables(reached, raised_precision=raised_precision),
+            strict=True,
+        )
+    )
     items = [
         check
         for item in reached

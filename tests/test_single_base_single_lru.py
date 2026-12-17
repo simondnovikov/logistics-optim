@@ -95,16 +95,17 @@ def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
     ("lam_t", "s_max"),
     [(0.001, 15), (3.0, 40), (20.0, 80), (300.0, 600), (500.0, 800), (709.0, 1100), (2400.0, 3000), (50000.0, 53000)],
 )
-def test_recursion_in_floats_matches_it_in_high_precision(lam_t, s_max):
+def test_table_in_doubles_matches_the_recursion_in_high_precision(lam_t, s_max):
     table = backorder_table(
         SingleBaseSingleLRUInput(arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=s_max)
     )
     expected = paper_recursion(lam_t, s_max)
 
     for column in expected.columns:
-        # the variance's recursion subtracts terms of about twice the product, and its residue grows with it
-        residue = 1e-9 + (1e-13 * lam_t**1.5 if column == "backorder_variance" else 0.0)
-        assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-9, abs=residue), column
+        # every row within its own size, however far past the mean: SciPy's tail functions lose a few
+        # digits at twelve standard deviations (7e-13 at a product of 300), and entries below 1e-300
+        # lose them to the double's own range
+        assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-12, abs=1e-300), column
 
 
 def beyond_doubles(lam_t: float, max_stock_level: int | None = None) -> SingleBaseSingleLRUInput:
@@ -145,17 +146,20 @@ def test_recursion_beyond_the_double_range_matches_it_in_more_digits(lam_t, s_ma
         assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-12, abs=1e-30), column
 
 
-@pytest.mark.parametrize("raised", [False, True])
-@pytest.mark.parametrize("lam_t", [1e7, 1e15, 1e16, 1e18, 1e19, 1e35, 1e49])
-def test_recursion_starts_at_any_product_up_to_the_limit(lam_t, raised):
-    check_computable(beyond_doubles(lam_t, 3))
+@pytest.mark.parametrize(
+    ("lam_t", "raised"), [*((lam_t, raised) for lam_t in [1e7, 1e15, 1e16, 1e18, 1e19, 1e35, 1e49] for raised in [False, True]),
+                          (1e100, False), (1e308, False)]
+)
+def test_table_starts_at_any_product_its_arithmetic_resolves(lam_t, raised):
+    check_computable(beyond_doubles(lam_t, 3), raised_precision=raised)
     table = backorder_table(beyond_doubles(lam_t, 3), raised_precision=raised)
 
     assert table["p"].tolist() == [0.0] * 4
     assert table["shortage_prob"].tolist() == [1.0] * 4
     assert table["expected_backorders"].iloc[0] == lam_t
-    # beyond 2^53 these are the decimal values rounded, which a double cannot tell apart
+    # beyond 2^53 a double cannot tell these apart
     assert table["expected_backorders"].tolist() == [lam_t, lam_t - 1, lam_t - 2, lam_t - 3]
+    assert table["backorder_variance"].tolist() == [lam_t] * 4
 
 
 @pytest.mark.parametrize("lam_t", [20.0, 2400.0])
@@ -178,39 +182,55 @@ def test_decimal_path_does_not_depend_on_the_host_applications_decimal_settings(
 
 
 @pytest.mark.parametrize(
-    "function", [backorder_table, check_computable, lambda params: precompute(None, params, raised_precision=False)]
+    "function",
+    [
+        lambda params: backorder_table(params, raised_precision=True),
+        lambda params: check_computable(params, raised_precision=True),
+        lambda params: precompute(None, params, raised_precision=True),
+    ],
 )
-@pytest.mark.parametrize(("rate", "time"), [(1.01e49, 1.0), (1e201, 1.0), (1e308, 1.0), (1e200, 1e200)])
-def test_input_is_refused_above_what_decimals_resolve(function, rate, time):
+@pytest.mark.parametrize(("rate", "time"), [(1.01e49, 1.0), (1e201, 1.0), (1e308, 1.0)])
+def test_raised_precision_is_refused_above_what_decimals_resolve(function, rate, time):
     params = beyond_doubles(1.0, 3).model_copy(update={"arrival_rate": rate, "mean_repair_time": time})
 
-    with pytest.raises(ValueError, match="pump: arrival_rate \\* mean_repair_time = .* is above 1e\\+49, where even 50-digit"):
+    with pytest.raises(
+        ValueError, match="pump: arrival_rate \\* mean_repair_time = .* is above 1e\\+49, where 50-digit arithmetic .* without raised"
+    ):
+        function(params)
+
+
+@pytest.mark.parametrize("function", [backorder_table, check_computable, lambda params: precompute(None, params)])
+@pytest.mark.parametrize(("rate", "time"), [(1e200, 1e200), (1e308, 10.0)])
+def test_a_product_that_is_not_finite_is_refused(function, rate, time):
+    params = beyond_doubles(1.0, 3).model_copy(update={"arrival_rate": rate, "mean_repair_time": time})
+
+    with pytest.raises(ValueError, match="pump: arrival_rate \\* mean_repair_time = inf is not a finite number"):
         function(params)
 
 
 @pytest.mark.parametrize("raised", [False, True])
-@pytest.mark.parametrize("lam_t", [2.0**53, 1e16, 1e35, 1e49])
-def test_a_product_doubles_cannot_subtract_from_runs_in_decimals_and_says_so(lam_t, raised):
+@pytest.mark.parametrize("lam_t", [2.0**53, 1e16, 1e35, 1e49, 1e300])
+def test_a_product_beyond_2_to_the_53_keeps_every_system_waiting(lam_t, raised):
+    if raised and lam_t > 1e49:
+        return
     params = beyond_doubles(lam_t, 4).model_copy(update={"number_of_systems": 3})
 
     (check,) = precompute(None, params, raised_precision=raised)
     table = backorder_table(params, raised_precision=raised)
 
-    assert check.level == "warning"
-    assert check.finding.startswith(f"arrival_rate * mean_repair_time = {lam_t:g} is at least 2^53")
-    assert check.decision == "The recursion is run in 50-digit decimal arithmetic and its results rounded to doubles."
-    # every system waits: in doubles the backorders would not fall from row to row, and availability would be 1
+    assert check.level == "info"
+    # every system waits: neither arithmetic leaves the backorders at the same value from row to row
     assert table["availability"].tolist() == [0.0] * 5
     assert table["shortage_prob"].tolist() == [1.0] * 5
 
 
-@pytest.mark.parametrize("lam_t", [0.001, 20.0, 500.0, 500.1, 709.0, 2400.0, 1e15])
-def test_precompute_records_double_precision_below_2_to_the_53(lam_t):
-    (check,) = precompute(None, beyond_doubles(lam_t))
+@pytest.mark.parametrize("lam_t", [0.001, 20.0, 500.0, 709.0, 2400.0, 1e15, 2.0**53, 1e300])
+def test_precompute_records_double_precision_at_any_product(lam_t):
+    (check,) = precompute(None, beyond_doubles(lam_t, 10))
 
     assert (check.stage, check.item, check.level) == ("precompute", "pump", "info")
-    assert check.finding.startswith(f"arrival_rate * mean_repair_time is {lam_t:g}, below 2^53; ")
-    assert check.decision == "The recursion is run in double precision."
+    assert check.finding.startswith(f"arrival_rate * mean_repair_time is {lam_t:g}; every row's shortage probability")
+    assert check.decision == "The table is computed in double precision."
 
 
 def test_precompute_records_raised_precision_on_request():
@@ -229,22 +249,40 @@ def test_precompute_says_whether_decimal_values_are_kept():
     assert kept.decision == "The recursion is run in 50-digit decimal arithmetic and its results kept in it."
 
 
-@pytest.mark.parametrize(("lam_t", "raised"), [(20.0, False), (500.1, False), (1e6, False), (2.0**53 - 2, False), (2.0**53, True)])
-def test_precision_is_raised_on_request_and_from_2_to_the_53(lam_t, raised):
-    assert raised_precision_needed(beyond_doubles(lam_t)) is raised
+@pytest.mark.parametrize("lam_t", [20.0, 500.1, 1e6, 2.0**53, 1e300])
+def test_precision_is_raised_only_on_request(lam_t):
+    assert raised_precision_needed(beyond_doubles(lam_t)) is False
     assert raised_precision_needed(beyond_doubles(lam_t), raised_precision=True)
 
 
-@pytest.mark.parametrize(("lam_t", "column"), [(2.0, "shortage_prob"), (20.0, "backorder_variance"), (300.0, "expected_backorders")])
-def test_postcheck_finds_the_double_precision_residue_and_suggests_raised_precision(lam_t, column):
-    params = beyond_doubles(lam_t)
-    table = backorder_table(params)
+@pytest.mark.parametrize(
+    ("lam_t", "s_max", "fleet"),
+    [(2.0, None, None), (20.0, None, 40), (20.0, 400, 3), (300.0, None, 1), (2400.0, 6000, 1000), (1e5, None, 7)],
+)
+def test_doubles_leave_no_residue_at_any_horizon(lam_t, s_max, fleet):
+    params = beyond_doubles(lam_t, s_max).model_copy(update={"number_of_systems": fleet})
+
+    (check,) = postcheck(params, backorder_table(params))
+
+    assert (check.level, check.finding) == ("info", "Every value is within its valid range.")
+
+
+def with_value(table: pd.DataFrame, column: str, row: int, value: float) -> pd.DataFrame:
+    """The table with one entry replaced, as rounding would leave it."""
+    table = table.copy()
+    table.loc[row, column] = value
+    return table
+
+
+@pytest.mark.parametrize("column", ["shortage_prob", "backorder_variance", "expected_backorders"])
+def test_postcheck_takes_a_value_below_its_bound_in_doubles_for_residue_raised_precision_removes(column):
+    params = beyond_doubles(20.0)
+    table = with_value(backorder_table(params), column, 70, -1e-17)
 
     checks = postcheck(params, table)
 
     assert checks and all(check.level == "warning" and check.suggests_raised_precision for check in checks)
     assert any(check.finding.startswith(f"{column} is outside its valid range") for check in checks)
-    assert (table[column] < 0).any()
 
 
 @pytest.mark.parametrize("lam_t", [2.0, 20.0, 300.0, 2400.0])
@@ -262,17 +300,20 @@ def test_raised_precision_removes_what_the_postcheck_found(lam_t):
 
 def test_postcheck_beyond_the_default_horizon_promises_only_what_raised_precision_does():
     params = beyond_doubles(20.0, 400)
-    doubles = postcheck(params, backorder_table(params))
+    doubles = postcheck(params, with_value(backorder_table(params), "backorder_variance", 300, -1e-300))
     raised = postcheck(params, backorder_table(params, raised_precision=True), raised_precision=True)
 
-    assert all(check.suggests_raised_precision for check in doubles)
+    assert doubles and all(check.suggests_raised_precision for check in doubles)
     assert all(f"removes it up to stock level {default_max_stock_level(20.0)}" in check.decision for check in doubles)
+    # the recursion's residue far beyond the mean, which the definitions in doubles resolve
     assert raised and all(check.level == "warning" and not check.suggests_raised_precision for check in raised)
+    assert all("Computed without raised precision, every row is summed" in check.decision for check in raised)
 
 
 def test_postcheck_shows_a_value_just_above_its_bound_as_it_is():
     params = beyond_doubles(5.0)
-    finding = next(check.finding for check in postcheck(params, backorder_table(params)) if "no_shortage_prob" in check.finding)
+    table = with_value(backorder_table(params), "no_shortage_prob", 12, 1.0000000000000002)
+    finding = next(check.finding for check in postcheck(params, table) if "no_shortage_prob" in check.finding)
 
     assert "the most extreme 1.0000000000000" in finding
 

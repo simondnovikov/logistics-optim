@@ -9,6 +9,7 @@ from logistics_optim.tabular import TabularLayout
 
 from .compute import (
     backorder_table,
+    backorder_tables,
     basket_for_availability_targets,
     basket_for_target,
     check_computable,
@@ -47,6 +48,7 @@ __all__ = [
     "SingleBaseSingleLRUInput",
     "SingleBaseSingleLRURawInput",
     "backorder_table",
+    "backorder_tables",
     "basket_for_availability_targets",
     "basket_for_target",
     "check_computable",
