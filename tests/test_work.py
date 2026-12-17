@@ -6,6 +6,9 @@ from collections.abc import Callable
 import pytest
 from pydantic import BaseModel
 
+from logistics_optim.models.depot_multi_base_multi_lru.schema import (
+    LRUItem as Model10Item,
+)
 from logistics_optim.models.depot_multi_base_single_lru.schema import Base
 from logistics_optim.models.depot_multi_base_single_lru_multi_sru.schema import (
     Base as Model5Base,
@@ -461,6 +464,43 @@ def model_7(p: BaseModel) -> list[Variant]:
     ]
 
 
+MODEL_10 = "depot_multi_base_multi_lru"
+
+
+def model_10(p: BaseModel) -> list[Variant]:
+    def items(count: int, depth: int, bases: int = 3) -> list[Model10Item]:
+        # every base's rate its own, so that no two share a table
+        return [
+            p.items[i % 3].model_copy(
+                update={
+                    "item_name": f"i{i}",
+                    "max_stock_level": depth,
+                    "bases": [
+                        Base(base_name=f"b{j}", arrival_rate=p.items[i % 3].bases[j % 3].arrival_rate * (1 + j / 1000))
+                        for j in range(bases)
+                    ],
+                }
+            )
+            for i in range(count)
+        ]
+
+    cheap = p.items[0].model_copy(update={"item_name": "cheap", "unit_cost": 1.0, "max_stock_level": 120})
+    return [
+        ("example", p, False),
+        ("raised precision", p.model_copy(update={"items": items(3, 20)}), True),
+        ("40 LRUs, 4 spares each", p.model_copy(update={"items": items(40, 4)}), False),
+        ("20 LRUs, 4 spares each, raised precision", p.model_copy(update={"items": items(20, 4)}), True),
+        # the fixed costs of an LRU's curve and of its checks, with nothing to buy
+        ("100 LRUs of no spares", p.model_copy(update={"items": items(100, 0)}), False),
+        ("2 LRUs of no spares", p.model_copy(update={"items": items(2, 0)}), False),
+        ("2 LRUs, 60 bases", p.model_copy(update={"items": items(2, 6, 60)}), False),
+        ("2 LRUs, 40 bases, raised precision", p.model_copy(update={"items": items(2, 6, 40)}), True),
+        ("one cheap LRU to its horizon, 10 dear", p.model_copy(update={"items": [cheap, *items(10, 3)], "cost_cap": 1e9}), False),
+        # every curve is computed as far as the cap alone would buy, and few steps fit under it together
+        ("30 LRUs, a cap of a few spares", p.model_copy(update={"items": items(30, 80), "cost_cap": 2e4}), False),
+    ]
+
+
 VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "single_base_single_lru": model_1,
     "single_base_multi_lru": model_2,
@@ -471,6 +511,7 @@ VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     "finite_fleet_repair_channels": model_7,
     MODEL_8: model_8,
     "depot_single_base_multi_lru_flying_program": model_9,
+    MODEL_10: model_10,
 }
 
 
@@ -527,6 +568,27 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 "unit_cost": spread(0, 3),
                 "cost_cap": spread(1, 4),
                 "mean_repair_time": spread(-1, 1.5),
+                "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+                "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+                "approximation": rng.choice(["metric", "vari-metric"]),
+            }
+        )
+    if name == MODEL_10:
+        bases = [f"b{j}" for j in range(rng.randint(1, 6))]
+        items = [
+            Model10Item(
+                item_name=f"i{i}",
+                unit_cost=spread(0, 3),
+                mean_repair_time=spread(-1, 1.5),
+                bases=[Base(base_name=base, arrival_rate=spread(-2, 0.7)) for base in bases],
+                max_stock_level=rng.randint(0, 40),
+            )
+            for i in range(rng.randint(2, 8))
+        ]
+        return p.model_copy(
+            update={
+                "items": items,
+                "cost_cap": spread(1, 4),
                 "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
                 "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
                 "approximation": rng.choice(["metric", "vari-metric"]),
@@ -625,6 +687,8 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
 # random inputs per model, each with at most this much work, so that they run fast
 RANDOM_INPUTS = 15
 RANDOM_WORK = 3e4
+# several curves each, so that all but the smallest inputs are above that
+RANDOM_WORK_OF = {MODEL_10: 2e5}
 
 
 def random_variants(name: str, p: BaseModel) -> list[Variant]:
@@ -637,14 +701,14 @@ def random_variants(name: str, p: BaseModel) -> list[Variant]:
             spec.precompute(None, params, raised_precision=raised)
         except ValueError:
             continue
-        if spec.work(params, raised_precision=raised) > RANDOM_WORK:
+        if spec.work(params, raised_precision=raised) > RANDOM_WORK_OF.get(name, RANDOM_WORK):
             continue
         variants.append((f"random {len(variants)}", params, raised))
     return variants
 
 
 # models whose `work` bounds their precompute and postcheck too, not only the core table
-CHECKS_IN_WORK = {MODEL_8}
+CHECKS_IN_WORK = {MODEL_8, MODEL_10}
 
 
 def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
@@ -690,7 +754,7 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
     params = spec.resolve(spec.example)
     bounded = name in ("single_base_single_lru", "finite_fleet_repair_channels")
     update = {"max_stock_level": 10**200} if bounded else {"cost_cap": 1e200}
-    if name in ("single_base_multi_lru", MODEL_8, "depot_single_base_multi_lru_flying_program"):
+    if name in ("single_base_multi_lru", MODEL_8, "depot_single_base_multi_lru_flying_program", MODEL_10):
         update["items"] = [item.model_copy(update={"max_stock_level": 10**200}) for item in params.items]
 
     start = time.perf_counter()
@@ -718,10 +782,10 @@ def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
 
     assert time.perf_counter() - start < 0.1
     assert not math.isnan(work)
-    # Models 2, 6 and 8 do not run their tables further for a fleet, and Models 1 and 4 in doubles read
+    # Models 2, 6, 8 and 10 do not run their tables further for a fleet, and Models 1 and 4 in doubles read
     # the levels N above their rows, not the N levels between
     one_pipeline = ("single_base_single_lru", "single_base_single_lru_multi_sru")
-    if name not in (*one_pipeline, "single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
+    if name not in (*one_pipeline, "single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8, MODEL_10):
         assert work >= 1e154
     if name in one_pipeline:
         assert spec.work(params, raised_precision=True) >= 1e154
@@ -735,6 +799,7 @@ SHEETS = {
     "depot_multi_base_single_lru_multi_sru": ("srus", "sru_name"),
     MODEL_8: ("items", "item_name"),
     "depot_single_base_multi_lru_flying_program": ("items", "item_name"),
+    MODEL_10: ("items", "item_name"),
 }
 
 
@@ -866,6 +931,7 @@ ABSURD = {
     "depot_multi_base_single_lru_lateral": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}],
     "single_base_single_lru_multi_sru": [{"cost_cap": 1.7e308}, {"unit_cost": TINY}, {"srus": TINY}],
     MODEL_8: [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
+    MODEL_10: [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
     "depot_multi_base_single_lru_multi_sru": [
         {"cost_cap": 1.7e308},
         {"depot_unit_cost": TINY},

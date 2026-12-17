@@ -51,7 +51,7 @@ class ItemRawInput(BaseModel):
     hours its installed units fly); `mtbr_calendar_time` of one installed
     unit; `removals_per_1000_hours` of one installed unit, with the same
     utilization. Per installed unit: with qpa 1, per system, as in Models
-    1-7, which read these columns per system, all installed units
+    1-7 and 10, which read these columns per system, all installed units
     together, so at a qpa above 1 the same value means a different rate."""
 
     model_config = ConfigDict(allow_inf_nan=False)

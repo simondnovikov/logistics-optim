@@ -55,7 +55,7 @@ def whole_days(value: float, unit: TimeUnit) -> int | None:
 class ItemRawInput(BaseModel):
     """One LRU, as a row of the `items` sheet. Its failure rate per flying
     hour is given in either of two ways (`INPUT_PATHS`), with column names
-    Models 1 to 7 also use: here per installed unit, there per system, all
+    Models 1 to 7 and 10 also use: here per installed unit, there per system, all
     units together, so at a `quantity_per_system` above 1 they differ."""
 
     model_config = ConfigDict(allow_inf_nan=False)

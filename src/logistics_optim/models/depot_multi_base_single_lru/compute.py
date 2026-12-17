@@ -234,7 +234,7 @@ def precompute(raw: object, params: DepotMultiBaseSingleLRUInput, *, raised_prec
         *paths,
         *pooled,
         *precision_checks(pipeline_means(params), raised_precision=raised_precision),
-        _approximation_check(params),
+        approximation_check(params),
     ]
 
 
@@ -248,7 +248,7 @@ def precision_checks(means: dict[str, float], *, raised_precision: bool) -> list
     )
 
 
-def _approximation_check(params: DepotMultiBaseSingleLRUInput) -> Check:
+def approximation_check(params: DepotMultiBaseSingleLRUInput) -> Check:
     if params.approximation == "metric":
         decision = "Every base's pipeline is taken as Poisson (METRIC)."
     else:

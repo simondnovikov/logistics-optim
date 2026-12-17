@@ -8,6 +8,7 @@ DEEP = {
     "single_base_multi_lru": {"cost_cap": 1e9},
     "depot_multi_base_single_lru": {"cost_cap": 1_150_000.0},
     "depot_multi_base_single_lru_lateral": {"cost_cap": 1_150_000.0},
+    "depot_multi_base_multi_lru": {"max_stock_level": 100, "cost_cap": 1e9},
     "single_base_single_lru_multi_sru": {"cost_cap": 2_500_000.0},
     "depot_multi_base_single_lru_multi_sru": {"cost_cap": 3_500_000.0},
     "depot_single_base_multi_lru_flying_program": {"max_stock_level": 70, "cost_cap": 1e9},

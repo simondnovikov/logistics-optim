@@ -50,10 +50,10 @@ it is three sheets:
   `quantity_per_system`, `nrts_share`, the three times each with its own
   `_unit` column (`day` by default), and optionally `max_stock_level`. The
   failure rate per flying hour comes from either of two paths
-  (`INPUT_PATHS`, below), with column names Models 1 to 7 also use.
+  (`INPUT_PATHS`, below), with column names Models 1 to 7 and 10 also use.
   Here both are per installed unit, not per system: an item installed
   twice on each system fails twice as often per system flying hour.
-  Models 1 to 7 read the same columns per system, all installed units
+  Models 1 to 7 and 10 read the same columns per system, all installed units
   together, so at a `quantity_per_system` above 1 the same value means a
   different rate there.
   `path_checks()` records which was used and warns when the other is

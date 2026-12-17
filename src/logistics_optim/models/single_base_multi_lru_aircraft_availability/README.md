@@ -102,7 +102,7 @@ four sheets: `items`, `subtypes`, `applications` (may be empty) and
 
 The rates are per installed unit, so with `qpa` 1 per system: with one
 subtype, `qpa` 1 and share 1 these are Model 1's columns of the same
-names. Models 1 to 7 read these columns per system, all installed units
+names. Models 1 to 7 and 10 read these columns per system, all installed units
 together, whatever their `quantity_per_system`, so at a `qpa` above 1
 the same value means a different rate there. A path field written `subtypes.utilization_per_system` is a column
 of another sheet (`logistics_optim.input_paths`): the path is complete

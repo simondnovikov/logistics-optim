@@ -423,4 +423,5 @@ The rest:
   (`core_table` is `analytic_efficient_curve`), with the `items`, `bases`
   and `settings` sheets above.
 
-Several LRU types at a depot and its bases are not covered here.
+Several LRU types at a depot and its bases are Model 10, which runs this
+model's `analytic_efficient_curve` for each.
