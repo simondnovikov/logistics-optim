@@ -136,6 +136,7 @@ double; `ValueError` at S = 0.
 F, the source's interpolation value from A and the lateral supply time T:
 the share, between 0 and 1, of the gap between the bounds that is left with
 lateral supply. 0 at T = 0 whatever A is; it rises towards 1 as T grows.
+A T is taken as log A + log T.
 
 ### `check_interpolation_defined(params)`
 

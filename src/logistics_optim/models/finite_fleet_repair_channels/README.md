@@ -200,13 +200,18 @@ depot channels, then that with B for each number of base channels and each
 - The normalizing constant is formed as the sum over `n_U < M` plus the sum
   over `n_U >= M`, so the share of the second is at most 1 as computed.
 - With `raised_precision=True` the same convolution runs in
-  `DECIMAL_DIGITS` (50) decimal digits on the factors themselves (Python's
-  `Decimal` holds their range), with the results rounded to doubles; it is
-  about 20 times slower. It holds one base channel's factors at a time, so
-  its memory too grows with `M + max_stock_level` and the size of the box:
-  1,000 systems with 1,000 base channels took about 2 MB above the
-  interpreter. Each base channel's factors are built once per number of
-  depot channels.
+  `DECIMAL_DIGITS` (50) decimal digits, with the results rounded to
+  doubles; it is about 5 to 50 times slower, and up to about 200 times for
+  a box with many base channels and no spares, where the exponentials are
+  most of the run. Each factor is carried as its
+  logarithm and exponentiated once, as it enters the sums, whose terms are
+  products of factors (Python's `Decimal` holds their range, which a double
+  does not). An exponential of 50 digits costs some 80 products, and one
+  per term, as in doubles, would take some 50 times as long for the same
+  digits. The base's factors are kept from one number of depot channels to
+  the next up to `KEPT_FACTORS` (100,000) of them, about 10 MB, and
+  computed again for each beyond, so memory too grows with `M +
+  max_stock_level` and the size of the box.
 
 ### `design_costs(params)`
 
@@ -329,7 +334,8 @@ terms of the convolutions,
 `3 c_D max ((N + 1)^2 + c_B max (N + 1)(y max + 1))` with `N = M + y max` and the channel bounds of `box`: three
 distinct sums per design, the two halves of the normalizing constant and
 the backorders) at `LOG_TERM_WORK` (0.012), or `DECIMAL_TERM_WORK` (0.2)
-at raised precision, plus `DESIGN_WORK` (0.5) per design,
+at raised precision with `DECIMAL_FACTOR_WORK` (6) for each factor
+exponentiated (`decimal_factors(params)`), plus `DESIGN_WORK` (0.5) per design,
 `DEPOT_CHANNEL_WORK` (160) per number of depot channels and
 `CHANNEL_PAIR_WORK` (12) per pair of numbers of base and depot channels
 (each costs a few array operations, however few its terms), and `RUN_WORK`
@@ -338,7 +344,9 @@ the measured run: below 1 (0.61 at worst, a unit taking about 4.1
 microseconds) for large fleets with as many base channels, one to three
 depot channels and up to three spares, where each base channel's cost
 does not shrink with the spares; about 4.5 for square boxes without
-spares.
+spares. At raised precision it was about 0.45 to 0.55 for boxes of 100 and
+more base channels without spares (a unit taking up to about 5.7
+microseconds, on a busy machine), whose runs are mostly exponentials.
 
 ## Plots, example, registry
 

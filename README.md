@@ -48,7 +48,7 @@ in closed form. Model 5 may compute the first two of its three steps, as its
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
 of the run, which can be most of it); it then raises where `table_rows`
 raises. There (`tests/test_work.py` checks it, with random inputs and
-inputs built to be slow) runs took up to about 4 microseconds per unit, a
+inputs built to be slow) runs took up to about 6 microseconds per unit, a
 unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model. Measured for version 0.26.0, on a machine
@@ -66,7 +66,9 @@ about 2 to 12 times for Model 9, and for Model 5 about 3.6 to
 200 and 480 times on the two timing inputs where it does not (the
 availability's cost is counted at every point Step 3 could reach). It is
 about 2 to 4 times for
-Model 6, about 2.3 to 6.2 times for Model 7, and about 1.5 to 16 times for
+Model 6, about 2.3 to 6.2 times for Model 7 (measured again for 0.26.3 at raised
+precision with many base channels and no spares, on a busy machine: about
+0.45 to 0.55 at 2.5 microseconds a unit), and about 1.5 to 16 times for
 Model 8 (the most with few slots empty on many subtypes at raised
 precision). It is `inf` for an input too
 large to count in a float, never NaN.

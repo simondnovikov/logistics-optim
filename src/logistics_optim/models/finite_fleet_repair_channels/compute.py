@@ -12,12 +12,14 @@ import math
 import sys
 from collections.abc import Mapping
 from decimal import Decimal, localcontext
+from functools import lru_cache
 
 import numpy as np
 import pandas as pd
 
 from ...availability import single_lru_availability
 from ...checks import Check, out_of_range
+from ...poisson import decimal_log_integers
 from ...precision import DECIMAL_DIGITS, decimal_context
 from ..single_base_single_lru.compute import (
     as_work,
@@ -28,6 +30,10 @@ from .schema import FiniteFleetRepairChannelsInput
 # the most doubles in one block of the log-domain sums: a large box is summed
 # block by block, so that memory grows with M + y, not with its square
 BLOCK_SIZE = 1_000_000
+
+# the most of the base's 50-digit factors kept from one number of depot channels
+# to the next, about 10 MB; a wider box exponentiates them again for each
+KEPT_FACTORS = 100_000
 
 
 def box(params: FiniteFleetRepairChannelsInput) -> tuple[int, int, int]:
@@ -124,13 +130,16 @@ def _log_base_factors(log_x: float, first: int, last: int, log_factorial: np.nda
     return powers - log_a
 
 
-def _decimal_factors(x: Decimal, channels: int, n_max: int) -> list[Decimal]:
-    """x^n / A(n) for n = 0..n_max, A from equation (5): A(n) / A(n - 1) is
-    n up to the number of channels and the number of channels above."""
-    factors = [Decimal(1)]
-    for n in range(1, n_max + 1):
-        factors.append(factors[-1] * x / min(n, channels))
-    return factors
+def _decimal_log_factors(x: Decimal, channels: int, log_integers: list[Decimal]) -> list[Decimal]:
+    """log(x^n / A(n)) for n = 0..n_max, A from equation (5), given log(n)
+    for n = 0..n_max (`decimal_log_integers`): A(n) / A(n - 1) is n up to
+    the number of channels and the number of channels above. Minus infinity
+    past n = 0 for an x of 0."""
+    log_x = x.ln() if x else Decimal("-Infinity")
+    log_factors = [Decimal(0)]
+    for n in range(1, len(log_integers)):
+        log_factors.append(log_factors[-1] + log_x - log_integers[min(n, channels)])
+    return log_factors
 
 
 def _logsumexp(terms: np.ndarray, axis: int) -> np.ndarray:
@@ -162,7 +171,8 @@ def _log_sums(
     x of `log_relative_utilizations`: Buzen's convolution of the three
     nodes' factors, first U with D, then the result with B, every sum
     computed from its terms' logarithms, in blocks of at most `BLOCK_SIZE`
-    terms."""
+    terms: the factors themselves leave the range of a double at large
+    fleets."""
     systems = params.number_of_systems
     stock, base_channels, depot_channels = box(params)
     n_max = systems + stock
@@ -201,8 +211,12 @@ def _decimal_sums(
     params: FiniteFleetRepairChannelsInput, weights: dict[tuple[int, ...], list[int]]
 ) -> dict[tuple[int, ...], np.ndarray]:
     """`_log_sums` in `DECIMAL_DIGITS`-digit decimal arithmetic, as the
-    sums themselves rather than their logarithms (the range of `Decimal`
-    holds them), with the x of `log_relative_utilizations`."""
+    sums themselves rather than their logarithms, with the x of
+    `log_relative_utilizations`: each node's factors are carried as
+    logarithms and exponentiated once each, as they enter the sums, whose
+    terms are products of them (the range of `Decimal` holds them). An
+    exponential costs some 80 products, so one per term would take some 50
+    times as long, for the same digits."""
     systems = params.number_of_systems
     stock, base_channels, depot_channels = box(params)
     n_max = systems + stock
@@ -215,9 +229,17 @@ def _decimal_sums(
             x_depot = (1 - alpha + alpha * beta) * depot_time / (alpha * base_time)
         else:
             x_up, x_base, x_depot = 1 / Decimal(params.failure_rate), Decimal(0), depot_time
-        up = _decimal_factors(x_up, systems, n_max)
+        log_integers = decimal_log_integers(n_max + 1)
+
+        def factors(x: Decimal, channels: int) -> list[Decimal]:
+            return [log.exp() for log in _decimal_log_factors(x, channels, log_integers)]
+
+        base_factors = factors
+        if base_channels * (n_max + 1) <= KEPT_FACTORS:
+            base_factors = lru_cache(maxsize=None)(factors)
+        up = factors(x_up, systems)
         for depot_channel in range(1, depot_channels + 1):
-            depot = _decimal_factors(x_depot, depot_channel, n_max)
+            depot = factors(x_depot, depot_channel)
             up_depots = {}
             for name, weight in weights.items():
                 weighted = [w * u if w else None for w, u in zip(weight, up, strict=True)]
@@ -225,9 +247,8 @@ def _decimal_sums(
                     sum((weighted[n] * depot[t - n] for n in range(t + 1) if weighted[n] is not None), Decimal(0))
                     for t in range(n_max + 1)
                 ]
-            # one base channel's factors at a time: all of them at once are base_channels * (n_max + 1) Decimals
             for c in range(base_channels):
-                base = _decimal_factors(x_base, c + 1, n_max)
+                base = base_factors(x_base, c + 1)
                 for name, up_depot in up_depots.items():
                     for y in range(stock + 1):
                         total = systems + y
@@ -472,6 +493,8 @@ def table_rows(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool
 # however small, measured on one machine
 LOG_TERM_WORK = 0.012
 DECIMAL_TERM_WORK = 0.2
+# one factor at raised precision: its logarithm and its exponential
+DECIMAL_FACTOR_WORK = 6.0
 DESIGN_WORK = 0.5
 # each number of depot channels, and each pair of numbers of base and depot
 # channels, costs a few array operations, however few its terms
@@ -492,21 +515,36 @@ def sum_terms(params: FiniteFleetRepairChannelsInput) -> float:
     return finite_or_inf(3 * depot * (n * n + base * n * stock))
 
 
+def decimal_factors(params: FiniteFleetRepairChannelsInput) -> float:
+    """How many factors `_decimal_sums` exponentiates: M + y max + 1 for U,
+    for each number of depot channels, and for each number of base
+    channels, once or, beyond `KEPT_FACTORS`, for each number of depot
+    channels."""
+    stock_max, base_max, depot_max = box(params)
+    n = as_work(params.number_of_systems + stock_max + 1)
+    base, depot = as_work(base_max), as_work(depot_max)
+    return finite_or_inf(n * (1 + depot + base * (1 if base * n <= KEPT_FACTORS else depot)))
+
+
 def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> float:
     """An upper bound, up to the constants measured for it, on the
     elementary steps `analytic_efficient_designs(params,
     raised_precision=raised_precision)` takes, known without running it:
-    `sum_terms` at `LOG_TERM_WORK`, or at `DECIMAL_TERM_WORK` at raised
-    precision, `DESIGN_WORK` per design of the box, `DEPOT_CHANNEL_WORK`
+    `sum_terms` at `LOG_TERM_WORK`, or at raised precision at
+    `DECIMAL_TERM_WORK` with `decimal_factors` at `DECIMAL_FACTOR_WORK`,
+    `DESIGN_WORK` per design of the box, `DEPOT_CHANNEL_WORK`
     per number of depot channels and `CHANNEL_PAIR_WORK` per pair of
     numbers of base and depot channels."""
-    per_term = DECIMAL_TERM_WORK if raised_precision else LOG_TERM_WORK
+    if raised_precision:
+        sums = DECIMAL_TERM_WORK * sum_terms(params) + DECIMAL_FACTOR_WORK * decimal_factors(params)
+    else:
+        sums = LOG_TERM_WORK * sum_terms(params)
     designs = as_work(table_rows(params))
     _, base_max, depot_max = box(params)
     pairs = as_work(base_max) * as_work(depot_max)
     return finite_or_inf(
         RUN_WORK
-        + per_term * sum_terms(params)
+        + sums
         + DESIGN_WORK * designs
         + DEPOT_CHANNEL_WORK * as_work(depot_max)
         + CHANNEL_PAIR_WORK * pairs

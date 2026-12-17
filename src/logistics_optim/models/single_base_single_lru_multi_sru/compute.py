@@ -23,7 +23,10 @@ from ...availability import (
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
-from ...negative_binomial import decimal_probabilities_beyond
+from ...negative_binomial import (
+    decimal_log_negative_binomial,
+    decimal_probabilities_beyond,
+)
 from ...precision import (
     check_pipelines_computable,
     decimal_context,
@@ -452,7 +455,8 @@ def _negative_binomial_availability(table: pd.DataFrame, mean: float, excess: fl
         beyond = negative_binomial_backorder_moments(mean, excess, max(top + 1, fleet), top + 1 + fleet)
         return pd.Series(share_up(rows, beyond, fleet), index=table.index)
     last = table.iloc[-1]
-    probabilities = decimal_probabilities_beyond(mean, excess, last["p"].ln(), top, fleet)
+    log_last = decimal_log_negative_binomial(mean, excess, top + 1)[-1]
+    probabilities = decimal_probabilities_beyond(mean, excess, log_last, top, fleet)
     beyond = expected_backorders_beyond(probabilities, last["shortage_prob"], last["expected_backorders"], top, fleet)
     down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, fleet)
     return share_up_availability(pd.Series(down, index=table.index), fleet)

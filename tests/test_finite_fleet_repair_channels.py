@@ -1,6 +1,7 @@
 import math
 import subprocess
 import sys
+from decimal import Decimal, localcontext
 
 import numpy as np
 import pandas as pd
@@ -17,6 +18,7 @@ from logistics_optim.models.finite_fleet_repair_channels import (
     box,
     cheapest_designs,
     check_computable,
+    compute,
     design_table,
     efficient_designs,
     expectations,
@@ -32,6 +34,7 @@ from logistics_optim.models.finite_fleet_repair_channels.plots import (
     plot_designs,
     plot_efficient_curve,
 )
+from logistics_optim.poisson import decimal_log_integers
 from logistics_optim.registry import get_model
 
 
@@ -159,6 +162,40 @@ def test_raised_precision_agrees_with_doubles():
 
     for column in ("expected_backorders", "availability", "prob_all_operating"):
         np.testing.assert_allclose(decimals[column], doubles[column], rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize("x", ["0", "1", "3.7", "1e-30", "1e200"])
+@pytest.mark.parametrize("channels", [1, 4, 40])
+def test_the_decimal_factors_are_the_logarithms_of_equation_5(x, channels):
+    with localcontext() as context:
+        context.prec = 80
+        a = [math.prod(min(i, channels) for i in range(1, n + 1)) for n in range(31)]
+        expected = [Decimal(x) ** n / a[n] if n else Decimal(1) for n in range(31)]
+        with localcontext() as fifty:
+            fifty.prec = 50
+            factors = [log.exp() for log in compute._decimal_log_factors(Decimal(x), channels, decimal_log_integers(31))]
+        assert all(abs(f - e) <= e * Decimal("1e-44") for f, e in zip(factors, expected, strict=True))
+
+
+def test_factors_kept_or_computed_again_give_the_same_designs(monkeypatch):
+    params = resolve(EXAMPLE).model_copy(update={"max_stock_level": 5, "max_base_channels": 4, "max_depot_channels": 3})
+    kept, kept_work = design_table(params, raised_precision=True), compute.work(params, raised_precision=True)
+
+    monkeypatch.setattr(compute, "KEPT_FACTORS", 0)
+
+    pd.testing.assert_frame_equal(design_table(params, raised_precision=True), kept, check_exact=True)
+    assert compute.work(params, raised_precision=True) > kept_work
+
+
+def test_a_large_reliable_fleet_whose_factors_leave_the_range_of_a_double():
+    example = resolve(EXAMPLE)
+    update = {"number_of_systems": 1000, "max_stock_level": 1, "max_base_channels": 1, "max_depot_channels": 2}
+    params = example.model_copy(update=update | {"failure_rate": example.failure_rate / 50})
+
+    doubles, decimals = design_table(params), design_table(params, raised_precision=True)
+
+    for column in ("expected_backorders", "prob_all_operating"):
+        assert doubles[column].tolist() == pytest.approx(decimals[column].tolist(), rel=1e-11, abs=0)
 
 
 def test_a_large_fleet_is_computed_without_overflow_and_agrees_with_decimals():
