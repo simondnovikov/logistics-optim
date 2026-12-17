@@ -175,10 +175,15 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
 
 
 def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
-    """What the computed table shows that its reader has to know: a total or
-    a quotient below zero, a total that goes up, or an
-    availability outside [0, 1], with what would remove it; and the steps
-    without an availability (`aircraft_availability`'s NaN)."""
+    """What the computed table shows that its reader has to know:
+    `allocation_range_checks`, and the steps without an availability
+    (`aircraft_availability`'s NaN)."""
+    return allocation_range_checks(table, raised_precision=raised_precision) + undefined_availability_checks(table)
+
+
+def allocation_range_checks(table: pd.DataFrame, *, raised_precision: bool) -> list[Check]:
+    """A total or a quotient below zero, a total that goes up, or an
+    availability outside [0, 1], with what would remove it."""
     bounds = {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)}
     if "availability" in table.columns:
         bounds["availability"] = (0.0, 1.0)
@@ -189,7 +194,7 @@ def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_pr
             f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} steps, the first at step "
             f"{rises.idxmax()}: a step with a negative quotient was taken."
         )
-    return _range_checks(findings, raised_precision=raised_precision) + _undefined_availability(table)
+    return _range_checks(findings, raised_precision=raised_precision)
 
 
 def _range_checks(findings: list[str], *, raised_precision: bool) -> list[Check]:
@@ -210,14 +215,16 @@ def _range_checks(findings: list[str], *, raised_precision: bool) -> list[Check]
     return [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
 
 
-def _undefined_availability(table: pd.DataFrame) -> list[Check]:
+def undefined_availability_checks(table: pd.DataFrame, items: str = "all items") -> list[Check]:
+    """A `warning` about the steps of `table` whose availability is NaN,
+    under the name `items`."""
     if "availability" not in table.columns or not table["availability"].isna().any():
         return []
     undefined = table["availability"].isna()
     return [
         Check(
             "postcheck",
-            "all items",
+            items,
             f"availability is blank in {int(undefined.sum())} of {len(table)} steps, the first at step "
             f"{undefined.idxmax()}: there some item's expected backorders exceed number_of_systems. The "
             "availability formula takes an item's expected backorders over number_of_systems as the "
