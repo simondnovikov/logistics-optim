@@ -785,6 +785,31 @@ def _approximation_check(params: Params) -> Check:
 # a fall of availability at a step by at most this much is rounding, not the shopping list's choice
 ROUNDING_FALL = 1e-12
 
+# At raised precision, the error taken for a change in a log confidence next to 0, in units of the last of
+# DECIMAL_DIGITS digits per cube of the rows the item's table runs over. Chosen from measurements, not a bound:
+# against 160 digits the largest error found was 6.2, over some 480 random items with pipeline means of 2 to 250,
+# maximum stocks of 60 to 560, NRTS shares of 0.001 to 1 and 1 to 3 systems.
+CHANGE_ERROR = 10.0
+
+
+def _unresolved_steps(params: Params, table: pd.DataFrame) -> pd.Series:
+    """Per step, whether the best benefit per unit cost is positive but, at
+    raised precision, at most the limit on a benefit (from `CHANGE_ERROR`)
+    over the unit cost of the cheapest item that can still be bought: such
+    an item's unresolved benefit can outrank a dear one's resolved benefit.
+    The limit is chosen from measurements, so a step decided by rounding can
+    be missed."""
+    systems = params.number_of_systems
+    size = max(item.max_stock_level + systems * item.quantity_per_system for item in params.items)
+    # a benefit sums the changes over D = 0..NAC with weights of at most 1
+    resolution = CHANGE_ERROR * float(size) ** 3 * 10.0**-DECIMAL_DIGITS * (systems + 1)
+    stock = table[[f"stock_level_{item.item_name}" for item in params.items]].to_numpy()[:-1]
+    buyable = stock < np.array([item.max_stock_level for item in params.items])
+    least_cost = np.where(buyable, [item.unit_cost for item in params.items], np.inf).min(axis=1)
+    scaled = table["scaled_marginal_value"].iloc[1:].astype(float)
+    with np.errstate(over="ignore"):
+        return (scaled > 0) & (scaled * least_cost <= resolution)
+
 
 def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed table shows that its reader has to know:
@@ -794,9 +819,11 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
     down), availability falling by more at a step (the shopping list's
     choice), steps where no item's benefit is positive (a warning, or an
     info check where availability is already within `ROUNDING_FALL` of
-    1), steps whose best benefit per unit cost is beyond the largest
-    double (a warning), and steps whose `marginal_value` is too small for a
-    double."""
+    1), at raised precision steps whose best benefit is positive but too
+    small for its arithmetic to rank the items by (a warning or an info
+    check, likewise), steps whose best benefit per unit cost is beyond the
+    largest double (a warning), and steps whose `marginal_value` is too
+    small for a double."""
     findings = out_of_range(table, {"expected_backorders": (0.0, None), "availability": (None, 1.0)})
     rises = table["expected_backorders"].astype(float).diff() > 0
     if rises.any():
@@ -883,6 +910,31 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 "info",
             )
         )
+    if raised_precision:
+        unresolved = _unresolved_steps(params, table)
+        for steps, where, level in (
+            (unresolved & ~full, "availability is below 1", "warning"),
+            (unresolved & full, f"availability is already within {ROUNDING_FALL:g} of 1", "info"),
+        ):
+            if not steps.any():
+                continue
+            consequence = (
+                ", so the rows after such a step can reach a target for more than it needs" if level == "warning" else ""
+            )
+            checks.append(
+                Check(
+                    "postcheck",
+                    "all items",
+                    f"The best benefit per unit cost is positive but too small for {DECIMAL_DIGITS}-digit arithmetic "
+                    f"to rank the items by at {int(steps.sum())} of {len(table) - 1} steps where {where}, the first "
+                    f"at step {steps.idxmax()}.",
+                    "Where more than one item is still below its max_stock_level, rounding in the items' confidences "
+                    f"can decide which one the list buys{consequence}. Computed without raised precision, the "
+                    "confidences are summed from their definitions, which resolves benefits down to the range of a "
+                    "double.",
+                    level,
+                )
+            )
     overflow = np.isposinf(scaled.astype(float))
     if overflow.any():
         checks.append(

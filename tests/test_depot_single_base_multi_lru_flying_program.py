@@ -582,6 +582,176 @@ def test_steps_where_no_benefit_is_positive_are_recorded():
     assert f"at {len(stuck) - 1} of {len(stuck) - 1} steps where availability is below 1" in warning.finding
 
 
+def two_items_to_full_availability(
+    hold: bool = False, flying_hours_per_day: float = 10.0, max_stock_levels: tuple[int, int] = (30, 25)
+) -> DepotSingleBaseMultiLRUFlyingProgramInput:
+    """Two items alike but for their price, with stock far beyond what 50
+    digits tell apart; with `hold`, a third one whose single spare leaves
+    availability near 0.61."""
+    times = {"nrts_share": 0.5, "base_repair_time": 2, "order_and_ship_time": 4, "depot_repair_time": 10}
+    top_a, top_b = max_stock_levels
+    items = [
+        LRUItem(item_name="a", unit_cost=1.0, failures_per_flying_hour=0.001, max_stock_level=top_a, **times),
+        LRUItem(item_name="b", unit_cost=2.0, failures_per_flying_hour=0.001, max_stock_level=top_b, **times),
+    ]
+    if hold:
+        items.append(LRUItem(item_name="hold", unit_cost=1.0, failures_per_flying_hour=0.02, max_stock_level=1, **times))
+    return DepotSingleBaseMultiLRUFlyingProgramInput(
+        items=items,
+        flying_program=[FlyingPeriod(from_day=0, flying_hours_per_day=flying_hours_per_day)],
+        evaluation_day=5,
+        number_of_systems=2,
+        cost_cap=1e9,
+    )
+
+
+def unresolved_checks(params, table: pd.DataFrame, raised_precision: bool = True) -> list:
+    checks = postcheck(params, table, raised_precision=raised_precision)
+    return [check for check in checks if "too small for 50-digit arithmetic" in check.finding]
+
+
+def unresolved_steps(params, table: pd.DataFrame) -> list[int]:
+    """The steps postcheck records, found by giving it one step at a time."""
+    return [step for step in table.index[1:] if unresolved_checks(params, table.loc[step - 1 : step])]
+
+
+@pytest.mark.parametrize(
+    ("hold", "step", "level", "where"),
+    [(False, 48, "info", "within 1e-12 of 1"), (True, 49, "warning", "where availability is below 1")],
+)
+def test_steps_whose_benefit_50_digits_do_not_resolve_are_recorded(hold, step, level, where):
+    params = two_items_to_full_availability(hold)
+    doubles = analytic_shopping_list(params)
+    decimals = analytic_shopping_list(params, raised_precision=True)
+    steps = unresolved_steps(params, decimals)
+    checks = postcheck(params, decimals, raised_precision=True)
+
+    assert (decimals.loc[step, "item_purchased"], doubles.loc[step, "item_purchased"]) == ("a", "b")
+    assert decimals.loc[step, "scaled_marginal_value"] > 0 and step in steps
+    (record,) = unresolved_checks(params, decimals)
+    assert record.level == level and where in record.finding and not record.suggests_raised_precision
+    assert f"at {len(steps)} of {len(decimals) - 1} steps" in record.finding
+    assert record.finding.endswith(f"the first at step {steps[0]}.")
+    assert ("for more than it needs" in record.decision) == (level == "warning")
+    assert "without raised precision" in record.decision
+    if level == "warning":
+        assert not [check for check in checks if "within its valid range" in check.finding]
+    assert (decimals.loc[steps, "scaled_marginal_value"] > 0).all()
+    assert not unresolved_checks(params, doubles, raised_precision=False)
+
+
+def hand_made_list(benefits: list[float], stock_a: list[int], availability: list[float]) -> pd.DataFrame:
+    """A list for `two_items_to_full_availability()` with these best ratios
+    at steps 1, 2, ..., a's stock and availability at steps 0, 1, ..."""
+    steps = range(len(stock_a))
+    return pd.DataFrame(
+        {
+            "marginal_value": [math.nan, *benefits],
+            "scaled_marginal_value": [math.nan, *benefits],
+            "expected_backorders": 0.0,
+            "availability": availability,
+            "stock_level_a": stock_a,
+            "stock_level_b": [step - (stock - stock_a[0]) for step, stock in zip(steps, stock_a)],
+        },
+        index=pd.RangeIndex(len(stock_a), name="step"),
+    )
+
+
+def test_a_resolved_benefit_is_recorded_while_a_cheaper_item_can_outrank_it():
+    """The limit on a benefit is 10 x 32^3 x 1e-50 x 3 = 9.8e-45. An item
+    b, at a cost of 2, with a benefit of 1.2e-44 is above it, but its ratio
+    of 6e-45 is within what the limit makes of a, at a cost of 1."""
+    params = two_items_to_full_availability()
+
+    assert unresolved_checks(params, hand_made_list([6e-45], [29, 29], [0.5, 0.5]))
+    # a bought out: only b is left to buy
+    assert not unresolved_checks(params, hand_made_list([6e-45], [30, 30], [0.5, 0.5]))
+    assert unresolved_checks(params, hand_made_list([4.5e-45], [30, 30], [0.5, 0.5]))
+
+
+def test_unresolved_steps_below_full_availability_and_at_it_are_counted_apart():
+    params = two_items_to_full_availability()
+    benefits = [1e-10, 1e-48, 0.0, math.inf, 1e-48, 1e-48, -1e-48]
+    table = hand_made_list(benefits, [0] * 8, [0.5, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0])
+
+    warning, info = unresolved_checks(params, table)
+    assert (warning.level, info.level) == ("warning", "info")
+    assert "at 2 of 7 steps where availability is below 1, the first at step 2." in warning.finding
+    assert "at 1 of 7 steps" in info.finding and info.finding.endswith("the first at step 6.")
+
+
+def test_a_large_pipeline_with_little_stock_has_no_unresolved_steps():
+    params = two_items_to_full_availability(flying_hours_per_day=1e6, max_stock_levels=(6, 5))
+    table = analytic_shopping_list(params, raised_precision=True)
+
+    assert len(table) == 12 and not unresolved_checks(params, table)
+
+
+def random_input(rng: np.random.Generator) -> DepotSingleBaseMultiLRUFlyingProgramInput:
+    return DepotSingleBaseMultiLRUFlyingProgramInput(
+        items=[
+            LRUItem(
+                item_name=name,
+                unit_cost=float(rng.choice([1.0, 3.0, 20.0, 400.0])),
+                failures_per_flying_hour=float(rng.uniform(0.0005, 0.01)),
+                quantity_per_system=int(rng.integers(1, 3)),
+                nrts_share=float(rng.uniform(0, 1)),
+                base_repair_time=int(rng.integers(1, 5)),
+                order_and_ship_time=int(rng.integers(1, 5)),
+                depot_repair_time=int(rng.integers(1, 12)),
+                max_stock_level=int(rng.integers(20, 41)),
+            )
+            for name in "abc"
+        ],
+        flying_program=[FlyingPeriod(from_day=0, flying_hours_per_day=20.0)],
+        evaluation_day=5,
+        number_of_systems=2,
+        cost_cap=1e9,
+    )
+
+
+def wrongly_bought(params, table: pd.DataFrame, exact: dict[str, pd.DataFrame]) -> list[int]:
+    """The steps with a positive best benefit whose item has, at the stock
+    before the step, a lower benefit per cost by the `exact` tables than
+    another item that can still be bought."""
+    columns = log_confidence_columns(params.number_of_systems)
+    logs = {name: rows[columns].to_numpy() for name, rows in exact.items()}
+    tops = {item.item_name: item.max_stock_level for item in params.items}
+    costs = {item.item_name: Decimal(item.unit_cost) for item in params.items}
+    wrong = []
+    for step in table.index[1:]:
+        if not table.loc[step, "scaled_marginal_value"] > 0:
+            continue
+        stock = {name: table.loc[step - 1, f"stock_level_{name}"] for name in logs}
+        log_at_most = sum(logs[name][stock[name]] for name in logs)
+        weights = [(value - max(log_at_most)).exp() for value in log_at_most]
+        ratios = {
+            name: sum(weights * (logs[name][stock[name] + 1] - logs[name][stock[name]])) / costs[name]
+            for name in logs
+            if stock[name] < tops[name]
+        }
+        # the list forms its benefits in doubles, so a tie to 12 digits is not a wrong purchase
+        if ratios[table.loc[step, "item_purchased"]] < max(ratios.values()) * (1 - Decimal("1e-12")):
+            wrong.append(step)
+    return wrong
+
+
+def test_every_spare_bought_by_rounding_is_at_a_recorded_step(monkeypatch):
+    rng = np.random.default_rng(76)
+    found = 0
+    for _ in range(6):
+        params = random_input(rng)
+        table = analytic_shopping_list(params, raised_precision=True)
+        with monkeypatch.context() as more_digits:
+            more_digits.setattr("logistics_optim.precision.DECIMAL_DIGITS", 160)
+            exact = item_tables(params, raised_precision=True)
+            with localcontext(decimal_context()):
+                wrong = wrongly_bought(params, table, exact)
+        assert set(wrong) <= set(unresolved_steps(params, table))
+        found += len(wrong)
+    assert found >= 1
+
+
 def test_the_list_stops_at_the_spare_reaching_the_cost_cap_or_when_every_item_is_bought_out():
     params = small()
     capped = shopping_list(item_tables(params), params.number_of_systems, 7.0)
