@@ -280,11 +280,10 @@ that mean.
 - Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE` of
   `logistics_optim.precision`), the
   whole computation runs in doubles. Deep SRU stocks, which a large
-  `cost_cap` reaches, then leave rounding residue in the SRUs' summed
-  backorder variance: slightly negative values, and rows where it is not
-  above their summed expected backorders, so that the Poisson limit is
-  used. The example's `cost_cap` stays below that; the default one does
-  not.
+  `cost_cap` reaches, then leave rows where the SRUs' summed backorder
+  variance is not above their summed expected backorders (rounding at
+  values that small), so that the Poisson limit is used. The example's
+  `cost_cap` stays below that; the default one does not.
 - Above 500, or with `raised_precision=True`, it runs in 50-digit decimal
   arithmetic (`DECIMAL_DIGITS`): the SRU and LRU tables keep their
   `Decimal` values, as do Model 2's running totals and the SRUs' sums, and
@@ -363,7 +362,9 @@ that precision, in Model 1's unit, known without running it:
   rows, each a point of the efficient curve (`POINT_WORK`, 3, and
   `POINT_SRU_WORK`, 0.5 per SRU column). With `number_of_systems` N each
   table's recursion is continued N stock levels (Model 1's
-  `CONTINUED_ROW_WORK` each), each curve costs `AVAILABILITY_CURVE_WORK`
+  `CONTINUED_ROW_WORK` each; a Poisson table in doubles, which reads the
+  levels N above its rows instead, is counted the same way), each curve
+  costs `AVAILABILITY_CURVE_WORK`
   (100) more and each row Model 1's `AVAILABILITY_ROW_WORK`. Model 2's
   `sum_over_states` bounds the sum over the solutions.
 - With mixed SRU prices the bound can be several times the run: Step 1

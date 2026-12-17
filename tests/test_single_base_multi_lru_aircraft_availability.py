@@ -49,6 +49,7 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability.plots im
     plot_stock_levels_by_item,
 )
 from logistics_optim.models.single_base_single_lru import SingleBaseSingleLRUInput
+from logistics_optim.models.single_base_single_lru import compute as model_1_compute
 from logistics_optim.models.single_base_single_lru.compute import (
     backorder_table,
     decimal_context,
@@ -719,8 +720,9 @@ def test_rounding_residue_is_reported_with_raised_precision_as_the_remedy():
     assert [c.level for c in postcheck(params, raised, raised_precision=True)] == ["info"]
 
 
-def test_postcheck_finds_one_items_negative_backorders_when_the_total_stays_positive():
-    # a's doubles go below zero at the end of its horizon; b, never bought, keeps the total positive
+def test_postcheck_finds_one_items_negative_backorders_when_the_total_stays_positive(monkeypatch):
+    # a's table, recomputed by the postcheck, goes below zero at the end of its horizon (as the recursion in
+    # doubles left it); b, never bought, keeps the total positive
     items = [
         Item(item_name="a", arrival_rate=6.0, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=148),
         Item(item_name="b", arrival_rate=30.0, mean_repair_time=10.0, unit_cost=1e6, max_stock_level=0),
@@ -728,7 +730,15 @@ def test_postcheck_finds_one_items_negative_backorders_when_the_total_stays_posi
     params = one_subtype(items, 400, cost_cap=1e6)
     table = analytic_shopping_list(params)
     assert table["expected_backorders"].min() > 0 and table["stock_level_a"].iloc[-1] == 148
+    computed = model_1_compute.backorder_table
 
+    def with_residue(item, **keywords):
+        result = computed(item, **keywords)
+        if item.item_name == "a" and not keywords.get("raised_precision"):
+            result.loc[result.index[-1], "expected_backorders"] = -1e-17
+        return result
+
+    monkeypatch.setattr(model_1_compute, "backorder_table", with_residue)
     warnings = [c for c in postcheck(params, table) if c.level == "warning"]
 
     assert [c.item for c in warnings] == ["a"]

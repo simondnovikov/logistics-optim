@@ -88,13 +88,13 @@ own resolved `max_stock_level * unit_cost`) if omitted.
 
 Each item's own Model 1-shaped `backorder_table` (items are independent,
 so this is literally Model 1 applied per item — including its range and
-precision: an item is tabulated in doubles, its probabilities carried as
-logarithms, below an `arrival_rate * mean_repair_time` of 2^53 and in
-decimal arithmetic from there on, and one above `1e49` raises
-`ValueError` before any item is tabulated). With
-`raised_precision`, every
-item is tabulated in decimal arithmetic and its table keeps the unrounded
-`Decimal` values.
+precision: an item is tabulated in doubles at any finite `arrival_rate *
+mean_repair_time`, every row computed from its definitions). Items of one
+pipeline (the same product and `max_stock_level`) share one computed
+table (Model 1's `backorder_tables`). With `raised_precision`, every item
+is tabulated in decimal arithmetic and its table keeps the unrounded
+`Decimal` values, and an item above `1e49` raises `ValueError` before any
+item is tabulated.
 
 ### `efficient_solutions(item_tables, cost_cap, number_of_systems=None)`
 
@@ -216,7 +216,8 @@ first, plus the step that crosses the cap and one more for rounding).
 
 An upper bound on the elementary steps `analytic_efficient_solutions`
 takes, in Model 1's unit, known without running it: `RUN_WORK` (1,000),
-Model 1's `table_work` for each item, and `allocation_work(steps, items,
+Model 1's `tables_work` for the items' tables (each distinct pipeline
+once), and `allocation_work(steps, items,
 in_decimal=...)` for the allocation: `STEP_WORK` (5) a step and
 `QUOTIENT_WORK` (5.5), or `DECIMAL_QUOTIENT_WORK` (6) with `Decimal`
 tables, per item and step, as every step forms the quotient of every item
@@ -228,9 +229,8 @@ in play and writes every item's stock.
   bought first, plus the last; and no more than the tables hold. The
   algorithm itself may buy far fewer (it buys what cuts backorders most
   per unit of cost first), or about that many: once the shortage
-  probabilities of cheap items are lost in rounding, it goes on buying
-  them at quotients of rounding residue until the cap, as the source's
-  procedure does.
+  probabilities of cheap items are tiny, it goes on buying them at tiny
+  quotients until the cap, as the source's procedure does.
 - `sum_over_states(costs, levels, budget, (a, b, c))` is the same bound
   for a sum over the states of such a sequence of a + b B + c B^2, B being
   the budget left at a state: the state after k purchases has at most the

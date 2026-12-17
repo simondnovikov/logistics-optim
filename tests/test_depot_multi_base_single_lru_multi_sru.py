@@ -682,8 +682,9 @@ def test_table_rows_bounds_the_table(monkeypatch, cost_cap, base_costs, step_2_c
 
 @pytest.mark.parametrize("raised_precision", [False, True])
 def test_table_rows_bounds_the_table_at_the_precision_it_is_computed_in(raised_precision):
-    """On this input, which of Step 2's points are efficient differs
-    between doubles and decimals, and raised precision has more rows."""
+    """On this input, which of Step 2's points are efficient differed
+    between doubles and decimals while Model 1's tables were the recursions
+    in doubles too; from their definitions the two agree."""
     params = DepotMultiBaseSingleLRUMultiSRUInput(
         depot_unit_cost=1.0,
         mean_repair_time=0.3,
@@ -700,7 +701,7 @@ def test_table_rows_bounds_the_table_at_the_precision_it_is_computed_in(raised_p
     rows = len(analytic_efficient_curve(params, raised_precision=raised_precision))
 
     assert rows <= table_rows(params, raised_precision=raised_precision)
-    assert len(analytic_efficient_curve(params, raised_precision=True)) > table_rows(params)
+    assert rows == len(analytic_efficient_curve(params, raised_precision=not raised_precision))
 
 
 def test_table_rows_with_unequal_prices_is_the_curves_of_step_2s_efficient_solutions():

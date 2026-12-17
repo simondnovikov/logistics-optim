@@ -20,12 +20,11 @@ from ...checks import Check, out_of_range
 from ...precision import DECIMAL_DIGITS, decimal_context
 from ..single_base_single_lru.compute import (
     as_work,
-    backorder_table,
+    backorder_tables,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     check_computable,
     finite_or_inf,
-    raised_precision_needed,
-    table_work,
+    tables_work,
 )
 from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
@@ -128,11 +127,11 @@ def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> 
     """An upper bound, up to the constants measured for it, on the
     elementary steps `analytic_efficient_solutions(params,
     raised_precision=raised_precision)` takes, known without running it:
-    Model 1's `table_work` for each item's table, and `allocation_work`
+    Model 1's `tables_work` for the items' tables (one per distinct
+    pipeline), and `allocation_work`
     for at most `allocation_steps` steps."""
-    in_decimal = [raised_precision_needed(_as_model_1(item), raised_precision=raised_precision) for item in params.items]
     levels = [as_work(item.max_stock_level) for item in params.items]
-    tables = sum(table_work(level + 1, in_decimal=decimal) for level, decimal in zip(levels, in_decimal, strict=True))
+    tables = tables_work([_as_model_1(item) for item in params.items], raised_precision=raised_precision)
     steps = allocation_steps([item.unit_cost for item in params.items], levels, params.cost_cap)
     return finite_or_inf(RUN_WORK + tables + allocation_work(steps, len(params.items), in_decimal=raised_precision))
 
@@ -238,11 +237,9 @@ def item_tables(params: SingleBaseMultiLRUInput, *, raised_precision: bool = Fal
     holds its unrounded `Decimal` values."""
     model_1_inputs = [_as_model_1(item) for item in params.items]
     for item in model_1_inputs:
-        check_computable(item)
-    return {
-        item.item_name: backorder_table(item, raised_precision=raised_precision, decimal_values=raised_precision)
-        for item in model_1_inputs
-    }
+        check_computable(item, raised_precision=raised_precision)
+    tables = backorder_tables(model_1_inputs, raised_precision=raised_precision, decimal_values=raised_precision)
+    return {item.item_name: table for item, table in zip(model_1_inputs, tables, strict=True)}
 
 
 def efficient_solutions(

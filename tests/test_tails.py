@@ -1,0 +1,289 @@
+import math
+import random
+from decimal import Decimal, localcontext
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from logistics_optim import tails
+from logistics_optim.models.single_base_single_lru import (
+    SingleBaseSingleLRUInput,
+    default_max_stock_level,
+)
+from logistics_optim.models.single_base_single_lru import compute as model_1_compute
+from logistics_optim.models.single_base_single_lru.compute import (
+    backorder_table,
+    backorder_tables,
+    tables_work,
+    work,
+)
+from logistics_optim.poisson import log_poisson
+from logistics_optim.tails import (
+    poisson_backorder_moments,
+    poisson_levels_read,
+    share_up,
+)
+
+
+def reference(mean: float, top: int) -> tuple[list[Decimal], list[Decimal], list[Decimal]]:
+    """R, EBO and VBO for s = 0..top by their definitions, summed in 70 digits from far past the
+    rows, where the rest of the tail no longer changes them."""
+    with localcontext() as context:
+        context.prec = 70
+        m = Decimal(mean)
+        end = top + 100 + int(16 * math.sqrt(mean))
+        p = [(-m).exp()]
+        for k in range(1, end + 1):
+            p.append(p[-1] * m / k)
+        r = [Decimal(0)] * (end + 1)
+        total = Decimal(0)
+        for k in range(end, -1, -1):
+            r[k] = total
+            total += p[k]
+        ebo = [Decimal(0)] * (end + 2)
+        second = [Decimal(0)] * (end + 2)
+        for k in range(end, -1, -1):
+            ebo[k] = ebo[k + 1] + r[k]
+            second[k] = second[k + 1] + 2 * ebo[k + 1] + r[k]
+        vbo = [second[k] - ebo[k] ** 2 for k in range(top + 1)]
+        return r[: top + 1], ebo[: top + 1], vbo
+
+
+def worst_relative(got: np.ndarray, expected: list[Decimal]) -> float:
+    return max(float(abs(Decimal(float(g)) - e) / e) for g, e in zip(got, expected, strict=True) if e > 0)
+
+
+@pytest.mark.parametrize("mean", [0.001, 0.5, 20.0, 500.0, 2400.0])
+def test_every_row_keeps_its_relative_precision_up_to_the_default_horizon(mean):
+    top = default_max_stock_level(mean)
+    expected = reference(mean, top)
+
+    moments = poisson_backorder_moments(mean, 0, top + 1)
+
+    for got, column in zip(moments[1:4], expected, strict=True):
+        assert worst_relative(got, column) < 1e-13
+
+
+def test_rows_far_past_the_default_horizon_keep_their_relative_precision():
+    # twelve standard deviations out: the recursions in doubles have no digit left there
+    mean, top = 300.0, 600
+    expected = reference(mean, top)
+
+    moments = poisson_backorder_moments(mean, 0, top + 1)
+
+    for got, column in zip(moments[1:4], expected, strict=True):
+        assert worst_relative(got, column) < 1e-13
+
+
+def log_factorial(k: int) -> Decimal:
+    """log(k!) for a large k in the active context, by Stirling's series."""
+    n = Decimal(k)
+    pi = Decimal("3.14159265358979323846264338327950288419716939937510")
+    return (n + Decimal("0.5")) * n.ln() - n + (2 * pi).ln() / 2 + 1 / (12 * n) - 1 / (360 * n**3) + 1 / (1260 * n**5)
+
+
+def shortage_by_terms(mean: float, s: int) -> float:
+    """P(X > s) summed term by term in 40 digits, from P(X = s + 1) by the ratio mean / k."""
+    with localcontext() as context:
+        context.prec = 40
+        m, k = Decimal(mean), s + 1
+        term = (k * m.ln() - m - log_factorial(k)).exp()
+        total = Decimal(0)
+        while term > total * Decimal("1e-40"):
+            total += term
+            k += 1
+            term = term * m / k
+        return float(total)
+
+
+@pytest.mark.parametrize("mean", [1e6, 1e7, 1e8])
+@pytest.mark.parametrize("z", [0.5, 4.75, 9.0])
+def test_a_large_mean_keeps_its_tail_where_an_incomplete_gamma_function_loses_it(mean, z):
+    # SciPy's pdtrc, a regularized incomplete gamma function, was off by 7.5e-6 at a mean of 1e6 and
+    # by 36% at 1e8, from about 4.5 standard deviations above the mean
+    s = math.floor(mean + z * math.sqrt(mean))
+
+    (r,) = poisson_backorder_moments(mean, s, s + 1).r
+
+    assert r == pytest.approx(shortage_by_terms(mean, s), rel=1e-14)
+
+
+@pytest.mark.parametrize("mean", [0.5, 20.0, 3000.0])
+def test_the_values_do_not_depend_on_how_many_levels_are_held_at_once(monkeypatch, mean):
+    top = default_max_stock_level(mean) + 40
+    whole = poisson_backorder_moments(mean, 0, top + 1)
+    monkeypatch.setattr(tails, "CHUNK", 7)
+
+    chunked = poisson_backorder_moments(mean, 0, top + 1)
+
+    for got, expected in zip(chunked, whole, strict=True):
+        np.testing.assert_allclose(got, expected, rtol=1e-13, atol=0.0)
+
+
+@pytest.mark.parametrize("mean", [0.0, 0.3, 7.5, 64.0, 1e4])
+@pytest.mark.parametrize(("start", "stop"), [(0, 1), (3, 9), (40, 41), (60, 90), (9000, 10_500)])
+def test_a_run_of_levels_has_the_values_of_the_whole_table(mean, start, stop):
+    whole = poisson_backorder_moments(mean, 0, stop)
+
+    part = poisson_backorder_moments(mean, start, stop)
+
+    for got, column in zip(part, whole, strict=True):
+        np.testing.assert_array_equal(got, column[start:])
+
+
+def test_a_mean_of_zero_has_nothing_in_its_pipeline():
+    moments = poisson_backorder_moments(0.0, 0, 4)
+
+    assert [column.tolist() for column in moments[1:4]] == [[0.0] * 4] * 3
+
+
+@pytest.mark.parametrize("mean", [2.0**53, 1e16, 1e100, 1e300])
+def test_rows_far_below_a_huge_mean_have_every_unit_in_the_pipeline(mean):
+    _, r, ebo, vbo, *_ = poisson_backorder_moments(mean, 0, 3)
+
+    assert r.tolist() == [1.0] * 3
+    assert ebo.tolist() == [mean, mean - 1, mean - 2]
+    assert vbo.tolist() == [mean] * 3
+
+
+def test_rows_far_above_the_mean_are_zero_without_counting_up_to_them():
+    moments = poisson_backorder_moments(3.0, 10**155, 10**155 + 5)
+
+    assert [column.tolist() for column in moments[1:4]] == [[0.0] * 5] * 3
+
+
+def systems_up(mean: float, stock: int, fleet: int) -> float:
+    """1 - E[min((X - s)+, N)] / N, summed term by term in 60 digits."""
+    with localcontext() as context:
+        context.prec = 60
+        m = Decimal(mean)
+        p, down = (-m).exp(), Decimal(0)
+        for k in range(1, stock + fleet + 200 + int(20 * math.sqrt(mean))):
+            p = p * m / k
+            down += min(max(k - stock, 0), fleet) * p
+        return float(1 - down / fleet)
+
+
+@pytest.mark.parametrize(("mean", "fleet"), [(0.5, 1), (20.0, 3), (20.0, 40), (300.0, 7), (300.0, 2000)])
+def test_share_up_is_the_expected_share_of_systems_up(mean, fleet):
+    top = default_max_stock_level(mean)
+    table = poisson_backorder_moments(mean, 0, top + 1)
+    beyond = poisson_backorder_moments(mean, max(top + 1, fleet), top + 1 + fleet)
+
+    up = share_up(table, beyond, fleet)
+
+    for stock in range(0, top + 1, max(1, top // 25)):
+        assert up[stock] == pytest.approx(systems_up(mean, stock, fleet), abs=1e-14)
+
+
+def test_share_up_stays_a_share_where_the_backorders_are_hundreds_of_systems():
+    # 1 - (EBO(s) - EBO(s + 1)) left about -6e-14 at 7 standard deviations below a mean of 4,618
+    rng = random.Random(3)
+    for _ in range(60):
+        mean = 10 ** rng.uniform(2, 4.5)
+        top = default_max_stock_level(mean)
+        fleet = rng.choice([1, 2, 3, 40])
+        table = poisson_backorder_moments(mean, 0, top + 1)
+        up = share_up(table, poisson_backorder_moments(mean, max(top + 1, fleet), top + 1 + fleet), fleet)
+        assert ((up >= 0) & (up <= 1)).all()
+
+
+@pytest.mark.parametrize("mean", [0.0, 0.5, 20.0, 1e4, 1e16])
+@pytest.mark.parametrize(("start", "stop"), [(0, 30), (0, 12_000), (25, 40), (9_000, 9_100), (20_000, 20_010)])
+def test_levels_read_counts_every_level_whose_probability_is_evaluated(monkeypatch, mean, start, stop):
+    read = []
+
+    def counted(mean, first, end):
+        read.append(end - first)
+        return log_poisson(mean, first, end)
+
+    monkeypatch.setattr(tails, "log_poisson", counted)
+    poisson_backorder_moments(mean, start, stop)
+
+    assert sum(read) <= poisson_levels_read(mean, start, stop)
+
+
+def model_1(name: str, rate: float, time: float, cost: float, top: int, fleet: int | None = None) -> SingleBaseSingleLRUInput:
+    return SingleBaseSingleLRUInput(
+        item_name=name, arrival_rate=rate, mean_repair_time=time, unit_cost=cost, max_stock_level=top,
+        number_of_systems=fleet,
+    )
+
+
+@pytest.mark.parametrize(("raised", "kept"), [(False, False), (True, False), (True, True)])
+def test_items_of_one_pipeline_share_a_table_computed_once(monkeypatch, raised, kept):
+    inputs = [
+        model_1("pump", 2.0, 3.0, 10.0, 30),
+        model_1("valve", 6.0, 1.0, 4.5, 30),  # the pump's pipeline mean, 6
+        model_1("rotor", 2.0, 3.0, 10.0, 31),  # a longer table
+        model_1("pod", 2.0, 3.0, 7.0, 30, fleet=4),  # with a fleet
+        model_1("seal", 2.0, 3.0, 1.25, 30),
+    ]
+    expected = [backorder_table(params, raised_precision=raised, decimal_values=kept) for params in inputs]
+    computed = []
+    original = model_1_compute.backorder_table
+    monkeypatch.setattr(
+        model_1_compute, "backorder_table", lambda params, **keywords: (computed.append(params.item_name), original(params, **keywords))[1]
+    )
+
+    tables = backorder_tables(inputs, raised_precision=raised, decimal_values=kept)
+
+    assert computed == ["pump", "rotor", "pod"]
+    for table, alone in zip(tables, expected, strict=True):
+        pd.testing.assert_frame_equal(table, alone, check_exact=True)
+
+
+def test_shared_tables_are_copies():
+    pump, valve = backorder_tables([model_1("pump", 2.0, 3.0, 10.0, 30), model_1("valve", 6.0, 1.0, 4.5, 30)])
+
+    valve.loc[3, "expected_backorders"] = -1.0
+
+    assert pump.loc[3, "expected_backorders"] > 0
+
+
+def test_tables_work_counts_each_pipeline_once_and_the_copies():
+    inputs = [model_1(f"i{k}", 2.0, 3.0, 1.0 + k, 30) for k in range(50)] + [model_1("other", 1.0, 1.0, 1.0, 30)]
+    copy = model_1_compute.TABLE_COPY_WORK + 31 * model_1_compute.COPY_ROW_WORK
+
+    assert tables_work(inputs) == pytest.approx(work(inputs[0]) + work(inputs[-1]) + 49 * copy)
+
+
+@pytest.mark.parametrize("mean", [1e-12, 1e-9, 1e-6, 1e-3, 0.7])
+def test_a_mean_below_one_keeps_the_shortage_probability_of_no_stock(mean):
+    # 1 - P(X <= 0) would cancel: every row of such a mean is summed from the right
+    with localcontext() as context:
+        context.prec = 50
+        expected = float(1 - Decimal(-mean).exp())
+
+    moments = poisson_backorder_moments(mean, 0, 3)
+
+    assert moments.r[0] == pytest.approx(expected, rel=1e-14)
+    assert moments.ebo[0] == pytest.approx(mean, rel=1e-14)
+    assert moments.vbo[0] == pytest.approx(mean, rel=1e-14)
+
+
+def test_the_search_for_where_the_right_sums_start_holds_at_most_a_chunk(monkeypatch):
+    longest = []
+
+    def counted(mean, first, end):
+        longest.append(end - first)
+        return log_poisson(mean, first, end)
+
+    monkeypatch.setattr(tails, "CHUNK", 256)
+    monkeypatch.setattr(tails, "log_poisson", counted)
+    poisson_backorder_moments(1e8, 10**8 + 1, 10**8 + 11)
+
+    assert max(longest) <= 256
+
+
+@pytest.mark.parametrize(("mean", "below", "fleet"), [(1e5, 3.0, 6.0), (1e5, 0.5, 1.0), (3000.0, 2.0, 2.5)])
+def test_share_up_where_the_fleet_reaches_past_the_mean(mean, below, fleet):
+    sd = math.sqrt(mean)
+    stock, systems = math.floor(mean - below * sd), math.ceil(fleet * sd)
+    table = poisson_backorder_moments(mean, 0, stock + 1)
+    beyond = poisson_backorder_moments(mean, max(stock + 1, systems), stock + 1 + systems)
+
+    up = share_up(table, beyond, systems)[stock]
+
+    assert up == pytest.approx(systems_up(mean, stock, systems), rel=1e-13)

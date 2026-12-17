@@ -94,13 +94,13 @@ def _bd0(x: np.ndarray, mean: float) -> np.ndarray:
         total = (x - mean) * v
         term = 2 * x * v
         v2 = v * v
-        # each term at most a quarter of the last: until none changes its total
-        for j in range(1, 64):
+        # each term at most a quarter of the last, and next to the first, v2^j: as many as bring the
+        # largest below 2^-60 of it, past which none changes a total
+        largest = float(v2.max())
+        terms = 63 if largest >= 0.25 else (math.ceil(-60 * math.log(2) / math.log(largest)) if largest > 0 else 0)
+        for j in range(1, min(terms, 63) + 1):
             term = term * v2
-            new = total + term / (2 * j + 1)
-            if np.array_equal(new, total):
-                break
-            total = new
+            total = total + term / (2 * j + 1)
     return np.where(near, total, direct)
 
 

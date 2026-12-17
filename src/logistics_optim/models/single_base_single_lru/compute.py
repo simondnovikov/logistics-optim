@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from decimal import Decimal, localcontext
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 from ...availability import (
@@ -27,6 +26,7 @@ from ...availability import (
 from ...checks import Check, out_of_range
 from ...poisson import decimal_log_poisson, log_poisson, poisson_probabilities_beyond
 from ...precision import DECIMAL_DIGITS, decimal_context
+from ...tails import poisson_backorder_moments, poisson_levels_read, share_up
 from .schema import SingleBaseSingleLRUInput
 
 _BOUNDS: dict[str, tuple[float | None, float | None]] = {
@@ -72,40 +72,37 @@ def poisson_step(mean: Any) -> Callable[[int, Any], Any]:
     return lambda k, p_k: mean * p_k / (k + 1)
 
 
-# The recursions subtract a shortage probability, at most 1, from expected
-# backorders of about the product, which a double resolves only below 2^53,
-# and `DECIMAL_DIGITS` digits up to 10^(DECIMAL_DIGITS - 1). Past about 2.3e18
-# every probability of a table that fits in memory is 0 in decimals, so the
-# shortage probabilities subtracted are exactly 1.
-DOUBLES_RESOLVE_BELOW = 2.0**53
+# The recursions of the decimal path subtract a shortage probability, at
+# most 1, from expected backorders of about the product, which
+# `DECIMAL_DIGITS` digits resolve up to 10^(DECIMAL_DIGITS - 1). The double
+# path sums its rows from the definitions and subtracts nothing that large.
 DECIMALS_RESOLVE_UP_TO = 10.0 ** (DECIMAL_DIGITS - 1)
 
 
-def check_computable(params: SingleBaseSingleLRUInput) -> None:
-    """`ValueError` if no table can be computed for this input: above a
-    product arrival_rate * mean_repair_time of `DECIMALS_RESOLVE_UP_TO`,
-    where even `DECIMAL_DIGITS`-digit arithmetic no longer resolves the
-    recursions' subtractions (or where the product overflows a double).
-    The probabilities themselves are representable at any product: the
-    recursion starts from log P(X = 0) = -arrival_rate * mean_repair_time,
-    not from its exponential."""
+def check_computable(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> None:
+    """`ValueError` if no table can be computed for this input: a product
+    arrival_rate * mean_repair_time that is not a finite double, or, with
+    `raised_precision`, one above `DECIMALS_RESOLVE_UP_TO`, where
+    `DECIMAL_DIGITS`-digit arithmetic no longer resolves the recursions'
+    subtractions. In doubles every row is summed from the definitions, so
+    any finite product is computed."""
     lam_t = params.arrival_rate * params.mean_repair_time
-    if not lam_t <= DECIMALS_RESOLVE_UP_TO:
+    if not math.isfinite(lam_t):
+        raise ValueError(f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t!r} is not a finite number")
+    if raised_precision and lam_t > DECIMALS_RESOLVE_UP_TO:
         raise ValueError(
             # every digit a double has, so that a product just above the limit does not print as it
             f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t!r} is above "
-            f"{DECIMALS_RESOLVE_UP_TO:g}, where even {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
-            "probability of 1 from expected backorders of that size"
+            f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
+            "probability of 1 from expected backorders of that size; compute it without raised precision"
         )
 
 
 def raised_precision_needed(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> bool:
     """Whether `backorder_table` runs in `DECIMAL_DIGITS`-digit arithmetic:
-    when asked, or from a product of `DOUBLES_RESOLVE_BELOW` (2^53) on,
-    where a double cannot subtract a shortage probability from expected
-    backorders that large. Below it doubles hold every probability, as a
-    logarithm."""
-    return raised_precision or params.arrival_rate * params.mean_repair_time >= DOUBLES_RESOLVE_BELOW
+    only when asked. Doubles compute every row from the definitions, which
+    keep their relative precision at any product and any stock level."""
+    return raised_precision
 
 
 def precompute(
@@ -114,7 +111,7 @@ def precompute(
     """How this input's table will be computed, as a record. `ValueError` if
     it cannot be computed at all (`check_computable`). `decimal_values`: the
     caller keeps the table as `Decimal` (`backorder_table`'s keyword)."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
     pooled = pooled_units_checks(params.item_name, getattr(raw, "quantity_per_system", 1), params.number_of_systems)
@@ -130,19 +127,6 @@ def _precision_checks(
 ) -> list[Check]:
     kept = "kept in it." if decimal_values else "rounded to doubles."
     lam_t = params.arrival_rate * params.mean_repair_time
-    if lam_t >= DOUBLES_RESOLVE_BELOW:
-        return [
-            Check(
-                "precompute",
-                params.item_name,
-                f"arrival_rate * mean_repair_time = {lam_t:g} is at least 2^53 (about "
-                f"{DOUBLES_RESOLVE_BELOW:.2g}). A double cannot subtract a shortage probability, at most 1, from "
-                "expected backorders that large, so in doubles the recursion would leave them unchanged from row "
-                "to row.",
-                f"The recursion is run in {DECIMAL_DIGITS}-digit decimal arithmetic and its results {kept}",
-                "warning",
-            )
-        ]
     if raised_precision:
         return [
             Check(
@@ -157,9 +141,9 @@ def _precision_checks(
         Check(
             "precompute",
             params.item_name,
-            f"arrival_rate * mean_repair_time is {lam_t:g}, below 2^53; the recursion's probabilities are carried "
-            "as logarithms, which double precision represents at any product.",
-            "The recursion is run in double precision.",
+            f"arrival_rate * mean_repair_time is {lam_t:g}; every row's shortage probability, expected backorders "
+            "and variance are computed from their definitions, which double precision resolves at any product.",
+            "The table is computed in double precision.",
             "info",
         )
     ]
@@ -187,13 +171,15 @@ def postcheck(
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             "These entries lie below what the recursion resolves even in "
-            f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean; {beyond}."
+            f"{DECIMAL_DIGITS}-digit arithmetic, far beyond the mean. Computed without raised precision, every "
+            f"row is summed from its definition and resolves them; or {beyond}."
         )
         return [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
     if params.max_stock_level > default_max_stock_level(lam_t):
         decision = (
-            "This is rounding residue of the recursion. Computing this model at raised precision "
-            f"({DECIMAL_DIGITS} digits) removes it up to stock level {default_max_stock_level(lam_t)}; {beyond}."
+            "This is rounding residue of double-precision arithmetic. Up to stock level "
+            f"{default_max_stock_level(lam_t)}, computing this model at raised precision ({DECIMAL_DIGITS} digits) "
+            f"removes it; beyond it, doubles are the more precise of the two: {beyond}."
         )
     else:
         decision = (
@@ -222,6 +208,13 @@ TABLE_WORK = 250.0
 # probability exponentiated from its logarithm too
 AVAILABILITY_ROW_WORK = {False: 0.5, True: 2.0}
 CONTINUED_ROW_WORK = {False: 0.25, True: 27.0}
+# and a stock level of this table in doubles, whose probability and the sums
+# over it take about a third of a row of the recursion, and a copy
+# of a table for an item of the same pipeline (`backorder_tables`) and each of
+# its rows
+SUMMED_ROW_WORK = 0.5
+TABLE_COPY_WORK = 100.0
+COPY_ROW_WORK = 0.1
 
 
 def as_work(count: int) -> float:
@@ -244,17 +237,31 @@ def table_work(rows: float, *, in_decimal: bool) -> float:
 def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
     """An upper bound, up to the constants measured for it, on the
     elementary steps `backorder_table(params,
-    raised_precision=raised_precision)` takes, known without running it:
-    its rows, each in the arithmetic it is run in, and with
-    `number_of_systems` N the recursion continued N stock levels
-    (`CONTINUED_ROW_WORK`) and each row's availability
-    (`AVAILABILITY_ROW_WORK`)."""
+    raised_precision=raised_precision)` takes, known without running it.
+
+    In doubles: the stock levels whose tail probabilities it sums
+    (`logistics_optim.tails.poisson_levels_read`, `SUMMED_ROW_WORK`), its
+    rows' and, with `number_of_systems` N, those of the levels N above
+    them, and each row's availability (`AVAILABILITY_ROW_WORK`). In
+    decimals: its rows, and with N the recursion continued N stock levels
+    (`CONTINUED_ROW_WORK`) and each row's availability."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     rows = as_work(table_rows(params))
-    if not params.number_of_systems:
-        return finite_or_inf(table_work(rows, in_decimal=in_decimal))
-    continued = as_work(params.number_of_systems) * CONTINUED_ROW_WORK[in_decimal]
-    return finite_or_inf(table_work(rows, in_decimal=in_decimal) + continued + rows * AVAILABILITY_ROW_WORK[in_decimal])
+    fleet = params.number_of_systems
+    if not in_decimal:
+        lam_t = params.arrival_rate * params.mean_repair_time
+        if not math.isfinite(lam_t) or rows == math.inf:
+            return math.inf
+        levels = poisson_levels_read(lam_t, 0.0, rows)
+        if not fleet:
+            return finite_or_inf(TABLE_WORK + levels * SUMMED_ROW_WORK)
+        first = max(rows, as_work(fleet))
+        levels += poisson_levels_read(lam_t, first, first + rows)
+        return finite_or_inf(TABLE_WORK + levels * SUMMED_ROW_WORK + rows * AVAILABILITY_ROW_WORK[False])
+    if not fleet:
+        return finite_or_inf(table_work(rows, in_decimal=True))
+    continued = as_work(fleet) * CONTINUED_ROW_WORK[True]
+    return finite_or_inf(table_work(rows, in_decimal=True) + continued + rows * AVAILABILITY_ROW_WORK[True])
 
 
 def backorder_table(
@@ -268,33 +275,35 @@ def backorder_table(
     "which item to buy next" sequence later models will produce).
 
     P(X = s), (1.3), is carried as its logarithm, log P(X = 0) = -lambda*T
-    (`log_probabilities`), and exponentiated once, for the `p` column; R, EBO and VBO follow from it by (1.7), (1.11) and (1.18). In
-    doubles, or with `raised_precision` or from a product of
-    `DOUBLES_RESOLVE_BELOW` on in `DECIMAL_DIGITS`-digit arithmetic, the
-    results rounded to doubles (`precompute` records which);
-    `decimal_values` keeps them as `Decimal` instead. `ValueError` above a
-    product of `DECIMALS_RESOLVE_UP_TO` (`check_computable`).
+    (`log_probabilities`), and exponentiated once, for the `p` column.
 
-    With `number_of_systems` N, the recursion runs on N stock levels past
+    In doubles, R, EBO and VBO of every row are computed from their
+    definitions, (1.6) and (1.9) (`logistics_optim.tails`), and with
+    `number_of_systems` N, `availability`, after `expected_backorders`, is
+    the expected share of systems up, 1 - (EBO(s) - EBO(s + N)) / N
+    (`logistics_optim.tails.share_up`).
+
+    With `raised_precision`, R, EBO and VBO follow from `p` by the
+    recursions (1.7), (1.11) and (1.18) in `DECIMAL_DIGITS`-digit
+    arithmetic, the results rounded to doubles (`decimal_values` keeps them
+    as `Decimal`); with N the recursion runs on N stock levels past
     `max_stock_level`, from the same logarithms, keeping only the EBO it
-    needs (`expected_backorders_beyond`), and `availability`, after
-    `expected_backorders`, is the expected share of systems up,
-    1 - (EBO(s) - EBO(s + N)) / N (`share_up_availability` of
-    `systems_down_from_backorders`), in the recursion's arithmetic.
+    needs (`expected_backorders_beyond`), and the availability is
+    `share_up_availability` of `systems_down_from_backorders`.
+    `ValueError` if the product is not finite, or with `raised_precision`
+    above `DECIMALS_RESOLVE_UP_TO` (`check_computable`).
     """
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     lam_t = params.arrival_rate * params.mean_repair_time
     fleet = params.number_of_systems
     s_max = params.max_stock_level
 
+    if not raised_precision_needed(params, raised_precision=raised_precision):
+        return _table(params, *_double_columns(lam_t, s_max, fleet))
     with localcontext(decimal_context()):
-        if raised_precision_needed(params, raised_precision=raised_precision):
-            lam_t = Decimal(lam_t)
-            log_p = log_probabilities(lam_t, s_max)
-            p = [value.exp() for value in log_p]
-        else:
-            log_p = log_probabilities(lam_t, s_max)
-            p = np.exp(log_p).tolist()
+        lam_t = Decimal(lam_t)
+        log_p = log_probabilities(lam_t, s_max)
+        p = [value.exp() for value in log_p]
         r, ebo, vbo = _recursion(lam_t, p)
         no_shortage = [1 - x for x in r]
         columns = [p, r, no_shortage, ebo, vbo]
@@ -304,9 +313,70 @@ def backorder_table(
             beyond = expected_backorders_beyond(probabilities, r[-1], ebo[-1], s_max, fleet)
             down = systems_down_from_backorders(ebo, beyond, fleet)
             columns.append(list(share_up_availability(pd.Series(down), fleet)))
-    if isinstance(p[0], Decimal) and not decimal_values:
+    if not decimal_values:
         columns = [[float(value) for value in column] for column in columns]
     return _table(params, *columns)
+
+
+def pipeline_key(params: SingleBaseSingleLRUInput) -> tuple:
+    """What a backorder table's numbers depend on: two inputs with the same
+    key have the same table but for `item`, `unit_cost` and
+    `cumulative_cost` (`backorder_tables`)."""
+    return (params.arrival_rate * params.mean_repair_time, params.max_stock_level, params.number_of_systems)
+
+
+def backorder_tables(
+    inputs: Iterable[SingleBaseSingleLRUInput], *, raised_precision: bool = False, decimal_values: bool = False
+) -> list[pd.DataFrame]:
+    """`backorder_table` of each input, in order, each distinct pipeline
+    (`pipeline_key`) computed once: an input whose key came before gets a
+    copy of that table with its own `item`, `unit_cost` and
+    `cumulative_cost`. Many items of a fleet share a pipeline."""
+    computed: dict[tuple, pd.DataFrame] = {}
+    tables = []
+    for params in inputs:
+        key = pipeline_key(params)
+        if key in computed:
+            table = computed[key].copy()
+            table["item"] = params.item_name
+            table["unit_cost"] = params.unit_cost
+            table["cumulative_cost"] = params.unit_cost * table.index.to_numpy(dtype=float)
+        else:
+            table = computed[key] = backorder_table(
+                params, raised_precision=raised_precision, decimal_values=decimal_values
+            )
+        tables.append(table)
+    return tables
+
+
+def tables_work(inputs: Iterable[SingleBaseSingleLRUInput], *, raised_precision: bool = False) -> float:
+    """The `work` of `backorder_tables` of these inputs: each distinct
+    pipeline's table once, and a copy of it for every other input
+    (`TABLE_COPY_WORK`, `COPY_ROW_WORK` a row)."""
+    distinct: dict[tuple, SingleBaseSingleLRUInput] = {}
+    copies = 0.0
+    for params in inputs:
+        key = pipeline_key(params)
+        if key in distinct:
+            copies += TABLE_COPY_WORK + as_work(table_rows(params)) * COPY_ROW_WORK
+        else:
+            distinct[key] = params
+    tables = sum((work(params, raised_precision=raised_precision) for params in distinct.values()), 0.0)
+    return finite_or_inf(tables + copies)
+
+
+def _double_columns(lam_t: float, s_max: int, fleet: int | None) -> list:
+    """The table's columns in doubles: P(X = s) from its logarithm
+    (`log_poisson`), R, EBO and VBO from their definitions
+    (`logistics_optim.tails`), and with a
+    fleet of N, EBO at the levels past the table that the availability
+    reads, from the same definitions."""
+    moments = poisson_backorder_moments(lam_t, 0, s_max + 1)
+    columns = [moments.p, moments.r, moments.at_most, moments.ebo, moments.vbo]
+    if fleet:
+        beyond = poisson_backorder_moments(lam_t, max(s_max + 1, fleet), s_max + fleet + 1)
+        columns.append(share_up(moments, beyond, fleet))
+    return columns
 
 
 def _table(

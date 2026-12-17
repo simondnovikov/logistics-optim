@@ -195,7 +195,8 @@ Equation (2.5) in logarithms: their sum.
 ### `item_tables(params, *, raised_precision=False)`
 
 Model 1's `backorder_table` per item (its range and precision included;
-with `raised_precision`, `Decimal` values).
+with `raised_precision`, `Decimal` values), items of one pipeline sharing
+one computed table (Model 1's `backorder_tables`).
 
 ### `starting_backorders(params, *, raised_precision=False)`
 
@@ -285,15 +286,16 @@ list buys by availability per dollar, so this is the cheapest of its steps.
   either: `qpa` multiplies `ln(1 - x)`, and the installed units divide the
   backorders, as plain doubles.
 - **Rounding (mild).** Carried in logarithms, an availability near 1
-  keeps its digits, so far beyond an item's mean the list's sort values
-  follow the rounding residue of Model 1's expected backorders (about
-  `1e-16` of the pipeline in doubles): tiny sort values, some slightly
-  negative, units grouped where the residue happens to rise, and the
-  availability falling in its last digits, until `cost_cap`; an item's
-  expected backorders there can come out slightly negative. `postcheck`
-  warns of each and suggests raised precision, which removes nearly all of
-  it up to Model 1's default horizon (its own residue is about `1e-50` of
-  the pipeline). Installed units near the largest double make the share
+  keeps its digits, and so do Model 1's expected backorders, which doubles
+  compute from their definitions within about `5e-14` of their own size up
+  to the default horizon: far beyond an item's mean its sort values are
+  tiny but positive. Where an item's expected backorders come out
+  negative, a sort value is negative or the availability falls in its last
+  digits (Model 1's recursions in doubles left that much residue, about
+  `1e-16` of the pipeline, and raised precision still runs them),
+  `postcheck` warns of each, and in doubles suggests raised precision,
+  which removes such residue up to Model 1's default horizon. Installed
+  units near the largest double make the share
   of slots empty underflow in doubles, so a unit's gain can round to
   exactly 0; `postcheck` warns of that too.
 
@@ -357,9 +359,9 @@ precision the run uses (`runs_in_decimal`): `RUN_WORK` (1,000), per
 application `APPLICATION_RUN_WORK` (30, its use factor, slots and postcheck
 in all three), per subtype `SUBTYPE_WORK` (3, the passes over the
 subtypes), per item `ITEM_CHECK_WORK` (1,000, its Model 1 postcheck) and
-Model 1's `table_work` four times (up to `max_stock_level` twice, up to
-`stock_on_hand` twice: precompute's, and postcheck's for an item it never
-bought), per stock level from the stock on hand `LEVEL_WORK` (3) plus
+Model 1's `tables_work` (each distinct pipeline once) four times (up to
+`max_stock_level` twice, up to `stock_on_hand` twice: precompute's, and
+postcheck's for an item it never bought), per stock level from the stock on hand `LEVEL_WORK` (3) plus
 `APPLICATION_WORK` (0.5) per subtype the item is on (`DECIMAL_TIMES`, 30,
 times that at raised precision, and there `DECIMAL_LOG_WORK`, 100, more per
 subtype: the Decimal logarithms and exponentials of equations (2.4) and
