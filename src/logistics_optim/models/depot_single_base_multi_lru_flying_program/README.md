@@ -355,6 +355,17 @@ Gives a `warning` for each of:
   `max_stock_level` hold the systems down), their next spare's split
   lowers a confidence, or the probability of at most N systems down is 0
   in the arithmetic. In doubles it suggests raised precision.
+- at raised precision only, steps where `scaled_marginal_value` is
+  positive but too small for 50-digit arithmetic to rank the items by,
+  while availability is below 1: where more than one item is still below
+  its `max_stock_level`, rounding can decide which one is bought, and rows
+  after such a step can reach a target for more than it needs. The limit
+  (`CHANGE_ERROR`) is chosen from measurements, not proven, so a step can
+  be missed. It grows with the stock levels, the fleet and the quantities
+  per system, and is compared with the benefit at the unit cost of the
+  cheapest item below its `max_stock_level`, since such an item's
+  unresolved benefit can outrank a dear one's resolved benefit.
+  Computing without raised precision resolves these benefits.
 - steps where `scaled_marginal_value` is `inf`: a unit cost so small
   that the ratio is beyond the largest double, where the first such item
   listed is bought. It suggests giving `unit_cost` and `cost_cap` in a
@@ -363,7 +374,9 @@ Gives a `warning` for each of:
 When it finds none of these, availability below 0 aside, it starts with
 `logistics_optim.availability.in_range_check`'s `info` check. It adds an
 `info` check for steps where no item's benefit is positive but
-availability is already within `ROUNDING_FALL` of 1, and one where
+availability is already within `ROUNDING_FALL` of 1, one, at raised
+precision, for steps whose positive benefit is too small to rank the items
+by with availability that close to 1, and one where
 `marginal_value` is smaller in magnitude than the smallest positive
 double and stored as 0 although `scaled_marginal_value` is not 0.
 
