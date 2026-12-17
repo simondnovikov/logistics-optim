@@ -190,7 +190,8 @@ recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
   `VBO(s) = Var[(X - s)+]` (`logistics_optim.tails`, which gives the sums):
   sums of the probabilities themselves, each from Loader's form above.
   Each row's sums run over whichever side of the mean has the small terms,
-  so that nothing is subtracted from a larger value: at or above the mean
+  so that nothing is subtracted from a larger value: above the mean (and at
+  every row of a product below 1, where `1 - P(X <= 0)` would cancel)
   `R(s)` and then `EBO(s) = sum_{j >= s} R(j)` and its square's, summed
   backward from where what is left of the tail no longer changes a row;
   below it the same moments through `P(X <= s)` and `A(s) = E[(s - X)+] =

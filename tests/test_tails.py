@@ -247,3 +247,43 @@ def test_tables_work_counts_each_pipeline_once_and_the_copies():
     copy = model_1_compute.TABLE_COPY_WORK + 31 * model_1_compute.COPY_ROW_WORK
 
     assert tables_work(inputs) == pytest.approx(work(inputs[0]) + work(inputs[-1]) + 49 * copy)
+
+
+@pytest.mark.parametrize("mean", [1e-12, 1e-9, 1e-6, 1e-3, 0.7])
+def test_a_mean_below_one_keeps_the_shortage_probability_of_no_stock(mean):
+    # 1 - P(X <= 0) would cancel: every row of such a mean is summed from the right
+    with localcontext() as context:
+        context.prec = 50
+        expected = float(1 - Decimal(-mean).exp())
+
+    moments = poisson_backorder_moments(mean, 0, 3)
+
+    assert moments.r[0] == pytest.approx(expected, rel=1e-14)
+    assert moments.ebo[0] == pytest.approx(mean, rel=1e-14)
+    assert moments.vbo[0] == pytest.approx(mean, rel=1e-14)
+
+
+def test_the_search_for_where_the_right_sums_start_holds_at_most_a_chunk(monkeypatch):
+    longest = []
+
+    def counted(mean, first, end):
+        longest.append(end - first)
+        return log_poisson(mean, first, end)
+
+    monkeypatch.setattr(tails, "CHUNK", 256)
+    monkeypatch.setattr(tails, "log_poisson", counted)
+    poisson_backorder_moments(1e8, 10**8 + 1, 10**8 + 11)
+
+    assert max(longest) <= 256
+
+
+@pytest.mark.parametrize(("mean", "below", "fleet"), [(1e5, 3.0, 6.0), (1e5, 0.5, 1.0), (3000.0, 2.0, 2.5)])
+def test_share_up_where_the_fleet_reaches_past_the_mean(mean, below, fleet):
+    sd = math.sqrt(mean)
+    stock, systems = math.floor(mean - below * sd), math.ceil(fleet * sd)
+    table = poisson_backorder_moments(mean, 0, stock + 1)
+    beyond = poisson_backorder_moments(mean, max(stock + 1, systems), stock + 1 + systems)
+
+    up = share_up(table, beyond, systems)[stock]
+
+    assert up == pytest.approx(systems_up(mean, stock, systems), rel=1e-13)

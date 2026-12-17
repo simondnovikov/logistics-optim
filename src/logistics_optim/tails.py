@@ -16,7 +16,8 @@ place of its own size), and runs over whichever side of the mean has the
 small terms, so that every term added is positive and each sum grows from
 its small end:
 
-- at or above the mean, from the right tail: R(s) = sum_{k > s} P(X = k),
+- above the mean (and at every row of a mean below 1, where 1 - P(X <= 0)
+  would cancel), from the right tail: R(s) = sum_{k > s} P(X = k),
   EBO(s) = sum_{j >= s} R(j) and E[((X - s)+)^2] = sum_{j >= s} (2 (j - s)
   + 1) R(j), and VBO = E[((X - s)+)^2] - EBO^2, summed backward from the
   first level past the rows where what is left of the tail is below 2^-64
@@ -104,13 +105,21 @@ def poisson_backorder_moments(mean: float, start: int, stop: int) -> Moments:
     )
 
 
+def _split(mean: float, start: float, stop: float) -> float:
+    """The first of rows start..stop-1 summed from the right: those above
+    the mean, and every row of a mean below 1, where row 0's R(0) = 1 -
+    P(X <= 0) would cancel."""
+    first = math.floor(mean) + 1 if mean >= 1 else 0
+    return min(max(first, start), stop)
+
+
 def poisson_levels_read(mean: float, start: float, stop: float) -> float:
     """At most the stock levels whose probabilities
     `poisson_backorder_moments(mean, start, stop)` evaluates, known without
     evaluating them, for `work`: its rows, and the levels below them that
     the left sums start from and above them up to where the right sums
     start."""
-    split = min(max(math.floor(mean) + 1, start), stop)
+    split = _split(mean, start, stop)
     levels = stop - start
     if start < split:
         lowest = min(max(math.floor(mean) - _poisson_reach(mean), 0), split)
@@ -137,7 +146,7 @@ def backorder_moments(
     docstring). Below `lowest`, P(X <= k) is zero in doubles, and from
     `zero_from` on, P(X > k) is; `ratio_from(k)` bounds P(X = j + 1) / P(X
     = j) for every j >= k."""
-    split = min(max(math.floor(mean) + 1, start), stop)
+    split = _split(mean, start, stop)
     # the levels the sums read: from `lowest` for rows below the mean, up to `zero_from` for rows above it
     low = min(max(lowest, 0), split) if start < split else split
     high = zero_from if split < stop else split
@@ -150,9 +159,12 @@ def backorder_moments(
         parts.append(_from_left(log_pmf, mean, variance, start, split, lowest))
     if split < stop:
         parts.append(_from_right(log_pmf, split, stop, _right_end(log_pmf, split, stop, zero_from, ratio_from)))
-    if len(parts) == 1:
-        return parts[0]
-    return Moments(*(np.concatenate(columns) for columns in zip(*parts, strict=True)))
+    moments = parts[0] if len(parts) == 1 else Moments(*(np.concatenate(c) for c in zip(*parts, strict=True)))
+    if start == 0:
+        # (1.8): with no stock every unit in the pipeline is a backorder, EBO(0) the mean and VBO(0) the
+        # variance, exactly, as the sums from the left give them, and the right ones to rounding
+        moments.ebo[0], moments.vbo[0] = mean, variance
+    return moments
 
 
 def _exclusive_cumsum(values: np.ndarray) -> np.ndarray:
@@ -222,7 +234,8 @@ def _right_end(
         enough = (rho < 1) & (bound <= target)
         if enough.any():
             return first + int(np.argmax(enough))
-        first, step = end, 2 * step
+        # each probe at most `CHUNK` levels, so that memory does not grow with the mean
+        first, step = end, min(2 * step, CHUNK)
     return zero_from
 
 
@@ -253,7 +266,7 @@ def _from_right(log_pmf: Callable[[int, int], np.ndarray], start: int, stop: int
     if kept:
         p, r, ebo, second = (np.concatenate([*column[::-1], zeros]) for column in zip(*kept, strict=True))
     else:
-        p = r = ebo = second = zeros
+        p, r, ebo, second = (np.zeros(rows) for _ in range(4))
     return Moments(p, r, ebo, second - ebo * ebo, 1 - r, np.full(rows, np.nan))
 
 
