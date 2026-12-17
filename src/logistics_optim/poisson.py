@@ -144,8 +144,8 @@ def decimal_log_integers(stop: int) -> list[Decimal]:
     return logs[:stop]
 
 
-def decimal_log_ratio(k: int) -> Decimal:
-    """log(k / (k - 1)) for k >= 2 in the active decimal context: 2
+def decimal_log_ratio(k: int | Decimal) -> Decimal:
+    """log(k / (k - 1)) for k >= 2, whole or not, in the active decimal context: 2
     atanh(x) = 2 (x + x^3/3 + x^5/5 + ...) at x = 1 / (2k - 1), summed
     until a term no longer changes the total."""
     x = Decimal(1) / (2 * k - 1)

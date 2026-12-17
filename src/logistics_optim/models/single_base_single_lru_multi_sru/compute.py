@@ -20,24 +20,23 @@ from ...availability import (
     insert_availability,
     pooled_units_checks,
     share_up_availability,
-    stepped,
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
+from ...negative_binomial import decimal_probabilities_beyond
 from ...precision import (
     check_pipelines_computable,
     decimal_context,
     pipeline_precision_checks,
-    pipelines_need_decimals,
     rounding_checks,
 )
+from ...tails import levels_beyond, negative_binomial_backorder_moments, share_up
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
-    NEGATIVE_BINOMIAL_ROW_WORK,
     empty_pipeline_table,
-    negative_binomial_step,
     negative_binomial_table,
     southwest_boundary,
+    variance_below_mean,
 )
 from ..single_base_multi_lru.compute import (
     allocation_steps,
@@ -49,9 +48,12 @@ from ..single_base_single_lru.compute import (
     AVAILABILITY_ROW_WORK,
     CONTINUED_ROW_WORK,
     DECIMAL_TABLE_ROW_WORK,
+    LEVEL_BEYOND_WORK,
+    SUMMED_ROW_WORK,
     TABLE_WORK,
     as_work,
     backorder_table,
+    backorder_tables,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     finite_or_inf,
     table_work,
@@ -106,8 +108,7 @@ def table_rows(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
 # the LRU's table, and more per SRU (a column of it, the solution's stock);
 # of each SRU within one step of Step 1 beyond Model 2's allocation (its EBO_i
 # and VBO_i looked up and summed, its cost); and of one point of the efficient
-# curve (sorted, then judged against the hull), and more per SRU column. A
-# negative binomial table's row costs Model 3's `NEGATIVE_BINOMIAL_ROW_WORK`.
+# curve (sorted, then judged against the hull), and more per SRU column.
 CURVE_WORK = 400.0
 CURVE_SRU_WORK = 40.0
 STEP_SRU_WORK = 15.0
@@ -126,8 +127,9 @@ def step_1_work(params: SingleBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -
     summing every SRU's EBO_i and VBO_i."""
     costs, levels = sru_levels(params)
     steps = allocation_steps(costs, levels, params.cost_cap)
+    means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
     return (
-        sum(table_work(level + 1, in_decimal=in_decimal) for level in levels)
+        sum(table_work(level + 1, mean, in_decimal=in_decimal) for level, mean in zip(levels, means, strict=True))
         + allocation_work(steps, len(levels), in_decimal=in_decimal)
         + steps * STEP_SRU_WORK * len(levels)
     )
@@ -138,30 +140,51 @@ def sru_levels(params: SingleBaseSingleLRUMultiSRUInput) -> tuple[list[float], l
     return [sru.unit_cost for sru in params.srus], [as_work(level + 1) for level in max_sru_stock(params).values()]
 
 
+def largest_ratio(params: SingleBaseSingleLRUMultiSRUInput) -> float:
+    """At least the largest variance-to-mean ratio the LRU's pipeline can
+    have: 1 + sum_i (VBO_i - EBO_i) / (lambda_0 T_0 + sum_i EBO_i) by
+    (4.3)-(4.4). VBO_i is at most the SRU's pipeline mean, and (VBO_i -
+    EBO_i) / EBO_i at most about its standard deviation, for a Poisson
+    one."""
+    if params.approximation == "metric":
+        return 1.0
+    means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
+    most = max(math.sqrt(mean) for mean in means) + 1
+    in_repair = lru_arrival_rate(params) * params.mean_repair_time
+    return 1 + (min(most, sum(means) / in_repair) if in_repair > 0 else most)
+
+
 def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> float:
     """An upper bound, up to the constants measured for it, on the
     elementary steps `analytic_efficient_curve(params,
     raised_precision=raised_precision)` takes, known without running it:
     `step_1_work`, then for each SRU solution `CURVE_WORK`, the LRU's table
     for the spares the rest of the cap buys, at most B / c_0 + 2 rows with
-    B left, and each row a point of the efficient curve; with
-    `number_of_systems`, each table's recursion continued N stock levels
-    and each row's availability. Model 2's `sum_over_states` bounds the sum over the SRU
-    solutions."""
-    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
+    B left and in doubles the levels beyond them it reads, and each row a
+    point of the efficient curve; with `number_of_systems` N, the levels N
+    above the table's rows, in decimals every level up to them, and each
+    row's availability. Model 2's `sum_over_states` bounds the sum over the
+    SRU solutions."""
     srus = len(params.srus)
-    table_row = DECIMAL_TABLE_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK
-    row = table_row + POINT_WORK + POINT_SRU_WORK * srus
-    curve = CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + 2 * row
+    point = POINT_WORK + POINT_SRU_WORK * srus
+    if raised_precision:
+        row, beyond = DECIMAL_TABLE_ROW_WORK + point, 0.0
+        continued = as_work(params.number_of_systems or 0) * CONTINUED_ROW_WORK
+    else:
+        row = SUMMED_ROW_WORK + point
+        most_rows = params.cost_cap / params.unit_cost + 2
+        mean, ratio = pipeline_means(params)[params.item_name], largest_ratio(params)
+        beyond = levels_beyond(mean, ratio, most_rows) * LEVEL_BEYOND_WORK
+        continued = levels_beyond(mean, ratio, most_rows, from_zero=False) * LEVEL_BEYOND_WORK
     if params.number_of_systems:
-        # each LRU table's recursion continued N stock levels, and each row's availability
-        continued = as_work(params.number_of_systems) * CONTINUED_ROW_WORK[in_decimal]
-        row += AVAILABILITY_ROW_WORK[in_decimal]
-        curve += AVAILABILITY_CURVE_WORK + continued + 2 * AVAILABILITY_ROW_WORK[in_decimal]
+        # and each row's availability, from a level N above it in doubles
+        row += AVAILABILITY_ROW_WORK[raised_precision] + (0.0 if raised_precision else SUMMED_ROW_WORK)
+        beyond += AVAILABILITY_CURVE_WORK + continued
+    curve = CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + beyond + 2 * row
     costs, levels = sru_levels(params)
     return finite_or_inf(
         RUN_WORK
-        + step_1_work(params, in_decimal=in_decimal)
+        + step_1_work(params, in_decimal=raised_precision)
         + sum_over_states(costs, levels, params.cost_cap, (curve, row / params.unit_cost, 0.0))
     )
 
@@ -173,22 +196,23 @@ def lru_arrival_rate(params: SingleBaseSingleLRUMultiSRUInput) -> float:
 
 def pipeline_means(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, float]:
     """The largest mean of each pipeline the computation tabulates: the
-    LRU's with no SRU stock (4.7), and each SRU's. Each distribution's
-    probability of zero is at least exp(-mean)."""
+    LRU's with no SRU stock (4.7), and each SRU's."""
     srus = {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
-    return {params.item_name: lru_arrival_rate(params) * params.mean_repair_time + math.fsum(srus.values())} | srus
+    return {params.item_name: lru_arrival_rate(params) * params.mean_repair_time + sum(srus.values())} | srus
 
 
-def check_computable(params: SingleBaseSingleLRUMultiSRUInput) -> None:
+def check_computable(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> None:
     """`ValueError` if no table can be computed for this input: some
-    pipeline's probability of zero is not representable even in
-    `DECIMAL_DIGITS`-digit arithmetic."""
-    check_pipelines_computable(pipeline_means(params))
+    pipeline's mean is not a finite double or, with `raised_precision`, is
+    beyond what `DECIMAL_DIGITS`-digit arithmetic resolves
+    (`check_pipelines_computable`)."""
+    check_pipelines_computable(pipeline_means(params), raised_precision=raised_precision)
 
 
 def raised_precision_needed(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> bool:
-    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic."""
-    return raised_precision or pipelines_need_decimals(pipeline_means(params))
+    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic:
+    only when asked, as in Model 3."""
+    return raised_precision
 
 
 def precompute(
@@ -198,15 +222,14 @@ def precompute(
     the SRUs' input paths, the arithmetic and the LRU's pipeline
     distribution. `ValueError` if it cannot be computed at all
     (`check_computable`)."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     return [
         *_path_checks(raw, params),
         *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
         *pipeline_precision_checks(
             pipeline_means(params),
             raised_precision=raised_precision,
-            computed="The SRUs' and the LRU's recursions and the SRUs' running totals",
-            conditions={params.item_name: " with no SRU stock"},
+            computed="The SRUs' and the LRU's recursions and the SRUs' totals",
         ),
         _approximation_check(params),
     ]
@@ -251,8 +274,9 @@ def postcheck(
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
     below zero, expected backorders that go up with the LRU stock on one
-    SRU solution's curve, and the rows where the LRU's pipeline was not
-    taken as the approximation has it, and an `availability` that is not
+    SRU solution's curve, the SRUs' backorder variance below their mean
+    where an SRU is stocked, the rows where the LRU's pipeline was taken as
+    empty, and an `availability` that is not
     what it has to be (`availability_findings`), with what would remove
     them."""
     findings = out_of_range(
@@ -274,11 +298,11 @@ def postcheck(
         )
     sru_stocked = table[[f"stock_level_{sru.sru_name}" for sru in params.srus]].gt(0).any(axis=1)
     if params.approximation == "vari-metric":
-        poisson = sru_stocked & (table["lru_distribution"] == "poisson")
-        if poisson.any():
+        under = sru_stocked & variance_below_mean(table["sru_backorder_variance"], table["sru_expected_backorders"])
+        if under.any():
             findings.append(
-                f"sru_backorder_variance is not above sru_expected_backorders in {int(poisson.sum())} of "
-                f"{len(table)} rows where an SRU is stocked, the first at solution {poisson.idxmax()}, although "
+                f"sru_backorder_variance is below sru_expected_backorders in {int(under.sum())} of "
+                f"{len(table)} rows where an SRU is stocked, the first at solution {under.idxmax()}, although "
                 "the source has it above there; at those SRU stocks the LRU's pipeline was taken as Poisson, the "
                 "limit of the negative binomial as its variance approaches its mean."
             )
@@ -291,7 +315,7 @@ def postcheck(
         )
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    return rounding_checks(findings, table, in_decimal=raised_precision_needed(params, raised_precision=raised_precision))
+    return rounding_checks(findings, table, in_decimal=raised_precision)
 
 
 def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
@@ -300,22 +324,19 @@ def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
     past what the cap allows lets the marginal allocation take the step
     that crosses the cap, as the source does, rather than skip to a cheaper
     SRU. At raised precision they hold `Decimal` values."""
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
     levels = max_sru_stock(params)
-    return {
-        sru.sru_name: backorder_table(
-            SingleBaseSingleLRUInput(
-                arrival_rate=sru.arrival_rate,
-                mean_repair_time=sru.mean_repair_time,
-                unit_cost=sru.unit_cost,
-                max_stock_level=levels[sru.sru_name] + 1,
-                item_name=sru.sru_name,
-            ),
-            raised_precision=raised,
-            decimal_values=raised,
+    inputs = [
+        SingleBaseSingleLRUInput(
+            arrival_rate=sru.arrival_rate,
+            mean_repair_time=sru.mean_repair_time,
+            unit_cost=sru.unit_cost,
+            max_stock_level=levels[sru.sru_name] + 1,
+            item_name=sru.sru_name,
         )
         for sru in params.srus
-    }
+    ]
+    tables = backorder_tables(inputs, raised_precision=raised_precision, decimal_values=raised_precision)
+    return {sru.sru_name: table for sru, table in zip(params.srus, tables, strict=True)}
 
 
 def sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
@@ -347,7 +368,7 @@ def sru_solutions(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision:
     `sru_purchased` and `marginal_value` (Model 2's `item_purchased` and
     quotient), `cumulative_cost` (c^T s^(k)), and `expected_backorders` and
     `backorder_variance`, the SRUs' EBO_i and VBO_i added up (4.1)-(4.2)."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     steps = sru_steps(params, sru_tables(params, raised_precision=raised_precision))
     return steps.astype({"expected_backorders": float, "backorder_variance": float})
 
@@ -375,13 +396,13 @@ def lru_table(
     (`float`, or `Decimal` at raised precision).
 
     With `number_of_systems` N the table also has `availability`, after
-    `expected_backorders`: `share_up_availability` of E[min(B, N)] =
-    EBO_0(s_0) - EBO_0(s_0 + N) (`systems_down_from_backorders`), the same
-    distribution's recursions continued N stock levels past the table
-    (`expected_backorders_beyond`; Model 1's own for a Poisson pipeline),
-    in the table's arithmetic; 1 for an empty pipeline. An SRU backorder
+    `expected_backorders`: the share up, 1 - E[min(B, N)] / N, with E[min(B,
+    N)] = EBO_0(s_0) - EBO_0(s_0 + N) of the same distribution
+    (`logistics_optim.tails.share_up`, at raised precision the recursions
+    continued N stock levels past the table,
+    `expected_backorders_beyond`; Model 1's own for a Poisson pipeline); 1
+    for an empty pipeline. An SRU backorder
     delays a repair; it holds down no system of its own."""
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
     number = type(sru_ebo)
     fleet = params.number_of_systems
     with localcontext(decimal_context()):
@@ -399,16 +420,7 @@ def lru_table(
         if params.approximation == "vari-metric" and sru_stocked and ratio > 1:
             table = negative_binomial_table(params.item_name, mean, ratio, params.unit_cost, max_stock_level)
             if fleet:
-                last = table.iloc[-1]
-                beyond = expected_backorders_beyond(
-                    stepped(negative_binomial_step(mean, ratio), last["p"], max_stock_level, fleet),
-                    last["shortage_prob"],
-                    last["expected_backorders"],
-                    max_stock_level,
-                    fleet,
-                )
-                down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, fleet)
-                insert_availability(table, share_up_availability(pd.Series(down, index=table.index), fleet))
+                insert_availability(table, _negative_binomial_availability(table, mean, ratio, fleet))
             return table, "negative binomial"
     poisson = SingleBaseSingleLRUInput(
         arrival_rate=lru_arrival_rate(params),
@@ -418,7 +430,22 @@ def lru_table(
         item_name=params.item_name,
         number_of_systems=fleet,
     )
-    return backorder_table(poisson, raised_precision=raised, decimal_values=raised), "poisson"
+    return backorder_table(poisson, raised_precision=raised_precision, decimal_values=raised_precision), "poisson"
+
+
+def _negative_binomial_availability(table: pd.DataFrame, mean: float, ratio: float, fleet: int) -> pd.Series:
+    """`lru_table`'s `availability` for a negative binomial pipeline, in the
+    arithmetic of its `mean` and `ratio`."""
+    top = len(table) - 1
+    if isinstance(mean, float):
+        rows = negative_binomial_backorder_moments(mean, ratio, 0, top + 1)
+        beyond = negative_binomial_backorder_moments(mean, ratio, max(top + 1, fleet), top + 1 + fleet)
+        return pd.Series(share_up(rows, beyond, fleet), index=table.index)
+    last = table.iloc[-1]
+    probabilities = decimal_probabilities_beyond(mean, ratio, last["p"].ln(), top, fleet)
+    beyond = expected_backorders_beyond(probabilities, last["shortage_prob"], last["expected_backorders"], top, fleet)
+    down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, fleet)
+    return share_up_availability(pd.Series(down, index=table.index), fleet)
 
 
 def _restricted_curve(
@@ -462,11 +489,10 @@ def restricted_curves(
     SRUs' sums, (4.1)-(4.2)) and `lru_distribution` (`lru_table`'s); with
     `number_of_systems`, also `availability` after `expected_backorders`:
     `lru_table`'s."""
-    check_computable(params)
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
-    steps = sru_steps(params, sru_tables(params, raised_precision=raised))
+    check_computable(params, raised_precision=raised_precision)
+    steps = sru_steps(params, sru_tables(params, raised_precision=raised_precision))
     for step, solution in steps.iterrows():
-        yield _restricted_curve(params, int(step), solution, raised_precision=raised)
+        yield _restricted_curve(params, int(step), solution, raised_precision=raised_precision)
 
 
 def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
@@ -498,7 +524,7 @@ def analytic_efficient_curve(
     asked, with the restricted curves' `availability` when
     `number_of_systems` is given; `ValueError` before anything is computed
     if the input cannot be (`check_computable`)."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     return efficient_curve(restricted_curves(params, raised_precision=raised_precision))
 
 

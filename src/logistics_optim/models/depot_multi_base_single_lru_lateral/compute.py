@@ -21,11 +21,7 @@ from ...availability import (
     single_lru_availability,
 )
 from ...checks import Check, out_of_range
-from ...precision import (
-    check_pipelines_computable,
-    pipelines_need_decimals,
-    rounding_checks,
-)
+from ...precision import check_pipelines_computable, rounding_checks
 from ..depot_multi_base_single_lru import compute as model_3
 from ..depot_multi_base_single_lru.compute import (  # noqa: F401 - re-exported, generic over table shape
     basket_for_availability_targets,
@@ -117,18 +113,18 @@ def pipeline_means(params: DepotMultiBaseSingleLRULateralInput) -> dict[str, flo
     return model_3.pipeline_means(params.as_model_3()) | {POOLED: pooled_pipeline_mean(params)}
 
 
-def check_computable(params: DepotMultiBaseSingleLRULateralInput) -> None:
+def check_computable(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> None:
     """`ValueError` if no table can be computed for this input: Model 3's
     `check_computable`, then the same for the pooled system's pipeline,
     and `check_interpolation_defined`."""
-    model_3.check_computable(params.as_model_3())
-    check_pipelines_computable({POOLED: pooled_pipeline_mean(params)})
+    check_pipelines_computable(pipeline_means(params), raised_precision=raised_precision)
     check_interpolation_defined(params)
 
 
 def raised_precision_needed(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> bool:
-    """Whether the computation, both bounds, runs in `DECIMAL_DIGITS`-digit arithmetic."""
-    return raised_precision or pipelines_need_decimals(pipeline_means(params))
+    """Whether the computation, both bounds, runs in `DECIMAL_DIGITS`-digit
+    arithmetic: only when asked, as in Model 3."""
+    return raised_precision
 
 
 def work(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> float:
@@ -137,12 +133,11 @@ def work(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool 
     laterals (computed without a fleet size, so with no availability of its
     own), Model 1's `table_work` for the pooled table, and `ROW_WORK` for
     each row."""
-    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     rows = as_work(max_total_stock(params)) + 1
     model = params.as_model_3().model_copy(update={"number_of_systems": None})
     return finite_or_inf(
-        model_3.work(model, raised_precision=in_decimal)
-        + table_work(rows, in_decimal=in_decimal)
+        model_3.work(model, raised_precision=raised_precision)
+        + table_work(rows, pooled_pipeline_mean(params), in_decimal=raised_precision)
         + rows * ROW_WORK
     )
 
@@ -200,7 +195,7 @@ def pooled_table(params: DepotMultiBaseSingleLRULateralInput, *, raised_precisio
         max_stock_level=max_total_stock(params),
         item_name=POOLED,
     )
-    return backorder_table(pooled, raised_precision=raised_precision_needed(params, raised_precision=raised_precision))
+    return backorder_table(pooled, raised_precision=raised_precision)
 
 
 def lateral_curve(curve: pd.DataFrame, pooled: pd.DataFrame, interpolation: float) -> pd.DataFrame:
@@ -231,14 +226,13 @@ def analytic_lateral_curve(
     `availability` after `expected_backorders` when `number_of_systems` is
     given (`single_lru_availability` of the expected backorders under
     lateral supply: one LRU per system, as in Model 3); both bounds at
-    raised precision if either needs it. `ValueError` before anything is
+    raised precision if asked. `ValueError` before anything is
     computed if the input cannot be (`check_computable`)."""
-    check_computable(params)
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    check_computable(params, raised_precision=raised_precision)
     # Model 3's availability would be of the bound without laterals
     model = params.as_model_3().model_copy(update={"number_of_systems": None})
-    curve = model_3.analytic_efficient_curve(model, raised_precision=raised)
-    table = lateral_curve(curve, pooled_table(params, raised_precision=raised), interpolation_value(params))
+    curve = model_3.analytic_efficient_curve(model, raised_precision=raised_precision)
+    table = lateral_curve(curve, pooled_table(params, raised_precision=raised_precision), interpolation_value(params))
     if params.number_of_systems is None:
         return table
     return insert_availability(table, single_lru_availability(table["expected_backorders"], params.number_of_systems))
@@ -252,11 +246,10 @@ def split_expected_backorders(
     total = depot_stock + sum(base_stocks.values())
     fitted = params.model_copy(update={"cost_cap": params.unit_cost * total})
     check_computable(fitted)
-    raised = raised_precision_needed(fitted)
     model = fitted.as_model_3()
-    depot = model_3.depot_table(model, raised_precision=raised)
+    depot = model_3.depot_table(model)
     ebo, vbo = depot.loc[depot_stock, ["expected_backorders", "backorder_variance"]]
-    tables = model_3.base_tables(model, depot_stock, ebo, vbo, raised_precision=raised)
+    tables = model_3.base_tables(model, depot_stock, ebo, vbo)
     upper = float(sum(tables[base.base_name].loc[base_stocks[base.base_name], "expected_backorders"] for base in params.bases))
     lower = float(pooled_table(fitted).loc[total, "expected_backorders"])
     interpolation = interpolation_value(params)
@@ -278,11 +271,10 @@ def precompute(
     input outside the range the source fitted it on (a `warning`: the fit
     is not known to hold there). `ValueError` if it cannot be computed at
     all (`check_computable`)."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     paths = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
     pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
-    bases = {base.base_name for base in params.bases}
-    precision = model_3.precision_checks(pipeline_means(params), bases, raised_precision=raised_precision)
+    precision = model_3.precision_checks(pipeline_means(params), raised_precision=raised_precision)
     return [*paths, *pooled, *precision, _bounds_check(), _interpolation_check(params), *_range_checks(params)]
 
 
@@ -397,7 +389,6 @@ def postcheck(
     expected backorders below zero or going up, and rows where the lower
     bound is above the upper one; and an availability below zero
     (`below_zero_checks`)."""
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
     model = params.as_model_3()
     findings = model_3.postcheck_findings(model, table, backorders="expected_backorders_without_laterals")
     findings += out_of_range(table, {"expected_backorders": (0.0, None), "expected_backorders_pooled": (0.0, None)})
@@ -408,7 +399,7 @@ def postcheck(
                 f"{column} goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
                 f"the first at {rises.idxmax()}."
             )
-    checks = rounding_checks(findings, table, in_decimal=raised) + below_zero_checks(table, "all")
+    checks = rounding_checks(findings, table, in_decimal=raised_precision) + below_zero_checks(table, "all")
     upper = table["expected_backorders_without_laterals"].astype(float)
     lower = table["expected_backorders_pooled"].astype(float)
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)

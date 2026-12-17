@@ -715,11 +715,12 @@ def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
 
     assert time.perf_counter() - start < 0.1
     assert not math.isnan(work)
-    # Models 2, 6 and 8 do not run their tables further for a fleet, and Model 1 in doubles reads the
-    # levels N above its rows, not the N levels between
-    if name not in ("single_base_single_lru", "single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
+    # Models 2, 6 and 8 do not run their tables further for a fleet, and Models 1 and 4 in doubles read
+    # the levels N above their rows, not the N levels between
+    one_pipeline = ("single_base_single_lru", "single_base_single_lru_multi_sru")
+    if name not in (*one_pipeline, "single_base_multi_lru", "depot_multi_base_single_lru_lateral", MODEL_8):
         assert work >= 1e154
-    if name == "single_base_single_lru":
+    if name in one_pipeline:
         assert spec.work(params, raised_precision=True) >= 1e154
 
 

@@ -9,36 +9,40 @@ from __future__ import annotations
 import bisect
 import math
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from decimal import Decimal, localcontext
-from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ...availability import (
+    Distribution,
     availability_findings,
-    fleet_systems_down,
+    decimal_fleet_systems_down,
+    fleet_systems,
     fleet_systems_down_work,
     insert_availability,
     pooled_units_checks,
     share_up_availability,
 )
 from ...checks import Check, out_of_range
+from ...negative_binomial import decimal_log_negative_binomial
 from ...precision import (
     check_pipelines_computable,
     decimal_context,
     pipeline_precision_checks,
-    pipelines_need_decimals,
     rounding_checks,
 )
+from ...tails import levels_beyond, negative_binomial_backorder_moments
 from ..single_base_multi_lru.compute import allocation_work, efficient_solutions
 from ..single_base_single_lru.compute import (
     DECIMAL_TABLE_ROW_WORK,
+    LEVEL_BEYOND_WORK,
+    SUMMED_ROW_WORK,
     as_work,
     backorder_table,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     finite_or_inf,
-    poisson_step,
     table_work,
 )
 from ..single_base_single_lru.compute import (
@@ -72,31 +76,71 @@ def table_rows(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool =
 CURVE_WORK = 2500.0
 # and of each base's table and allocation at one depot stock, beyond their rows
 BASE_WORK = 600.0
-# of one point of the efficient curve, and of a row of a negative binomial table
+# of one point of the efficient curve
 POINT_WORK = 3.0
-NEGATIVE_BINOMIAL_ROW_WORK = 2.0
+
+
+def largest_ratios(params: DepotMultiBaseSingleLRUInput) -> dict[float, float]:
+    """For each arrival rate a base has, at least the largest
+    variance-to-mean ratio its pipeline can have at any depot stock: 1 +
+    share (VBO_0 - EBO_0) / (lambda_0 T_db + EBO_0) by (3.8)-(3.9), share
+    its part of lambda_0. VBO_0 is at most the depot's mean, and (VBO_0 -
+    EBO_0) / EBO_0 at most the depot pipeline's standard deviation plus 1,
+    for a Poisson one."""
+    rates = {base.arrival_rate for base in params.bases}
+    if params.approximation == "metric":
+        return dict.fromkeys(rates, 1.0)
+    total = depot_arrival_rate(params)
+    mean = total * depot_time(params)
+    most = math.sqrt(mean) + 1
+    if total * params.transport_time_depot_to_base > 0:
+        most = min(most, mean / (total * params.transport_time_depot_to_base))
+    return {rate: 1 + rate / total * most for rate in rates}
+
+
+def distinct_bases(params: DepotMultiBaseSingleLRUInput) -> int:
+    """How many tables `base_tables` computes at one depot stock: one per
+    arrival rate."""
+    return len({base.arrival_rate for base in params.bases})
+
+
+def _base_tables_work(params: DepotMultiBaseSingleLRUInput, *, fleet: float, in_decimal: bool) -> float:
+    """The work of the rows of every depot stock's `base_tables`, each
+    continued `fleet` levels, and in doubles of the levels beyond them they
+    read (`logistics_optim.tails.levels_beyond`), for the levels `fleet`
+    above the rows too."""
+    tables = as_work(max_total_stock(params)) + 1
+    rows = distinct_bases(params) * (tables * (tables + 1) / 2 + tables * fleet)
+    if in_decimal:
+        return rows * DECIMAL_TABLE_ROW_WORK
+    beyond = 0.0
+    for rate, ratio in largest_ratios(params).items():
+        mean = rate * (params.transport_time_depot_to_base + depot_time(params))
+        beyond += levels_beyond(mean, ratio, tables + fleet)
+        if fleet:
+            beyond += levels_beyond(mean, ratio, tables, from_zero=False)
+    return rows * SUMMED_ROW_WORK + tables * beyond * LEVEL_BEYOND_WORK
 
 
 def work(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
     """An upper bound, up to the constants measured for it, on the
     elementary steps `analytic_efficient_curve(params,
     raised_precision=raised_precision)` takes, known without running it.
-    For each depot stock s_0 = 0..s^max, every base gets a table of s^max -
-    s_0 + 1 rows (Model 1's `table_work`; a negative binomial one is about as
-    long) and Model 2's allocation takes at most s^max - s_0 + 2 steps over
-    them, each a point of the curve: the square of s^max times the number
-    of bases; and `availability_work`."""
+    For each depot stock s_0 = 0..s^max, every distinct base gets a table of
+    s^max - s_0 + 1 rows and the levels beyond them it reads, and Model 2's
+    allocation takes at most s^max - s_0 + 2 steps over all the bases, each
+    a point of the curve: the square of s^max times the number of bases;
+    and `availability_work`."""
     top = as_work(max_total_stock(params))
     bases = len(params.bases)
-    in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
     base_rows = (top + 1) * (top + 2) / 2
     return finite_or_inf(
-        table_work(top + 1, in_decimal=in_decimal)
+        table_work(top + 1, pipeline_means(params)[DEPOT], in_decimal=raised_precision)
         + (top + 1) * (CURVE_WORK + bases * BASE_WORK)
-        + bases * base_rows * (DECIMAL_TABLE_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
-        + allocation_work(base_rows + top + 1, bases, in_decimal=in_decimal)
+        + _base_tables_work(params, fleet=0.0, in_decimal=raised_precision)
+        + allocation_work(base_rows + top + 1, bases, in_decimal=raised_precision)
         + base_rows * POINT_WORK
-        + availability_work(params, in_decimal=in_decimal)
+        + availability_work(params, in_decimal=raised_precision)
     )
 
 
@@ -104,16 +148,21 @@ def availability_work(params: DepotMultiBaseSingleLRUInput, *, in_decimal: bool)
     """`work`'s share for `systems_down`, nothing without
     `number_of_systems`: the depot's table again, and for each of the at
     most s^max + 1 depot stocks in the curve every base's table again,
-    continued N levels further, and for each of its s^max + 1 rows `fleet_systems_down_work`."""
+    continued N levels further, and for each of its s^max + 1 rows
+    `fleet_systems_down_work`."""
     if not params.number_of_systems:
         return 0.0
     top = as_work(max_total_stock(params))
     bases = len(params.bases)
-    base_rows = (top + 1) * (top + 2) / 2 + (top + 1) * as_work(params.number_of_systems)
+    fleet = as_work(params.number_of_systems)
+    tables = _base_tables_work(params, fleet=fleet, in_decimal=in_decimal)
+    if in_decimal:
+        # a table bases share is continued for each of them
+        tables += (bases - distinct_bases(params)) * (top + 1) * fleet * DECIMAL_TABLE_ROW_WORK
     return (
-        table_work(top + 1, in_decimal=in_decimal)
+        table_work(top + 1, pipeline_means(params)[DEPOT], in_decimal=in_decimal)
         + (top + 1) * bases * BASE_WORK
-        + bases * base_rows * (DECIMAL_TABLE_ROW_WORK if in_decimal else NEGATIVE_BINOMIAL_ROW_WORK)
+        + tables
         + (top + 1) * fleet_systems_down_work(bases, params.number_of_systems, in_decimal=in_decimal)
     )
 
@@ -130,8 +179,7 @@ def depot_time(params: DepotMultiBaseSingleLRUInput) -> float:
 
 def pipeline_means(params: DepotMultiBaseSingleLRUInput) -> dict[str, float]:
     """The largest mean of each pipeline the computation tabulates: the
-    depot's (3.1), and each base's with no stock at the depot (3.13). Each
-    distribution's probability of zero is at least exp(-mean)."""
+    depot's (3.1), and each base's with no stock at the depot (3.13)."""
     t_0 = depot_time(params)
     means = {DEPOT: depot_arrival_rate(params) * t_0}
     for base in params.bases:
@@ -139,44 +187,43 @@ def pipeline_means(params: DepotMultiBaseSingleLRUInput) -> dict[str, float]:
     return means
 
 
-def check_computable(params: DepotMultiBaseSingleLRUInput) -> None:
+def check_computable(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> None:
     """`ValueError` if no table can be computed for this input: some
-    pipeline's probability of zero is not representable even in
-    `DECIMAL_DIGITS`-digit arithmetic."""
-    check_pipelines_computable(pipeline_means(params))
+    pipeline's mean is not a finite double or, with `raised_precision`, is
+    beyond what `DECIMAL_DIGITS`-digit arithmetic resolves
+    (`check_pipelines_computable`)."""
+    check_pipelines_computable(pipeline_means(params), raised_precision=raised_precision)
 
 
 def raised_precision_needed(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> bool:
-    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic."""
-    return raised_precision or pipelines_need_decimals(pipeline_means(params))
+    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic:
+    only when asked. Doubles compute every row from the definitions, which
+    keep their relative precision at any mean and any stock."""
+    return raised_precision
 
 
 def precompute(raw: object, params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's table will be computed, as a record: the bases'
     input paths, the arithmetic and the bases' pipeline distribution.
     `ValueError` if it cannot be computed at all (`check_computable`)."""
-    check_computable(params)
+    check_computable(params, raised_precision=raised_precision)
     paths = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
     pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
-    means = pipeline_means(params)
-    bases = {base.base_name for base in params.bases}
     return [
         *paths,
         *pooled,
-        *precision_checks(means, bases, raised_precision=raised_precision),
+        *precision_checks(pipeline_means(params), raised_precision=raised_precision),
         _approximation_check(params),
     ]
 
 
-
-def precision_checks(means: dict[str, float], bases: set[str], *, raised_precision: bool) -> list[Check]:
+def precision_checks(means: dict[str, float], *, raised_precision: bool) -> list[Check]:
     """`pipeline_precision_checks` of the largest mean of each pipeline
-    (`pipeline_means`; a base's is the one with no stock at the depot)."""
+    (`pipeline_means`)."""
     return pipeline_precision_checks(
         means,
         raised_precision=raised_precision,
-        computed="Every pipeline's recursion and the running totals of expected backorders",
-        conditions=dict.fromkeys(bases, " with no stock at the depot"),
+        computed="Every pipeline's recursion and the totals of expected backorders",
     )
 
 
@@ -195,14 +242,25 @@ def postcheck(
     params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
 ) -> list[Check]:
     """What the computed table shows that its reader has to know: values
-    below zero, a total that goes up, or a depot backorder variance not
-    above its mean where the depot holds stock, and an `availability` that
+    below zero, a total that goes up, or a depot backorder variance
+    below its mean where the depot holds stock, and an `availability` that
     is not what it has to be (`availability_findings`), with what would
     remove them."""
     findings = postcheck_findings(params, table)
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    return rounding_checks(findings, table, in_decimal=raised_precision_needed(params, raised_precision=raised_precision))
+    return rounding_checks(findings, table, in_decimal=raised_precision)
+
+
+# a variance below its mean by at most this share of it is equal to it up to
+# rounding: the negative binomial is then its Poisson limit in the arithmetic used
+VARIANCE_TOLERANCE = 1e-12
+
+
+def variance_below_mean(variance: pd.Series, mean: pd.Series) -> pd.Series:
+    """Where a backorder variance is below its mean by more than rounding,
+    which the source's analysis rules out."""
+    return variance < mean - VARIANCE_TOLERANCE * mean.abs()
 
 
 def postcheck_findings(
@@ -225,11 +283,13 @@ def postcheck_findings(
             f"the first at {rises.idxmax()}."
         )
     if params.approximation == "vari-metric":
-        flat = (table[DEPOT_STOCK] > 0) & (table["depot_backorder_variance"] <= table["depot_expected_backorders"])
-        if flat.any():
+        under = (table[DEPOT_STOCK] > 0) & variance_below_mean(
+            table["depot_backorder_variance"], table["depot_expected_backorders"]
+        )
+        if under.any():
             findings.append(
-                f"depot_backorder_variance is not above depot_expected_backorders in {int(flat.sum())} of "
-                f"{len(table)} rows where the depot holds stock, the first at total stock {flat.idxmax()}, "
+                f"depot_backorder_variance is below depot_expected_backorders in {int(under.sum())} of "
+                f"{len(table)} rows where the depot holds stock, the first at total stock {under.idxmax()}, "
                 "although the source's analysis has it above there; at that depot stock the bases' pipelines "
                 "were taken as Poisson, the limit of the negative binomial as its variance approaches its mean."
             )
@@ -247,7 +307,6 @@ def postcheck_findings(
 def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """Model 1's `backorder_table` for the depot (3.1): EBO_0 and VBO_0 for
     depot stock 0..s^max. At raised precision it holds `Decimal` values."""
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
     depot = SingleBaseSingleLRUInput(
         arrival_rate=depot_arrival_rate(params),
         mean_repair_time=depot_time(params),
@@ -255,7 +314,7 @@ def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool 
         max_stock_level=max_total_stock(params),
         item_name=DEPOT,
     )
-    return backorder_table(depot, raised_precision=raised, decimal_values=raised)
+    return backorder_table(depot, raised_precision=raised_precision, decimal_values=raised_precision)
 
 
 def pipeline_moments(params: DepotMultiBaseSingleLRUInput, depot_ebo: float, depot_vbo: float) -> pd.DataFrame:
@@ -284,17 +343,26 @@ def negative_binomial_table(
     name: str, mean: float, ratio: float, unit_cost: float, max_stock_level: int
 ) -> pd.DataFrame:
     """A base's backorder table for s = 0..max_stock_level when its pipeline
-    is negative binomial with this mean and variance-to-mean `ratio` V > 1:
-    probabilities by (3.14)-(3.15), then Model 1's recursions for the
-    shortage probability and EBO. In the arithmetic of `mean` and `ratio`."""
-    p = [ratio ** (-mean / (ratio - 1))] * (max_stock_level + 1)
-    r = [1 - p[0]] * (max_stock_level + 1)
-    ebo = [mean] * (max_stock_level + 1)
-    for k in range(max_stock_level):
-        p[k + 1] = (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p[k]
-        r[k + 1] = r[k] - p[k + 1]
-        ebo[k + 1] = ebo[k] - r[k]
-    stock_level = pd.RangeIndex(max_stock_level + 1, name="stock_level")
+    is negative binomial with this mean and variance-to-mean `ratio` V > 1,
+    (3.14)-(3.15). In doubles the shortage probability and EBO of every row
+    are summed from their definitions, as Model 1's are
+    (`logistics_optim.tails.negative_binomial_backorder_moments`); for a
+    `Decimal` mean and ratio they follow by Model 1's recursions from the
+    probabilities, carried as their logarithms
+    (`decimal_log_negative_binomial`), in the active decimal context."""
+    if isinstance(mean, Decimal):
+        p = [log.exp() for log in decimal_log_negative_binomial(mean, ratio, max_stock_level + 1)]
+        r = [1 - p[0]] * (max_stock_level + 1)
+        ebo = [mean] * (max_stock_level + 1)
+        for k in range(max_stock_level):
+            r[k + 1] = r[k] - p[k + 1]
+            ebo[k + 1] = ebo[k] - r[k]
+    else:
+        p, r, ebo, *_ = negative_binomial_backorder_moments(mean, ratio, 0, max_stock_level + 1)
+    return _pipeline_table(name, p, r, ebo, unit_cost)
+
+
+def _pipeline_table(name: str, p: Sequence, r: Sequence, ebo: Sequence, unit_cost: float) -> pd.DataFrame:
     return pd.DataFrame(
         {
             "item": name,
@@ -302,21 +370,10 @@ def negative_binomial_table(
             "shortage_prob": r,
             "expected_backorders": ebo,
             "unit_cost": unit_cost,
-            "cumulative_cost": [unit_cost * s for s in stock_level],
+            "cumulative_cost": unit_cost * np.arange(len(p), dtype=float),
         },
-        index=stock_level,
+        index=pd.RangeIndex(len(p), name="stock_level"),
     )
-
-
-def negative_binomial_step(mean: Any, ratio: Any) -> Callable[[int, Any], Any]:
-    """(3.15) as a step, P(X = k + 1) from k and P(X = k), in the
-    arithmetic of `mean` and `ratio` (`negative_binomial_table`'s)."""
-    return lambda k, p_k: (mean + (ratio - 1) * k) / (ratio * (k + 1)) * p_k
-
-
-def empty_step(k: int, p_k: Any) -> Any:
-    """The step of an `empty_pipeline_table`: P(X = k) is zero past k = 0."""
-    return p_k * 0
 
 
 def empty_pipeline_table(name: str, mean: float, unit_cost: float, max_stock_level: int) -> pd.DataFrame:
@@ -325,18 +382,8 @@ def empty_pipeline_table(name: str, mean: float, unit_cost: float, max_stock_lev
     used, so the pipeline holds nothing and nothing is backordered. `mean`
     only gives the arithmetic (`float` or `Decimal`)."""
     zero = mean * 0
-    stock_level = pd.RangeIndex(max_stock_level + 1, name="stock_level")
-    return pd.DataFrame(
-        {
-            "item": name,
-            "p": [zero + 1] + [zero] * max_stock_level,
-            "shortage_prob": [zero] * (max_stock_level + 1),
-            "expected_backorders": [zero] * (max_stock_level + 1),
-            "unit_cost": unit_cost,
-            "cumulative_cost": [unit_cost * s for s in stock_level],
-        },
-        index=stock_level,
-    )
+    zeros = [zero] * (max_stock_level + 1)
+    return _pipeline_table(name, [zero + 1] + zeros[1:], zeros, zeros, unit_cost)
 
 
 def base_pipelines(
@@ -350,17 +397,30 @@ def base_pipelines(
     pipelines = {}
     with localcontext(decimal_context()):
         moments = pipeline_moments(params, depot_ebo, depot_vbo)
-        for base in params.bases:
-            mean, variance, pipeline_time = moments.loc[base.base_name, ["mean", "variance", "pipeline_time"]]
+        for base_name, time, mean, variance in moments.itertuples():
             if mean <= 0:
-                pipelines[base.base_name] = ("empty", mean)
+                pipelines[base_name] = ("empty", mean)
                 continue
             ratio = variance / mean
             if params.approximation == "metric" or depot_stock == 0 or ratio <= 1:
-                pipelines[base.base_name] = ("poisson", float(pipeline_time))
+                pipelines[base_name] = ("poisson", float(time))
             else:
-                pipelines[base.base_name] = ("negative binomial", mean, ratio)
+                pipelines[base_name] = ("negative binomial", mean, ratio)
     return pipelines
+
+
+def pipeline_distribution(arrival_rate: float, pipeline: tuple, number: type = float) -> Distribution:
+    """A base's pipeline (`base_pipelines`) as its mean and
+    variance-to-mean ratio, as `logistics_optim.availability` takes it, in
+    `number`s (`float` or `Decimal`): a ratio of 1 for a Poisson pipeline,
+    with Model 1's mean, `arrival_rate` times the pipeline time, and a mean
+    of 0 for an empty one."""
+    kind, *values = pipeline
+    if kind == "empty":
+        return number(0), number(1)
+    if kind == "poisson":
+        return number(arrival_rate * values[0]), number(1)
+    return tuple(values)
 
 
 def base_tables(
@@ -381,48 +441,37 @@ def base_tables(
     which (3.11)-(3.12) rule out and only rounding produces, the Poisson
     limit (3.16)-(3.17) is used. Where the mean is not positive (no transport
     time from the depot and EBO_0 at or below zero in the arithmetic used),
-    `empty_pipeline_table`. At raised precision the tables hold
+    `empty_pipeline_table`. Bases with the same arrival rate have the same
+    pipeline, and share one table, each with its own name. At raised precision the tables hold
     `Decimal` values, and `depot_ebo`/`depot_vbo` must be `Decimal`s."""
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
     if levels is None:
         levels = max_total_stock(params) - depot_stock
     pipelines = base_pipelines(params, depot_stock, depot_ebo, depot_vbo)
-    tables = {}
+    tables: dict[str, pd.DataFrame] = {}
+    computed: dict[tuple, pd.DataFrame] = {}
     with localcontext(decimal_context()):
         for base in params.bases:
-            kind, *values = pipelines[base.base_name]
+            name, pipeline = base.base_name, pipelines[base.base_name]
+            key = (base.arrival_rate, pipeline)
+            if key in computed:
+                tables[name] = computed[key].assign(item=name)
+                continue
+            kind, *values = pipeline
             if kind == "empty":
-                tables[base.base_name] = empty_pipeline_table(base.base_name, values[0], params.unit_cost, levels)
+                table = empty_pipeline_table(name, values[0], params.unit_cost, levels)
             elif kind == "poisson":
                 poisson = SingleBaseSingleLRUInput(
                     arrival_rate=base.arrival_rate,
                     mean_repair_time=values[0],
                     unit_cost=params.unit_cost,
                     max_stock_level=levels,
-                    item_name=base.base_name,
+                    item_name=name,
                 )
-                tables[base.base_name] = backorder_table(poisson, raised_precision=raised, decimal_values=raised)
+                table = backorder_table(poisson, raised_precision=raised_precision, decimal_values=raised_precision)
             else:
-                tables[base.base_name] = negative_binomial_table(base.base_name, *values, params.unit_cost, levels)
+                table = negative_binomial_table(name, *values, params.unit_cost, levels)
+            tables[name] = computed[key] = table
     return tables
-
-
-def pipeline_step(arrival_rate: float, pipeline: tuple, table: pd.DataFrame) -> Callable[[int, Any], Any]:
-    """The step of a base's table past its last row, P(X = k + 1) from
-    P(X = k), for its pipeline (`base_pipelines`) and in the table's
-    arithmetic: (1.5) for a Poisson pipeline, (3.15) for a negative
-    binomial one, zero for an empty one."""
-    kind, *values = pipeline
-    if kind == "empty":
-        return empty_step
-    if kind == "negative binomial":
-        return negative_binomial_step(*values)
-    return table_poisson_step(arrival_rate * values[0], table)
-
-
-def table_poisson_step(mean: float, table: pd.DataFrame) -> Callable[[int, Any], Any]:
-    """Model 1's `poisson_step` in the arithmetic of a `backorder_table`."""
-    return poisson_step(Decimal(mean) if isinstance(table["p"].iloc[-1], Decimal) else mean)
 
 
 def _fixed_depot_solutions(
@@ -461,18 +510,17 @@ def fixed_depot_solutions(
     depot's EBO_0 and VBO_0."""
     if not 0 <= depot_stock <= max_total_stock(params):
         raise ValueError(f"depot_stock must be between 0 and {max_total_stock(params)}")
-    check_computable(params)
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
-    return _fixed_depot_solutions(params, depot_table(params, raised_precision=raised), depot_stock, raised_precision=raised)
+    check_computable(params, raised_precision=raised_precision)
+    depot = depot_table(params, raised_precision=raised_precision)
+    return _fixed_depot_solutions(params, depot, depot_stock, raised_precision=raised_precision)
 
 
 def restricted_curves(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> Iterator[pd.DataFrame]:
     """`fixed_depot_solutions` for depot stock 0, 1, ..., s^max, in turn."""
-    check_computable(params)
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
-    depot = depot_table(params, raised_precision=raised)
+    check_computable(params, raised_precision=raised_precision)
+    depot = depot_table(params, raised_precision=raised_precision)
     for depot_stock in range(max_total_stock(params) + 1):
-        yield _fixed_depot_solutions(params, depot, depot_stock, raised_precision=raised)
+        yield _fixed_depot_solutions(params, depot, depot_stock, raised_precision=raised_precision)
 
 
 def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
@@ -544,18 +592,15 @@ def southwest_boundary(x: list[float], y: list[float]) -> list[bool]:
 
 def analytic_efficient_curve(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`efficient_curve(restricted_curves(params))`, at raised precision if
-    asked, with `availability` when `number_of_systems` is given
-    (`share_up_availability` of `systems_down`: the whole fleet's expected
-    systems down); `ValueError` before anything is computed if the input
-    cannot be (`check_computable`)."""
-    check_computable(params)
+    asked, with `availability` when `number_of_systems` is given: the
+    expected share of the whole fleet that is up (`systems_down`);
+    `ValueError` before anything is computed if the input cannot be
+    (`check_computable`)."""
+    check_computable(params, raised_precision=raised_precision)
     table = efficient_curve(restricted_curves(params, raised_precision=raised_precision))
     if params.number_of_systems is None:
         return table
-    with localcontext(decimal_context()):
-        down = systems_down(params, table, raised_precision=raised_precision)
-        availability = share_up_availability(down, params.number_of_systems)
-    return insert_availability(table, availability.astype(float))
+    return insert_availability(table, _fleet(params, table, raised_precision=raised_precision)["availability"])
 
 
 def systems_down(
@@ -564,31 +609,41 @@ def systems_down(
     """E[min(B, N)] at each row of an efficient-curve `table`, B the bases'
     backorders added up and N = `number_of_systems`, the whole fleet: each
     base's backorders from the distribution its pipeline is taken as at
-    the row's depot stock (`base_tables` up to the largest base stock
-    there, continued past it by `pipeline_step`), the bases taken as independent
-    (`fleet_systems_down`): this package's assumption, as the approximation
-    gives no joint distribution of the bases; for two
-    positively quadrant dependent bases it understates the share up
-    against the same marginals joined as they are. In the arithmetic of
-    the run (`Decimal`s at raised precision)."""
-    raised = raised_precision_needed(params, raised_precision=raised_precision)
+    the row's depot stock (`base_pipelines`), the bases taken as independent
+    (`fleet_systems`; at raised precision `decimal_fleet_systems_down`, from
+    `base_tables` up to the largest base stock there): this package's
+    assumption, as the approximation gives no joint distribution of the
+    bases; for two positively quadrant dependent bases it understates the
+    share up against the same marginals joined as they are. In the
+    arithmetic of the run (`Decimal`s at raised precision)."""
+    return _fleet(params, table, raised_precision=raised_precision)["systems_down"]
+
+
+def _fleet(params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool) -> pd.DataFrame:
+    """`systems_down` and the `availability` it gives, at each row of `table`."""
     fleet = params.number_of_systems
-    depot = depot_table(params, raised_precision=raised)
+    depot = depot_table(params, raised_precision=raised_precision)
     columns = [f"stock_level_{base.base_name}" for base in params.bases]
-    down = pd.Series(None, index=table.index, dtype=object)
+    number = Decimal if raised_precision else float
+    parts = []
     for depot_stock, rows in table.groupby(DEPOT_STOCK, sort=False):
         depot_ebo = depot.loc[depot_stock, "expected_backorders"]
         depot_vbo = depot.loc[depot_stock, "backorder_variance"]
-        levels = int(rows[columns].to_numpy().max())
         pipelines = base_pipelines(params, int(depot_stock), depot_ebo, depot_vbo)
-        tables = base_tables(params, int(depot_stock), depot_ebo, depot_vbo, raised_precision=raised, levels=levels)
-        steps = {
-            base.base_name: pipeline_step(base.arrival_rate, pipelines[base.base_name], tables[base.base_name])
+        distributions = {
+            base.base_name: pipeline_distribution(base.arrival_rate, pipelines[base.base_name], number)
             for base in params.bases
         }
-        with localcontext(decimal_context()):
-            down[rows.index] = fleet_systems_down(tables, rows, fleet, steps)
-    return down
+        if raised_precision:
+            levels = int(rows[columns].to_numpy().max())
+            tables = base_tables(params, int(depot_stock), depot_ebo, depot_vbo, raised_precision=True, levels=levels)
+            with localcontext(decimal_context()):
+                down = pd.Series(decimal_fleet_systems_down(tables, rows, fleet, distributions), dtype=object)
+                up = share_up_availability(down, fleet).astype(float)
+        else:
+            down, up = fleet_systems(distributions, rows, fleet)
+        parts.append(pd.DataFrame({"systems_down": down, "availability": up}).set_index(rows.index))
+    return pd.concat(parts).loc[table.index]
 
 
 def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:

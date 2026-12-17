@@ -19,7 +19,7 @@ import pandas as pd
 
 from ...availability import decimal_expm1, decimal_log1p, log_component_availability
 from ...checks import Check, out_of_range
-from ...precision import DECIMAL_DIGITS, decimal_context
+from ...precision import DECIMAL_DIGITS, decimal_context, rounded_sum
 from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_single_lru.compute import (
     as_work,
@@ -420,8 +420,10 @@ def shopping_list(component_tables: dict[str, pd.DataFrame], cost_cap: float) ->
     (equation (3.2)): `item_purchased`, `units_purchased` (more than 1 for
     a group, see `convexified_segments`),
     `sort_value`, `cumulative_cost`, `expected_backorders` (all items'),
-    `log_availability` (equation (3.3) in logarithms: the running sum of
-    the items' ln q, so it is `log_availability_rate` at the row's stock
+    `log_availability` (equation (3.3) in logarithms: the sum of
+    the items' ln q at the row's stock levels, added up afresh at every row,
+    as the expected backorders are, since a running total keeps the
+    rounding of its first terms; it is `log_availability_rate` at the row's stock
     levels; `-inf` while an item's q is 0), `availability` (its
     exponential, taken per row), and one `stock_level_<item_name>` column
     per item. The sort values are differences of ln q. Step 0 is the stock on
@@ -454,26 +456,23 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
     stock = {name: int(table.index[0]) for name, table in tables.items()}
     segments = {name: convexified_segments(logs[name], stock[name]) for name in names}
 
-    infinite = Decimal("Infinity") if in_decimal else math.inf
-    zero = Decimal(0) if in_decimal else 0.0
-    # ln of equation (2.5)'s product over the items whose q is not 0, and how many are 0
-    zeros = sum(logs[name][0] == -infinite for name in names)
-    log_availability = sum((logs[name][0] for name in names if logs[name][0] != -infinite), zero)
+    # each item's ln q, the terms of the logarithm of equation (2.5)'s product, and its expected
+    # backorders at its stock
+    current_logs = [logs[name][0] for name in names]
+    current_backorders = [backorders[name][stock[name]] for name in names]
     total_cost = 0.0
-    total_ebo = sum(backorders[name][stock[name]] for name in names)
 
     def row(step: int, item: str | None, units: int, sort_value: Any) -> dict[str, Any]:
-        log = -infinite if zeros else log_availability
-        availability = zero if zeros else (log_availability.exp() if in_decimal else math.exp(log_availability))
+        log = rounded_sum(current_logs)
         return {
             "step": step,
             "item_purchased": item,
             "units_purchased": units,
             "sort_value": sort_value,
             "cumulative_cost": total_cost,
-            "expected_backorders": total_ebo,
+            "expected_backorders": rounded_sum(current_backorders),
             "log_availability": log,
-            "availability": availability,
+            "availability": log.exp() if in_decimal else math.exp(log),
             **{f"stock_level_{name}": stock[name] for name in names},
         }
 
@@ -487,15 +486,11 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
     while heap:
         negated, index, position = heapq.heappop(heap)
         name = names[index]
-        low, high, gain = segments[name][position]
+        low, high, _ = segments[name][position]
         stock[name] = high
         total_cost += (high - low) * unit_cost[name]
-        total_ebo -= backorders[name][low] - backorders[name][high]
-        if gain == infinite:
-            zeros -= 1
-            log_availability += logs[name][high - tables[name].index[0]]
-        else:
-            log_availability += gain
+        current_backorders[index] = backorders[name][high]
+        current_logs[index] = logs[name][high - tables[name].index[0]]
         rows.append(row(len(rows), name, high - low, -negated))
         if position + 1 < len(segments[name]):
             heapq.heappush(heap, (-sort_value(name, segments[name][position + 1]), index, position + 1))
