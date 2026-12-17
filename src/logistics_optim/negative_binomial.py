@@ -67,10 +67,11 @@ def _deviance(x: np.ndarray, m: np.ndarray, difference: np.ndarray) -> np.ndarra
         total = total + term / (2 * j + 1)
     if near.all():
         return total
-    with np.errstate(under="ignore"):
+    with np.errstate(under="ignore", over="ignore"):
         share = x / m
-    # x / m can be below the range of a double, where two logarithms cost a digit instead
-    log_share = np.where(share > 1e-300, np.log(np.maximum(share, 1e-300)), np.log(x) - np.log(m))
+    # x / m can be beyond the range of a double at either end, where two logarithms cost a digit instead
+    within = (share > 1e-300) & (share < 1e300)
+    log_share = np.where(within, np.log(np.where(within, share, 1.0)), np.log(x) - np.log(m))
     return np.where(near, total, x * log_share - difference)
 
 

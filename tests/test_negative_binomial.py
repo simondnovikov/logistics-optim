@@ -70,6 +70,27 @@ def test_a_numpy_scalar_whose_division_overflows_gives_no_warning():
     assert logs == pytest.approx(log_poisson(3.0, 0, 30), rel=1e-14)
 
 
+def test_a_mean_and_an_excess_next_to_the_smallest_double_give_no_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        logs = log_negative_binomial(1e-310, 1e-310, 0, 4)
+    # the Poisson's, whose mean and excess are a digit or two short of a double's there
+    assert logs[1:].tolist() == pytest.approx([-713.8, -1427.6, -2141.4], rel=1e-3)
+
+
+def test_the_far_tail_keeps_the_precision_of_one_logarithm():
+    # far above the mean the logarithm of x / m is taken once; as the difference of two the mean error is 7.7e-14
+    errors = []
+    with localcontext() as context:
+        context.prec = 60
+        for mean, excess in [(3.0, 0.2), (40.0, 0.5), (200.0, 1.0)]:
+            stop = int(12 * mean) + 200
+            expected = decimal_log_negative_binomial(Decimal(mean), Decimal(excess), stop)
+            logs = log_negative_binomial(mean, excess, 0, stop)
+            errors += [abs(float(Decimal(float(logs[k])) - expected[k])) for k in range(int(4 * mean), stop)]
+    assert sum(errors) / len(errors) < 6.5e-14
+
+
 @pytest.mark.parametrize("excess", [0.0, -1e-16, -0.5])
 def test_an_excess_of_at_most_zero_is_the_poisson(excess):
     np.testing.assert_array_equal(log_negative_binomial(6.0, excess, 0, 40), log_poisson(6.0, 0, 40))

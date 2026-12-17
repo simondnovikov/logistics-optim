@@ -281,8 +281,9 @@ target.
 
 - In doubles every row of every table is summed from its definition
   (`logistics_optim.tails`), which keeps its relative precision at any
-  pipeline mean and any stock, and so do the logarithms of the
-  confidences: on the example, down to a benefit of `1e-33` per unit cost,
+  pipeline mean and any stock, but for the depot's variance less its mean
+  where the depot's pipeline is far below a unit, as in Model 3, and so do
+  the logarithms of the confidences: on the example, down to a benefit of `1e-33` per unit cost,
   every value is within about `3e-14` of its own size.
 - With `raised_precision=True` every item's tables are computed by the
   recursions in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), the
