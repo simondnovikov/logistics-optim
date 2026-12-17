@@ -83,8 +83,9 @@ def systems_down_from_backorders(expected_backorders: Sequence, beyond: Sequence
     return [low - high for low, high in zip(ebo, shifted, strict=True)]
 
 
-# a pipeline's distribution: its mean and variance-to-mean ratio, negative
-# binomial above a ratio of 1 and Poisson at 1; a mean of 0 is an empty one
+# a pipeline's distribution: its mean and its excess, the variance-to-mean
+# ratio less 1, negative binomial above an excess of 0 and Poisson at 0; a
+# mean of 0 is an empty one
 Distribution = tuple[Any, Any]
 
 
@@ -116,18 +117,20 @@ def fleet_systems(
     levels, tops = _largest_stock(stock, distributions)
     fleet = number_of_systems
     if len(distributions) == 1:
-        ((mean, ratio),) = distributions.values()
-        table = negative_binomial_backorder_moments(mean, ratio, 0, tops[0] + 1)
-        beyond = negative_binomial_backorder_moments(mean, ratio, max(tops[0] + 1, fleet), tops[0] + 1 + fleet)
-        down = table.ebo - np.concatenate([table.ebo[fleet:], beyond.ebo])
-        return down[levels[:, 0]], share_up(table, beyond, fleet)[levels[:, 0]]
+        ((mean, excess),) = distributions.values()
+        table = negative_binomial_backorder_moments(mean, excess, 0, tops[0] + 1)
+        beyond = negative_binomial_backorder_moments(mean, excess, max(tops[0] + 1, fleet), tops[0] + 1 + fleet)
+        up = share_up(table, beyond, fleet)
+        # EBO(s) - EBO(s + N) far below the mean is the difference of two values of about the mean
+        down = np.where(up < 0.5, fleet * (1 - up), table.ebo - np.concatenate([table.ebo[fleet:], beyond.ebo]))
+        return down[levels[:, 0]], up[levels[:, 0]]
     # a distribution several sites have is tabulated once, up to the largest of their stocks
     largest: dict[Distribution, int] = {}
     for distribution, top in zip(distributions.values(), tops, strict=True):
         largest[distribution] = max(largest.get(distribution, 0), top)
     moments = {
-        (mean, ratio): negative_binomial_backorder_moments(mean, ratio, 0, top + fleet)
-        for (mean, ratio), top in largest.items()
+        (mean, excess): negative_binomial_backorder_moments(mean, excess, 0, top + fleet)
+        for (mean, excess), top in largest.items()
     }
     sites = [moments[distribution] for distribution in distributions.values()]
     downs, ups = [], []

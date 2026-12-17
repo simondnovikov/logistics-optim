@@ -665,7 +665,8 @@ def test_an_lru_pipeline_at_the_depot_with_no_mean_is_empty_and_flagged():
     assert table["p"].tolist() == [1.0, 0.0, 0.0, 0.0] and (table["expected_backorders"] == 0).all()
     curve = analytic_efficient_curve(params)
     curve.loc[5, "depot_distribution"] = "empty"
-    (check,) = postcheck(params, curve)
+    (_, check) = postcheck(params, curve)
+    assert check.level == "info" and "below the smallest positive double" in check.decision
     assert check.finding.startswith(f"The LRU's pipeline at the depot has no positive mean in 1 of {len(curve)} rows")
 
 
@@ -679,7 +680,8 @@ def test_base_pipelines_with_no_mean_are_empty_and_flagged(raised_precision):
         assert [float(p) for p in table["p"]] == [1.0, 0.0, 0.0] and (table["expected_backorders"] == 0).all()
     curve = analytic_efficient_curve(params)
     curve.loc[3, "base_distribution"] = "empty"
-    (check,) = postcheck(params, curve)
+    (_, check) = postcheck(params, curve)
+    assert check.level == "info" and "below the smallest positive double" in check.decision
     assert check.finding.startswith(f"The bases' pipelines have no positive mean in 1 of {len(curve)} rows")
 
 

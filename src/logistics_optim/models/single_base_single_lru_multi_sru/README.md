@@ -192,10 +192,12 @@ summed backorders. The distribution:
   divided by it as the time.
 - Negative binomial (Model 3's `negative_binomial_table`) under
   `vari-metric` when an SRU is stocked.
-- Poisson again, the negative binomial's limit, where the
-  variance-to-mean ratio rounds to 1 although an SRU is stocked: the SRUs'
-  few backorders, against the LRUs in repair, then no longer tell the two
-  distributions apart in the arithmetic used, so nothing is lost.
+- Poisson again, the negative binomial's limit, where the SRUs' backorder
+  variance does not come out above their mean although an SRU is stocked:
+  only rounding of two nearly equal values gives that, and the two
+  distributions then differ by no more than the tables' own rounding. The
+  variance-to-mean ratio less 1 is formed from the SRUs' values alone, so
+  that a great many LRUs in repair do not round it away.
 - Empty (Model 3's `empty_pipeline_table`) where the mean divided by the
   arrival rate is not positive as a double: only with no LRU repair time
   and the SRUs' backorders at or below zero in the arithmetic used
@@ -341,13 +343,15 @@ Gives a `warning` for each of:
 - under `vari-metric`, rows where an SRU is stocked but
   `sru_backorder_variance` is below `sru_expected_backorders` by more than
   rounding, which the source rules out (Model 3's `variance_below_mean`);
-- rows where the LRU's pipeline was taken as empty;
 - `availability` outside [0, 1], or below `1 - expected_backorders /
   number_of_systems` by more than rounding
   (`logistics_optim.availability.availability_findings`).
 
 It suggests raised precision when the table was computed in doubles, and
-gives one `info` check when it finds nothing.
+gives one `info` check when it finds nothing. It also records the rows where
+the LRU's pipeline was taken as empty: `info` in doubles, where its mean is
+below the smallest positive double, and a `warning` at raised precision,
+whose recursions lose it sooner.
 
 ### `table_rows(params, *, raised_precision=False)`
 
@@ -373,7 +377,8 @@ that precision, in Model 1's unit, known without running it:
   decimals), each a point of the efficient curve (`POINT_WORK`, 3, and
   `POINT_SRU_WORK`, 0.5 per SRU column), and in doubles the stock levels
   beyond its rows it reads (`logistics_optim.tails.levels_beyond`, with
-  `largest_ratio`, a bound on the LRU's variance-to-mean ratio). With
+  `lru_pipeline_bounds`, the LRU's least mean and largest
+  variance-to-mean ratio at any SRU stock the cap pays for). With
   `number_of_systems` N each curve costs `AVAILABILITY_CURVE_WORK`
   (100) more, each row Model 1's `AVAILABILITY_ROW_WORK`, and in doubles
   the levels N above the rows as much again, or in decimals the recursion

@@ -118,16 +118,18 @@ def poisson_backorder_moments(mean: float, start: int, stop: int) -> Moments:
     )
 
 
-def negative_binomial_backorder_moments(mean: float, ratio: float, start: int, stop: int) -> Moments:
+def negative_binomial_backorder_moments(mean: float, excess: float, start: int, stop: int) -> Moments:
     """`poisson_backorder_moments` for a negative binomial X with this
-    finite, non-negative mean and variance-to-mean `ratio` V; the Poisson's
-    own where the ratio is at most 1 or the mean 0."""
-    if ratio <= 1 or mean == 0:
+    finite, non-negative mean and `excess` V - 1, its variance-to-mean
+    ratio V less 1; the Poisson's own where the excess is at most 0 or the
+    mean 0."""
+    if excess <= 0 or mean == 0:
         return poisson_backorder_moments(mean, start, stop)
+    ratio = 1 + excess
     # P(X = k + 1) / P(X = k) = (mean + (V - 1) k) / (V (k + 1)) approaches (V - 1) / V from one side
-    limit = (ratio - 1) / ratio
+    limit = excess / ratio
     return backorder_moments(
-        lambda first, end: log_negative_binomial(mean, ratio, first, end),
+        lambda first, end: log_negative_binomial(mean, excess, first, end),
         mean,
         mean * ratio,
         start,
@@ -136,7 +138,7 @@ def negative_binomial_backorder_moments(mean: float, ratio: float, start: int, s
         zero_from=_negative_binomial_zero_from(mean, ratio, _LOG_ZERO),
         settled_from=_negative_binomial_settled_from(mean, ratio, stop),
         right_from=_negative_binomial_right_from(mean, ratio),
-        ratio_from=lambda k: np.maximum((mean + (ratio - 1) * k) / (ratio * (k + 1)), limit),
+        ratio_from=lambda k: np.maximum((mean + excess * k) / (ratio * (k + 1)), limit),
     )
 
 
@@ -194,23 +196,32 @@ def poisson_levels_read(mean: float, start: float, stop: float) -> float:
     return float(levels)
 
 
-def levels_beyond(mean: float, ratio: float, rows: float, *, from_zero: bool = True) -> float:
+def levels_beyond(
+    mean: float, ratio: float, rows: float, *, least_mean: float = 0.0, from_zero: bool = True
+) -> float:
     """At most the stock levels beyond its own rows whose probabilities a
-    table evaluates, for `work`: for any last row up to `rows`, any mean up
-    to `mean` and any variance-to-mean ratio from 1 (the Poisson) up to
-    `ratio`, known without evaluating them. The tail is read from the last
-    row, which is at least a standard deviation below the mean, to where it
-    is zero or negligible (`_negative_binomial_settled_from`), and, for a
-    table whose rows do not start at 0 (`from_zero`), from as far below them
-    as P(X <= k) is a double; where that and the rows are more than `CHUNK`,
-    up to three times, as the search for the place doubles its probes and
-    the sums read the levels again."""
+    table evaluates, for `work`: for any last row up to `rows`, any mean
+    from `least_mean` up to `mean` and any variance-to-mean ratio from 1
+    (the Poisson) up to `ratio`, known without evaluating them.
+
+    The tail is read only where some row is summed from the right, which
+    the rows of a table far below its mean are not, from the last row, at
+    least a standard deviation below the mean, to where it is zero or
+    negligible (`_negative_binomial_settled_from`). A table whose rows do
+    not start at 0 (`from_zero`) also reads the levels below them from
+    where P(X <= k) is a double. Where that and the rows are more than
+    `CHUNK`, they count up to three times, as the search for the place
+    doubles its probes and the sums read the levels again."""
     if not (math.isfinite(mean) and math.isfinite(ratio)):
         return math.inf
-    last = max(_poisson_zero_from(mean), _negative_binomial_zero_from(mean, ratio, _LOG_NEGLIGIBLE))
-    beyond = last - math.floor(mean) + math.sqrt(mean) * math.sqrt(ratio) + 1
+    beyond = 0.0
+    # both levels below the mean rise with it where they are positive; a mean just above 0 has the first at 0
+    if rows > (_negative_binomial_right_from(least_mean, ratio) if least_mean >= 1 else 0):
+        last = max(_poisson_zero_from(mean), _negative_binomial_zero_from(mean, ratio, _LOG_NEGLIGIBLE))
+        beyond = last - math.floor(mean) + math.sqrt(mean) * math.sqrt(ratio) + 1
     if not from_zero:
-        beyond += _negative_binomial_reach(mean, ratio)
+        lowest = max(0, math.floor(least_mean) - _negative_binomial_reach(least_mean, ratio))
+        beyond += min(_negative_binomial_reach(mean, ratio), max(0.0, rows - lowest))
     return beyond if rows + beyond <= CHUNK else 3 * beyond
 
 
@@ -362,10 +373,10 @@ def _from_right(log_pmf: Callable[[int, int], np.ndarray], start: int, stop: int
     return Moments(p, r, ebo, second - ebo * ebo, 1 - r, np.full(rows, np.nan))
 
 
-def log_at_most(mean: float, ratio: float, moments: Moments) -> np.ndarray:
+def log_at_most(mean: float, excess: float, moments: Moments) -> np.ndarray:
     """log P(X <= s) for every row s of `moments`, the
-    `negative_binomial_backorder_moments` of this mean and ratio from row 0
-    on: log(1 - R(s)) from R(s) where that is the smaller of the two, log
+    `negative_binomial_backorder_moments` of this mean and excess from row
+    0 on: log(1 - R(s)) from R(s) where that is the smaller of the two, log
     F(s) where F(s) is, and where F(s) is below the range of a double the
     logarithm of the same sum, from the logarithms of its terms."""
     with np.errstate(divide="ignore"):
@@ -373,7 +384,7 @@ def log_at_most(mean: float, ratio: float, moments: Moments) -> np.ndarray:
     # F rises with s: the rows below the range come first
     tiny = int(np.count_nonzero(moments.at_most < _SMALLEST_PRECISE))
     if tiny:
-        log[:tiny] = np.logaddexp.accumulate(log_negative_binomial(mean, ratio, 0, tiny))
+        log[:tiny] = np.logaddexp.accumulate(log_negative_binomial(mean, excess, 0, tiny))
     return log
 
 

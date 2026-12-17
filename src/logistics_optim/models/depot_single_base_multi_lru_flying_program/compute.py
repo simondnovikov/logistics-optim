@@ -25,6 +25,9 @@ from ...precision import DECIMAL_DIGITS, DECIMALS_RESOLVE_UP_TO, decimal_context
 from ...tails import levels_beyond, log_at_most, negative_binomial_backorder_moments
 from ..depot_multi_base_single_lru.compute import (
     empty_pipeline_table,
+    least_backorders,
+    most_relative_excess,
+    most_variance_excess,
     negative_binomial_table,
 )
 from ..single_base_multi_lru.compute import allocation_steps
@@ -276,8 +279,9 @@ def base_table(
       holds no stock: Model 1's `backorder_table`;
     - as negative binomial under `vari-metric` when the depot holds stock:
       Model 3's `negative_binomial_table`;
-    - as Poisson again where the variance-to-mean ratio comes out at most
-      1 although the depot holds stock, which only rounding produces;
+    - as Poisson again where the depot's variance does not come out above
+      its mean although it holds stock, which only rounding of two nearly
+      equal values produces;
     - as empty (Model 3's `empty_pipeline_table`) where the mean is not
       positive.
     `p` is the pipeline's distribution and Pr(BO <= k) at base stock s is
@@ -297,11 +301,11 @@ def _base_table(
     max_stock_level: int,
 ) -> pd.DataFrame:
     with localcontext(decimal_context()):
-        mean, variance = _base_moments(means, depot_ebo, depot_vbo)
+        mean, _ = _base_moments(means, depot_ebo, depot_vbo)
         if mean <= 0:
             return empty_pipeline_table(item.item_name, mean, item.unit_cost, max_stock_level)
-        ratio = _base_ratio(params, depot_stock, mean, variance)
-        if ratio == 1:
+        excess = _base_excess(params, depot_stock, mean, depot_ebo, depot_vbo)
+        if excess == 0:
             poisson = SingleBaseSingleLRUInput(
                 arrival_rate=float(mean),
                 mean_repair_time=1.0,
@@ -310,7 +314,7 @@ def _base_table(
                 item_name=item.item_name,
             )
             return backorder_table(poisson, raised_precision=in_decimal, decimal_values=in_decimal)
-        return negative_binomial_table(item.item_name, mean, ratio, item.unit_cost, max_stock_level)
+        return negative_binomial_table(item.item_name, mean, excess, item.unit_cost, max_stock_level)
 
 
 def _base_moments(means: dict[str, float], depot_ebo: float, depot_vbo: float) -> tuple[float, float]:
@@ -321,12 +325,14 @@ def _base_moments(means: dict[str, float], depot_ebo: float, depot_vbo: float) -
     return local + depot_ebo, local + depot_vbo
 
 
-def _base_ratio(params: Params, depot_stock: int, mean: float, variance: float) -> float:
-    """The variance-to-mean ratio the base's pipeline, of positive mean, is
-    taken with (`base_table`): 1 where it is taken as Poisson."""
+def _base_excess(params: Params, depot_stock: int, mean: float, depot_ebo: float, depot_vbo: float) -> float:
+    """The variance-to-mean ratio, less 1, the base's pipeline, of positive
+    mean, is taken with (`base_table`): 0 where it is taken as Poisson. The
+    base repair and order-and-ship pipelines add the same to the variance
+    and the mean, so it is (VDBO - DEBO) / mean."""
     if params.approximation == "metric" or depot_stock == 0:
-        return 1
-    return max(variance / mean, 1)
+        return 0
+    return max((depot_vbo - depot_ebo) / mean, 0)
 
 
 def item_table(params: Params, item: LRUItem, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -405,10 +411,10 @@ def _double_rows(
     backorders = np.full((top + 1, top + 1), np.inf)
     distributions, tables = [], []
     for depot_stock, split in enumerate(splits):
-        mean, variance = _base_moments(means, *split)
-        ratio = _base_ratio(params, depot_stock, mean, variance) if mean > 0 else 1
-        distributions.append((max(mean, 0.0), ratio))
-        table = negative_binomial_backorder_moments(max(mean, 0.0), ratio, 0, top - depot_stock + reach + 1)
+        mean, _ = _base_moments(means, *split)
+        excess = _base_excess(params, depot_stock, mean, *split) if mean > 0 else 0
+        distributions.append((max(mean, 0.0), excess))
+        table = negative_binomial_backorder_moments(max(mean, 0.0), excess, 0, top - depot_stock + reach + 1)
         tables.append(table)
         backorders[depot_stock, depot_stock:] = table.ebo[: top - depot_stock + 1]
     # of equal ones the first, the least depot stock
@@ -646,15 +652,18 @@ DECIMAL_BENEFIT_WORK = 0.2
 RUN_WORK = 2000.0
 
 
-def _largest_ratio(params: Params, means: dict[str, float]) -> float:
-    """At least the largest variance-to-mean ratio the base's pipeline can
-    have at any depot stock, 1 + (VDBO - DEBO) / (BRpipe + OSpipe + DEBO),
-    bounded as in Model 3."""
+def _base_pipeline_bounds(params: Params, means: dict[str, float], top: float) -> tuple[float, float]:
+    """At most the least mean the base's pipeline can have at any depot
+    stock up to `top`, and at least its largest variance-to-mean ratio, 1 +
+    (VDBO - DEBO) / (BRpipe + OSpipe + DEBO), bounded as in Model 3."""
+    depot = means["depot_repair"]
+    least = means["base_repair"] + means["order_and_ship"] + least_backorders(depot, top)
     if params.approximation == "metric":
-        return 1.0
-    local = means["base_repair"] + means["order_and_ship"]
-    most = math.sqrt(means["depot_repair"]) + 1
-    return 1 + (min(most, means["depot_repair"] / local) if local > 0 else most)
+        return least, 1.0
+    most = most_relative_excess(depot)
+    if least > 0:
+        most = min(most, most_variance_excess(depot, top) / least)
+    return least, 1 + most
 
 
 def _item_work(params: Params, item: LRUItem, means: dict[str, float], in_decimal: bool) -> float:
@@ -666,7 +675,8 @@ def _item_work(params: Params, item: LRUItem, means: dict[str, float], in_decima
     if in_decimal:
         tables = rows * DECIMAL_TABLE_ROW_WORK
     else:
-        beyond = levels_beyond(_total(means), _largest_ratio(params, means), top + reach + 1)
+        least, ratio = _base_pipeline_bounds(params, means, top)
+        beyond = levels_beyond(_total(means), ratio, top + reach + 1, least_mean=least)
         # each row's logarithm in `log_at_most` too, at most once more
         tables = 2 * rows * SUMMED_ROW_WORK + (top + 1) * beyond * LEVEL_BEYOND_WORK
     return (

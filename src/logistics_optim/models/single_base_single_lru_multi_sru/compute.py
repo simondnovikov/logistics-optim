@@ -28,12 +28,16 @@ from ...precision import (
     check_pipelines_computable,
     decimal_context,
     pipeline_precision_checks,
+    rounded_sum,
     rounding_checks,
 )
 from ...tails import levels_beyond, negative_binomial_backorder_moments, share_up
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
     empty_pipeline_table,
+    least_backorders,
+    most_relative_excess,
+    most_variance_excess,
     negative_binomial_table,
     southwest_boundary,
     variance_below_mean,
@@ -140,18 +144,20 @@ def sru_levels(params: SingleBaseSingleLRUMultiSRUInput) -> tuple[list[float], l
     return [sru.unit_cost for sru in params.srus], [as_work(level + 1) for level in max_sru_stock(params).values()]
 
 
-def largest_ratio(params: SingleBaseSingleLRUMultiSRUInput) -> float:
-    """At least the largest variance-to-mean ratio the LRU's pipeline can
-    have: 1 + sum_i (VBO_i - EBO_i) / (lambda_0 T_0 + sum_i EBO_i) by
-    (4.3)-(4.4). VBO_i is at most the SRU's pipeline mean, and (VBO_i -
-    EBO_i) / EBO_i at most about its standard deviation, for a Poisson
-    one."""
+def lru_pipeline_bounds(params: SingleBaseSingleLRUMultiSRUInput) -> tuple[float, float]:
+    """At most the least mean the LRU's pipeline can have at any SRU stock
+    the cap allows, and at least its largest variance-to-mean ratio: 1 +
+    sum_i (VBO_i - EBO_i) / (lambda_0 T_0 + sum_i EBO_i) by (4.3)-(4.4),
+    each SRU's bounded as Model 3 bounds its depot's."""
+    stocks = max_sru_stock(params)
+    srus = [(sru.arrival_rate * sru.mean_repair_time, as_work(stocks[sru.sru_name])) for sru in params.srus]
+    least = lru_arrival_rate(params) * params.mean_repair_time + sum(least_backorders(*sru) for sru in srus)
     if params.approximation == "metric":
-        return 1.0
-    means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
-    most = max(math.sqrt(mean) for mean in means) + 1
-    in_repair = lru_arrival_rate(params) * params.mean_repair_time
-    return 1 + (min(most, sum(means) / in_repair) if in_repair > 0 else most)
+        return least, 1.0
+    most = max(most_relative_excess(mean) for mean, _ in srus)
+    if least > 0:
+        most = min(most, sum(most_variance_excess(*sru) for sru in srus) / least)
+    return least, 1 + most
 
 
 def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> float:
@@ -173,9 +179,11 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
     else:
         row = SUMMED_ROW_WORK + point
         most_rows = params.cost_cap / params.unit_cost + 2
-        mean, ratio = pipeline_means(params)[params.item_name], largest_ratio(params)
-        beyond = levels_beyond(mean, ratio, most_rows) * LEVEL_BEYOND_WORK
-        continued = levels_beyond(mean, ratio, most_rows, from_zero=False) * LEVEL_BEYOND_WORK
+        mean = pipeline_means(params)[params.item_name]
+        least, ratio = lru_pipeline_bounds(params)
+        beyond = levels_beyond(mean, ratio, most_rows, least_mean=least) * LEVEL_BEYOND_WORK
+        reached = most_rows + as_work(params.number_of_systems or 0)
+        continued = levels_beyond(mean, ratio, reached, least_mean=least, from_zero=False) * LEVEL_BEYOND_WORK
     if params.number_of_systems:
         # and each row's availability, from a level N above it in doubles
         row += AVAILABILITY_ROW_WORK[raised_precision] + (0.0 if raised_precision else SUMMED_ROW_WORK)
@@ -190,8 +198,8 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
 
 
 def lru_arrival_rate(params: SingleBaseSingleLRUMultiSRUInput) -> float:
-    """lambda_0: the SRUs' arrival rates added up."""
-    return math.fsum(sru.arrival_rate for sru in params.srus)
+    """lambda_0: the SRUs' arrival rates added up, infinite beyond a double."""
+    return rounded_sum([sru.arrival_rate for sru in params.srus])
 
 
 def pipeline_means(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, float]:
@@ -307,15 +315,16 @@ def postcheck(
                 "limit of the negative binomial as its variance approaches its mean."
             )
     empty = table["lru_distribution"] == "empty"
+    empty_rows = []
     if empty.any():
-        findings.append(
+        empty_rows.append(
             f"The LRU's pipeline mean is not above zero in {int(empty.sum())} of {len(table)} rows, the first at "
             f"solution {empty.idxmax()}; with no LRU repair time the pipeline was taken as empty there, although "
             "it holds a small positive number of units."
         )
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    return rounding_checks(findings, table, in_decimal=raised_precision)
+    return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_rows)
 
 
 def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
@@ -388,9 +397,9 @@ def lru_table(
     `metric`, and under `vari-metric` when no SRU is stocked (4.7): Model
     1's `backorder_table` with lambda_0 and the time mean / lambda_0.
     Negative binomial (4.8)-(4.9) under `vari-metric` when an SRU is
-    stocked (`negative_binomial_table`), or its Poisson limit where the
-    variance-to-mean ratio comes out at most 1, which (4.5)-(4.6) rule out
-    and only rounding produces. Empty (`empty_pipeline_table`) where the
+    stocked (`negative_binomial_table`), or its Poisson limit where the SRUs'
+    variance does not come out above their mean, which (4.5)-(4.6) rule out
+    and only rounding of two nearly equal values produces. Empty (`empty_pipeline_table`) where the
     mean is not positive as a pipeline time in doubles, which only happens
     with no LRU repair time. In the arithmetic of `sru_ebo` and `sru_vbo`
     (`float`, or `Decimal` at raised precision).
@@ -409,18 +418,18 @@ def lru_table(
         lam_0 = number(lru_arrival_rate(params))
         in_repair = lam_0 * number(params.mean_repair_time)
         mean = in_repair + sru_ebo
-        variance = in_repair + sru_vbo
         pipeline_time = float(mean / lam_0)
         if pipeline_time <= 0:
             table = empty_pipeline_table(params.item_name, mean, params.unit_cost, max_stock_level)
             if fleet:
                 insert_availability(table, pd.Series(mean * 0 + 1, index=table.index))
             return table, "empty"
-        ratio = variance / mean
-        if params.approximation == "vari-metric" and sru_stocked and ratio > 1:
-            table = negative_binomial_table(params.item_name, mean, ratio, params.unit_cost, max_stock_level)
+        # the variance less the mean, over the mean, not formed from their sums, which would round it away
+        excess = (sru_vbo - sru_ebo) / mean
+        if params.approximation == "vari-metric" and sru_stocked and excess > 0:
+            table = negative_binomial_table(params.item_name, mean, excess, params.unit_cost, max_stock_level)
             if fleet:
-                insert_availability(table, _negative_binomial_availability(table, mean, ratio, fleet))
+                insert_availability(table, _negative_binomial_availability(table, mean, excess, fleet))
             return table, "negative binomial"
     poisson = SingleBaseSingleLRUInput(
         arrival_rate=lru_arrival_rate(params),
@@ -433,16 +442,16 @@ def lru_table(
     return backorder_table(poisson, raised_precision=raised_precision, decimal_values=raised_precision), "poisson"
 
 
-def _negative_binomial_availability(table: pd.DataFrame, mean: float, ratio: float, fleet: int) -> pd.Series:
+def _negative_binomial_availability(table: pd.DataFrame, mean: float, excess: float, fleet: int) -> pd.Series:
     """`lru_table`'s `availability` for a negative binomial pipeline, in the
-    arithmetic of its `mean` and `ratio`."""
+    arithmetic of its `mean` and `excess`."""
     top = len(table) - 1
     if isinstance(mean, float):
-        rows = negative_binomial_backorder_moments(mean, ratio, 0, top + 1)
-        beyond = negative_binomial_backorder_moments(mean, ratio, max(top + 1, fleet), top + 1 + fleet)
+        rows = negative_binomial_backorder_moments(mean, excess, 0, top + 1)
+        beyond = negative_binomial_backorder_moments(mean, excess, max(top + 1, fleet), top + 1 + fleet)
         return pd.Series(share_up(rows, beyond, fleet), index=table.index)
     last = table.iloc[-1]
-    probabilities = decimal_probabilities_beyond(mean, ratio, last["p"].ln(), top, fleet)
+    probabilities = decimal_probabilities_beyond(mean, excess, last["p"].ln(), top, fleet)
     beyond = expected_backorders_beyond(probabilities, last["shortage_prob"], last["expected_backorders"], top, fleet)
     down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, fleet)
     return share_up_availability(pd.Series(down, index=table.index), fleet)

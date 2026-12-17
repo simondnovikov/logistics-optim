@@ -53,20 +53,20 @@ unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model. Measured for version 0.26.0, on a machine
 where a unit took about 1 to 1.5 microseconds (so these ratios are about
-twice what they would be at 2.5 microseconds a unit), it is about 1.4 to 30
+twice what they would be at 2.5 microseconds a unit), it is about 1.4 to 31
 times for Model 1 (the most for tables in doubles, counted at half a unit a
 stock level whatever it costs: rows far past the mean, which are zeros, a
 fleet that reaches a huge mean; about 1.4 to 2 in decimals), about 1 to
-10 times for Model 2, about 2.6 to 6.6 times for Model 3, about 5 to 10
-times for Model 4, and 67 on an input whose steps run far past the SRUs'
+11 times for Model 2, about 2.6 to 7 times for Model 3, about 5 to 10
+times for Model 4, and 65 on an input whose steps run far past the SRUs'
 pipelines, where the bound counts a step for every spare the cap buys;
-about 1.8 to 10 times for Model 9, and for Model 5 about 3.6 to
+about 2 to 12 times for Model 9, and for Model 5 about 3.6 to
 14 times on its timing inputs, where its `work` computes those two steps
 (usually taking under a third of the run), and
-210 and 470 times on the two timing inputs where it does not (the
+200 and 480 times on the two timing inputs where it does not (the
 availability's cost is counted at every point Step 3 could reach). It is
-about 1.9 to 3.4 times for
-Model 6, about 2.3 to 6.2 times for Model 7, and about 1.6 to 15 times for
+about 2 to 4 times for
+Model 6, about 2.3 to 6.2 times for Model 7, and about 1.5 to 16 times for
 Model 8 (the most with few slots empty on many subtypes at raised
 precision). It is `inf` for an input too
 large to count in a float, never NaN.
@@ -116,8 +116,8 @@ in the package itself:
   `log_negative_binomial`) and in decimals (`decimal_log_poisson`,
   `decimal_log_negative_binomial`), and continued past a table
   (`poisson_probabilities_beyond`, `decimal_probabilities_beyond`). The
-  negative binomial is given by its mean and variance-to-mean ratio, and a
-  ratio of 1 is the Poisson;
+  negative binomial is given by its mean and its excess, the
+  variance-to-mean ratio less 1, and an excess of 0 is the Poisson;
 - `logistics_optim.tails` — a pipeline's shortage probability, expected
   backorders and their variance at every stock level from their
   definitions, summed from its probabilities, in doubles

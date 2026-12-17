@@ -168,9 +168,10 @@ is taken:
   holds no stock: Model 1's `backorder_table`;
 - as negative binomial under `vari-metric` when the depot holds stock:
   Model 3's `negative_binomial_table`;
-- as Poisson again where the variance-to-mean ratio rounds to 1 although
-  the depot holds stock (far more than its pipeline): the two
-  distributions are then the same in the arithmetic used;
+- as Poisson again where the depot's backorder variance does not come out
+  above its mean although it holds stock: only rounding of two nearly equal
+  values gives that, and the two distributions then differ by no more than
+  the tables' own rounding;
 - as empty (Model 3's `empty_pipeline_table`) where the mean is not
   positive.
 
@@ -383,10 +384,10 @@ per item and value of D more, for at most Model 2's `allocation_steps`
 steps; the flying program's running totals cost `PERIOD_WORK` (2) per
 period, once; and each item costs `ITEM_WORK` (2,000), also one that shares
 another's table, and the run `RUN_WORK` (2,000) besides. At `tests/test_work.py`'s 2.5 microseconds a unit, the bound
-came to 1.8 to 10 times the measured runs of its 18 shapes: about 2 at
-raised precision, 2.3 to 5 for the example and for single items, 6 to 8
-for programs of hundreds of periods, 40 items or 400 systems, and 10 for
-40 items at 200 systems under `metric`. The work grows with the square of the items' `max_stock_level`,
+came to about 2 to 12 times the measured runs of its 18 shapes: 2 to 3 at
+raised precision, 3 to 6 for the example and for single items, and up to
+10 for hundreds of items or periods and 12 for 40 items at 200 systems
+under `metric`. The work grows with the square of the items' `max_stock_level`,
 with their number times the fleet size, and with the number of periods.
 
 ## Plots, example, registry

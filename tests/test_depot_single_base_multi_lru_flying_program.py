@@ -23,6 +23,7 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program import (
     basket_for_availability_targets,
     check_computable,
     compute,
+    depot_table,
     flying_hours,
     item_table,
     item_tables,
@@ -690,6 +691,37 @@ def test_items_with_the_same_pipelines_share_a_table_computed_once(monkeypatch):
 
     assert computed == [first.item_name, "deeper"]
     pd.testing.assert_frame_equal(tables["same"], item_table(params, same))
+
+
+def test_items_with_equal_pipelines_but_another_quantity_per_system_share_no_table():
+    params = resolve(EXAMPLE)
+    single = params.items[0].model_copy(update={"quantity_per_system": 1, "failures_per_flying_hour": 0.002})
+    double = single.model_copy(update={"item_name": "double", "quantity_per_system": 2, "failures_per_flying_hour": 0.001})
+    params = params.model_copy(update={"items": [single, double]})
+
+    tables = item_tables(params)
+
+    pd.testing.assert_frame_equal(tables["double"], item_table(params, double))
+    assert tables["double"]["pipeline_mean"].tolist() == tables[single.item_name]["pipeline_mean"].tolist()
+    assert (tables["double"]["log_confidence_1"] > tables[single.item_name]["log_confidence_1"]).any()
+
+
+@pytest.mark.parametrize("top", [2, 60])
+def test_the_bounds_work_counts_with_hold_at_every_depot_stock(top):
+    params = resolve(EXAMPLE)
+    hours = ProgramHours(params.flying_program)
+    excesses = []
+    for item in params.items:
+        item = item.model_copy(update={"max_stock_level": top, "failures_per_flying_hour": 20 * item.failures_per_flying_hour})
+        means = pipeline_means(item, hours, params.evaluation_day)
+        least, ratio = compute._base_pipeline_bounds(params, means, top)
+        depot = depot_table(params, item)
+        local = means["base_repair"] + means["order_and_ship"]
+        mean = local + depot["expected_backorders"]
+        excess = (depot["backorder_variance"] - depot["expected_backorders"]) / mean
+        assert (mean >= least * (1 - 1e-12)).all() and (1 + excess <= ratio).all(), item.item_name
+        excesses.append(excess.max())
+    assert max(excesses) > 0.01
 
 
 def test_confidences_next_to_1_keep_their_distance_from_it():

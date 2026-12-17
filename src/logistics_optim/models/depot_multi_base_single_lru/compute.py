@@ -31,6 +31,7 @@ from ...precision import (
     check_pipelines_computable,
     decimal_context,
     pipeline_precision_checks,
+    rounded_sum,
     rounding_checks,
 )
 from ...tails import levels_beyond, negative_binomial_backorder_moments
@@ -80,22 +81,43 @@ BASE_WORK = 600.0
 POINT_WORK = 3.0
 
 
-def largest_ratios(params: DepotMultiBaseSingleLRUInput) -> dict[float, float]:
-    """For each arrival rate a base has, at least the largest
-    variance-to-mean ratio its pipeline can have at any depot stock: 1 +
-    share (VBO_0 - EBO_0) / (lambda_0 T_db + EBO_0) by (3.8)-(3.9), share
-    its part of lambda_0. VBO_0 is at most the depot's mean, and (VBO_0 -
-    EBO_0) / EBO_0 at most the depot pipeline's standard deviation plus 1,
-    for a Poisson one."""
+def least_backorders(mean: float, stock: float) -> float:
+    """At least the expected backorders of a pipeline with this mean at any
+    stock up to `stock`: EBO(s) >= E[X] - s."""
+    return max(0.0, mean - stock)
+
+
+def most_variance_excess(mean: float, stock: float) -> float:
+    """At least VBO(s) - EBO(s) of a Poisson pipeline with this mean at any
+    stock up to `stock`: VBO is at most the mean, and EBO at least the mean
+    less the stock."""
+    return min(mean, stock)
+
+
+def most_relative_excess(mean: float) -> float:
+    """At least (VBO(s) - EBO(s)) / EBO(s) of a Poisson pipeline with this
+    mean at any stock: its standard deviation plus 1 (checked over means
+    from 1e-8 to 1e7, where it is at most 0.87 of that)."""
+    return math.sqrt(mean) + 1
+
+
+def base_pipeline_bounds(params: DepotMultiBaseSingleLRUInput) -> dict[float, tuple[float, float, float]]:
+    """For each arrival rate a base has, at most the least and at least the
+    largest mean its pipeline can have at any depot stock up to s^max, and
+    at least its largest variance-to-mean ratio, 1 + share (VBO_0 - EBO_0)
+    / (lambda_0 T_db + EBO_0) by (3.8)-(3.9), share its part of lambda_0."""
     rates = {base.arrival_rate for base in params.bases}
-    if params.approximation == "metric":
-        return dict.fromkeys(rates, 1.0)
-    total = depot_arrival_rate(params)
-    mean = total * depot_time(params)
-    most = math.sqrt(mean) + 1
-    if total * params.transport_time_depot_to_base > 0:
-        most = min(most, mean / (total * params.transport_time_depot_to_base))
-    return {rate: 1 + rate / total * most for rate in rates}
+    total, time = depot_arrival_rate(params), params.transport_time_depot_to_base
+    depot, top = total * depot_time(params), as_work(max_total_stock(params))
+    least = total * time + least_backorders(depot, top)
+    most = 0.0
+    if params.approximation != "metric":
+        most = most_relative_excess(depot)
+        if least > 0:
+            most = min(most, most_variance_excess(depot, top) / least)
+    return {
+        rate: (rate / total * least, rate * (time + depot_time(params)), 1 + rate / total * most) for rate in rates
+    }
 
 
 def distinct_bases(params: DepotMultiBaseSingleLRUInput) -> int:
@@ -114,11 +136,10 @@ def _base_tables_work(params: DepotMultiBaseSingleLRUInput, *, fleet: float, in_
     if in_decimal:
         return rows * DECIMAL_TABLE_ROW_WORK
     beyond = 0.0
-    for rate, ratio in largest_ratios(params).items():
-        mean = rate * (params.transport_time_depot_to_base + depot_time(params))
-        beyond += levels_beyond(mean, ratio, tables + fleet)
+    for least, mean, ratio in base_pipeline_bounds(params).values():
+        beyond += levels_beyond(mean, ratio, tables + fleet, least_mean=least)
         if fleet:
-            beyond += levels_beyond(mean, ratio, tables, from_zero=False)
+            beyond += levels_beyond(mean, ratio, tables + fleet, least_mean=least, from_zero=False)
     return rows * SUMMED_ROW_WORK + tables * beyond * LEVEL_BEYOND_WORK
 
 
@@ -168,8 +189,8 @@ def availability_work(params: DepotMultiBaseSingleLRUInput, *, in_decimal: bool)
 
 
 def depot_arrival_rate(params: DepotMultiBaseSingleLRUInput) -> float:
-    """lambda_0: the bases' arrival rates added up."""
-    return math.fsum(base.arrival_rate for base in params.bases)
+    """lambda_0: the bases' arrival rates added up, infinite beyond a double."""
+    return rounded_sum([base.arrival_rate for base in params.bases])
 
 
 def depot_time(params: DepotMultiBaseSingleLRUInput) -> float:
@@ -249,11 +270,10 @@ def postcheck(
     findings = postcheck_findings(params, table)
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    return rounding_checks(findings, table, in_decimal=raised_precision)
+    return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_findings(params, table))
 
 
-# a variance below its mean by at most this share of it is equal to it up to
-# rounding: the negative binomial is then its Poisson limit in the arithmetic used
+# a variance below its mean by at most this share of it is equal to it up to rounding
 VARIANCE_TOLERANCE = 1e-12
 
 
@@ -293,15 +313,24 @@ def postcheck_findings(
                 "although the source's analysis has it above there; at that depot stock the bases' pipelines "
                 "were taken as Poisson, the limit of the negative binomial as its variance approaches its mean."
             )
-    if params.transport_time_depot_to_base == 0:
-        empty = (table[DEPOT_STOCK] > 0) & (table["depot_expected_backorders"] <= 0)
-        if empty.any():
-            findings.append(
-                f"depot_expected_backorders is not above zero in {int(empty.sum())} of {len(table)} rows, the "
-                f"first at total stock {empty.idxmax()}; with no transport time from the depot the bases' "
-                "pipelines were taken as empty there, although they hold a small positive number of units."
-            )
     return findings
+
+
+def empty_findings(params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame) -> list[str]:
+    """The rows where the bases' pipelines were taken as empty, a sentence,
+    if there are any: with no transport time from the depot, and the
+    depot's expected backorders not above zero as a double."""
+    if params.transport_time_depot_to_base > 0:
+        return []
+    empty = (table[DEPOT_STOCK] > 0) & (table["depot_expected_backorders"] <= 0)
+    if not empty.any():
+        return []
+    finding = (
+        f"depot_expected_backorders is not above zero in {int(empty.sum())} of {len(table)} rows, the "
+        f"first at total stock {empty.idxmax()}; with no transport time from the depot the bases' "
+        "pipelines were taken as empty there, although they hold a small positive number of units."
+    )
+    return [finding]
 
 
 def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -320,7 +349,9 @@ def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool 
 def pipeline_moments(params: DepotMultiBaseSingleLRUInput, depot_ebo: float, depot_vbo: float) -> pd.DataFrame:
     """Mean (3.8) and variance (3.9) of each base's pipeline, given the
     depot's EBO_0(s_0) and VBO_0(s_0), in their arithmetic (`float` or
-    `Decimal`, within `decimal_context()`); index `base_name`."""
+    `Decimal`, within `decimal_context()`); index `base_name`. `excess` is
+    the variance less the mean, over the mean, formed without adding it to
+    the mean, which would round it away where it is small."""
     number = type(depot_ebo)
     lam_0 = sum(number(base.arrival_rate) for base in params.bases)
     t_db = number(params.transport_time_depot_to_base)
@@ -328,37 +359,39 @@ def pipeline_moments(params: DepotMultiBaseSingleLRUInput, depot_ebo: float, dep
     for base in params.bases:
         lam_j = number(base.arrival_rate)
         mean = lam_j * (t_db + depot_ebo / lam_0)
+        above = (lam_j / lam_0) ** 2 * (depot_vbo - depot_ebo)
         rows.append(
             {
                 "base_name": base.base_name,
                 "pipeline_time": t_db + depot_ebo / lam_0,
                 "mean": mean,
-                "variance": mean + (lam_j / lam_0) ** 2 * (depot_vbo - depot_ebo),
+                "variance": mean + above,
+                "excess": above / mean if mean > 0 else mean * 0,
             }
         )
     return pd.DataFrame(rows).set_index("base_name")
 
 
 def negative_binomial_table(
-    name: str, mean: float, ratio: float, unit_cost: float, max_stock_level: int
+    name: str, mean: float, excess: float, unit_cost: float, max_stock_level: int
 ) -> pd.DataFrame:
     """A base's backorder table for s = 0..max_stock_level when its pipeline
-    is negative binomial with this mean and variance-to-mean `ratio` V > 1,
-    (3.14)-(3.15). In doubles the shortage probability and EBO of every row
+    is negative binomial with this mean and `excess` V - 1, its
+    variance-to-mean ratio V less 1, above 0, (3.14)-(3.15). In doubles the shortage probability and EBO of every row
     are summed from their definitions, as Model 1's are
     (`logistics_optim.tails.negative_binomial_backorder_moments`); for a
-    `Decimal` mean and ratio they follow by Model 1's recursions from the
+    `Decimal` mean and excess they follow by Model 1's recursions from the
     probabilities, carried as their logarithms
     (`decimal_log_negative_binomial`), in the active decimal context."""
     if isinstance(mean, Decimal):
-        p = [log.exp() for log in decimal_log_negative_binomial(mean, ratio, max_stock_level + 1)]
+        p = [log.exp() for log in decimal_log_negative_binomial(mean, excess, max_stock_level + 1)]
         r = [1 - p[0]] * (max_stock_level + 1)
         ebo = [mean] * (max_stock_level + 1)
         for k in range(max_stock_level):
             r[k + 1] = r[k] - p[k + 1]
             ebo[k + 1] = ebo[k] - r[k]
     else:
-        p, r, ebo, *_ = negative_binomial_backorder_moments(mean, ratio, 0, max_stock_level + 1)
+        p, r, ebo, *_ = negative_binomial_backorder_moments(mean, excess, 0, max_stock_level + 1)
     return _pipeline_table(name, p, r, ebo, unit_cost)
 
 
@@ -392,34 +425,34 @@ def base_pipelines(
     """The distribution each base's pipeline is taken as, given the depot's
     EBO_0 and VBO_0 at `depot_stock` (see `base_tables`): `("empty",
     mean)`, `("poisson", pipeline_time)` with the time as a double, or
-    `("negative binomial", mean, ratio)`, in the arithmetic of the depot
+    `("negative binomial", mean, excess)` (`pipeline_moments`), in the arithmetic of the depot
     values (within `decimal_context()` for `Decimal`s)."""
     pipelines = {}
     with localcontext(decimal_context()):
         moments = pipeline_moments(params, depot_ebo, depot_vbo)
-        for base_name, time, mean, variance in moments.itertuples():
+        for base_name, time, mean, _, excess in moments.itertuples():
             if mean <= 0:
                 pipelines[base_name] = ("empty", mean)
                 continue
-            ratio = variance / mean
-            if params.approximation == "metric" or depot_stock == 0 or ratio <= 1:
+            if params.approximation == "metric" or depot_stock == 0 or excess <= 0:
                 pipelines[base_name] = ("poisson", float(time))
             else:
-                pipelines[base_name] = ("negative binomial", mean, ratio)
+                pipelines[base_name] = ("negative binomial", mean, excess)
     return pipelines
 
 
 def pipeline_distribution(arrival_rate: float, pipeline: tuple, number: type = float) -> Distribution:
     """A base's pipeline (`base_pipelines`) as its mean and
-    variance-to-mean ratio, as `logistics_optim.availability` takes it, in
-    `number`s (`float` or `Decimal`): a ratio of 1 for a Poisson pipeline,
+    excess, its variance-to-mean ratio less 1, as
+    `logistics_optim.availability` takes it, in
+    `number`s (`float` or `Decimal`): an excess of 0 for a Poisson pipeline,
     with Model 1's mean, `arrival_rate` times the pipeline time, and a mean
     of 0 for an empty one."""
     kind, *values = pipeline
     if kind == "empty":
-        return number(0), number(1)
+        return number(0), number(0)
     if kind == "poisson":
-        return number(arrival_rate * values[0]), number(1)
+        return number(arrival_rate * values[0]), number(0)
     return tuple(values)
 
 
@@ -437,8 +470,9 @@ def base_tables(
     `depot_stock` (`base_pipelines`). A Poisson pipeline
     (3.10) is Model 1's `backorder_table` with T_j = T_db + EBO_0/lambda_0;
     a negative binomial one is `negative_binomial_table`. Where the
-    variance-to-mean ratio comes out at most 1 with the depot holding stock,
-    which (3.11)-(3.12) rule out and only rounding produces, the Poisson
+    depot's variance does not come out above its mean with the depot holding
+    stock, which (3.11)-(3.12) rule out and only rounding of two nearly equal
+    values produces, the Poisson
     limit (3.16)-(3.17) is used. Where the mean is not positive (no transport
     time from the depot and EBO_0 at or below zero in the arithmetic used),
     `empty_pipeline_table`. Bases with the same arrival rate have the same

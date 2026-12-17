@@ -2,6 +2,7 @@ import itertools
 import math
 import random
 import tracemalloc
+import warnings
 from decimal import Decimal
 from fractions import Fraction
 from functools import partial
@@ -34,6 +35,7 @@ from logistics_optim.models.depot_multi_base_single_lru import (
     restricted_curves,
     systems_down,
     table_rows,
+    work,
 )
 from logistics_optim.models.depot_multi_base_single_lru.plots import (
     plot_efficient_curve,
@@ -150,7 +152,7 @@ def test_pipeline_moments_match_the_binomial_split_of_depot_backorders(depot_sto
 
 @pytest.mark.parametrize(("mean", "ratio"), [(0.7, 1.3), (4.0, 2.5), (25.0, 1.05)])
 def test_negative_binomial_table_matches_its_pmf_summed_directly(mean, ratio):
-    table = negative_binomial_table("x", mean, ratio, 10.0, 40)
+    table = negative_binomial_table("x", mean, ratio - 1, 10.0, 40)
 
     for s in table.index:
         pmf = negative_binomial_pmf(mean, ratio, s)
@@ -166,7 +168,7 @@ def test_negative_binomial_table_tends_to_poisson_as_the_ratio_tends_to_one():
     poisson = backorder_table(
         SingleBaseSingleLRUInput(arrival_rate=4.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=20)
     )
-    near = negative_binomial_table("x", 4.0, 1 + 1e-9, 1.0, 20)
+    near = negative_binomial_table("x", 4.0, 1e-9, 1.0, 20)
 
     # each table's double recursions leave a residue of about 1e-15 in its last rows
     for column in ("p", "shortage_prob", "expected_backorders"):
@@ -181,7 +183,7 @@ def test_vari_metric_is_metric_when_the_depot_holds_no_stock():
     assert not fixed_depot_solutions(small("vari-metric"), 2).equals(fixed_depot_solutions(small("metric"), 2))
 
 
-def test_a_variance_ratio_at_most_one_with_depot_stock_takes_the_poisson_limit():
+def test_a_depot_variance_not_above_its_mean_takes_the_poisson_limit():
     params = small()
     tables = base_tables(params, 2, 0.4, 0.4)
 
@@ -555,7 +557,7 @@ def test_backorders_far_down_the_curve_keep_their_relative_precision():
 
 
 @pytest.mark.parametrize("to_base", [0.0, 0.5, 20.0])
-def test_the_ratio_work_counts_with_is_at_least_every_bases(to_base):
+def test_the_bounds_work_counts_with_hold_for_every_base_at_every_depot_stock(to_base):
     for rate in (0.01, 0.8, 30.0, 400.0):
         params = small(cost_cap=3000.0).model_copy(
             update={
@@ -563,13 +565,15 @@ def test_the_ratio_work_counts_with_is_at_least_every_bases(to_base):
                 "transport_time_depot_to_base": to_base,
             }
         )
-        depot, most = depot_table(params), compute.largest_ratios(params)
+        depot, bounds = depot_table(params), compute.base_pipeline_bounds(params)
         for depot_stock in range(0, 3000, 1 if rate < 1 else 37):
             if depot.loc[depot_stock, "expected_backorders"] < 1e-250:
                 break
             moments = pipeline_moments(params, *depot.loc[depot_stock, ["expected_backorders", "backorder_variance"]])
             for base in params.bases:
-                assert moments.loc[base.base_name, "variance"] <= most[base.arrival_rate] * moments.loc[base.base_name, "mean"]
+                least, largest, ratio = bounds[base.arrival_rate]
+                assert least * (1 - 1e-12) <= moments.loc[base.base_name, "mean"] <= largest * (1 + 1e-12)
+                assert 1 + moments.loc[base.base_name, "excess"] <= ratio
 
 
 def test_postcheck_flags_a_negative_total_and_suggests_raised_precision():
@@ -653,15 +657,73 @@ def test_a_base_pipeline_with_no_depot_backorders_is_empty():
         assert (table["expected_backorders"] == 0).all() and (table["shortage_prob"] == 0).all()
 
 
-def test_postcheck_flags_empty_pipelines_where_the_depot_holds_stock():
+def test_postcheck_records_pipelines_below_the_smallest_double_and_flags_those_the_decimals_lost():
     params = small().model_copy(update={"transport_time_depot_to_base": 0.0})
     table = analytic_efficient_curve(params)
     table.loc[6, "depot_expected_backorders"] = 0.0
 
-    (check,) = postcheck(params, table)
+    (in_range, check) = postcheck(params, table)
+    (raised,) = postcheck(params, table, raised_precision=True)
 
+    # raised precision would not resolve it: its recursions lose those digits first
+    assert (in_range.level, check.level, check.suggests_raised_precision) == ("info", "info", False)
     assert check.finding.startswith("depot_expected_backorders is not above zero in 1 of 8 rows")
-    assert check.suggests_raised_precision
+    assert "below the smallest positive double" in check.decision
+    assert (raised.finding, raised.level) == (check.finding, "warning")
+    assert "Computed without raised precision" in raised.decision
+
+
+def test_a_depot_stock_far_past_its_pipeline_leaves_no_warning():
+    # the depot's backorders fall below the smallest double; with numpy's warnings as errors
+    params = small(cost_cap=170.0).model_copy(
+        update={
+            "bases": [Base(base_name="a", arrival_rate=0.1), Base(base_name="b", arrival_rate=0.05)],
+            "mean_repair_time": 1.0,
+            "transport_time_base_to_depot": 0.0,
+            "transport_time_depot_to_base": 0.0,
+        }
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        table = analytic_efficient_curve(params)
+
+    assert (table["depot_expected_backorders"] == 0).any()
+    assert all(check.level == "info" for check in postcheck(params, table))
+
+
+def test_a_small_pipeline_keeps_its_relative_precision_where_the_ratio_is_next_to_one():
+    # V - 1 recovered from V = variance / mean had lost its digits: 2e-10 of the last row
+    params = small(cost_cap=13.0).model_copy(
+        update={
+            "bases": [Base(base_name=f"b{i}", arrival_rate=rate) for i, rate in enumerate([0.336, 0.0151, 0.0764])],
+            "mean_repair_time": 0.2587,
+            "transport_time_base_to_depot": 0.0,
+            "transport_time_depot_to_base": 6.2e-6,
+        }
+    )
+
+    doubles = analytic_efficient_curve(params)["expected_backorders"].tolist()
+    raised = analytic_efficient_curve(params, raised_precision=True)["expected_backorders"].tolist()
+
+    assert doubles == pytest.approx(raised, rel=1e-13, abs=0)
+
+
+def test_rates_whose_sum_is_beyond_a_double_are_refused_by_name_and_never_run():
+    params = small(cost_cap=4.0).model_copy(
+        update={"bases": [Base(base_name=name, arrival_rate=1.7e308) for name in ("a", "b")], "mean_repair_time": 1e-300}
+    )
+
+    assert table_rows(params) == 5 and work(params) == math.inf
+    with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, inf"):
+        precompute(None, params)
+
+
+def test_work_of_a_few_spares_far_below_a_large_pipeline_is_the_tables_rows():
+    # no row reads the right tail there: counted, it was 200 to 10,000 times the run
+    params = small(cost_cap=3.0).model_copy(update={"bases": [Base(base_name="a", arrival_rate=1.0)], "number_of_systems": 10})
+
+    assert work(params.model_copy(update={"mean_repair_time": 1e8})) < 1.5 * work(params)
 
 
 def raw(**settings) -> DepotMultiBaseSingleLRURawInput:

@@ -123,17 +123,20 @@ are the depot's backorders' mean and variance.
 
 ### `pipeline_moments(params, depot_ebo, depot_vbo)`
 
-For one depot stock, each base's pipeline mean, variance and pipeline
-time, in the arithmetic of the depot values given (`float` or `Decimal`).
+For one depot stock, each base's pipeline mean, variance, pipeline
+time and `excess`, the variance less the mean over the mean (the
+variance-to-mean ratio less 1, which the ratio itself would round away where
+it is small), in the arithmetic of the depot values given (`float` or `Decimal`).
 
-### `negative_binomial_table(name, mean, ratio, unit_cost, max_stock_level)`
+### `negative_binomial_table(name, mean, excess, unit_cost, max_stock_level)`
 
 A base's backorder table (`item`, `p`, `shortage_prob`, `expected_backorders`,
 `unit_cost`, `cumulative_cost`, index `stock_level`) when its pipeline is
-negative binomial with this mean and variance-to-mean `ratio`, above 1. In
+negative binomial with this mean and `excess`, its variance-to-mean ratio
+less 1, above 0. In
 doubles every row is summed from its definition
 (`logistics_optim.tails.negative_binomial_backorder_moments`); for a
-`Decimal` mean and ratio, in the active decimal context, the rows follow by
+`Decimal` mean and excess, in the active decimal context, the rows follow by
 recursion from the probabilities, carried as logarithms
 (`logistics_optim.negative_binomial.decimal_log_negative_binomial`).
 
@@ -146,13 +149,13 @@ stock.
 
 Which distribution each base's pipeline is taken as at that depot stock:
 `("empty", mean)`, `("poisson", pipeline_time)` or `("negative binomial",
-mean, ratio)`. `base_tables` builds its tables from it.
+mean, excess)`. `base_tables` builds its tables from it.
 
 ### `pipeline_distribution(arrival_rate, pipeline, number=float)`
 
-A pipeline of `base_pipelines` as its mean and variance-to-mean ratio, in
+A pipeline of `base_pipelines` as its mean and excess, in
 `number`s (`float` or `Decimal`), the form
-`logistics_optim.availability.fleet_systems` takes: a ratio of 1 for a
+`logistics_optim.availability.fleet_systems` takes: an excess of 0 for a
 Poisson pipeline, a mean of 0 for an empty one.
 
 ### `base_tables(params, depot_stock, depot_ebo, depot_vbo, *, raised_precision=False, levels=None)`
@@ -167,10 +170,10 @@ table, computed once, each with its own name:
   pipeline time.
 - Negative binomial (`negative_binomial_table`) under `vari-metric` when
   the depot holds stock.
-- Poisson again, the negative binomial's limit, where the variance-to-mean
-  ratio rounds to 1 although the depot holds stock: the depot's few
-  backorders then no longer tell the two distributions apart in the
-  arithmetic used, so nothing is lost.
+- Poisson again, the negative binomial's limit, where the depot's backorder
+  variance does not come out above its mean although it holds stock: only
+  rounding of two nearly equal values gives that, and the two distributions
+  then differ by no more than the tables' own rounding.
 - Empty (`empty_pipeline_table`) where the pipeline mean is not positive:
   no transport time from the depot, and the depot's expected backorders at
   or below zero in the arithmetic used (`postcheck` reports it).
@@ -343,15 +346,17 @@ Gives a `warning` for each of:
 - under `vari-metric`, rows where the depot holds stock but
   `depot_backorder_variance` is below `depot_expected_backorders` by more
   than rounding, which the source rules out (`variance_below_mean`);
-- with no transport time from the depot, rows where the depot holds stock
-  but `depot_expected_backorders` is not above zero (where the bases'
-  pipelines were taken as empty);
 - `availability` outside [0, 1], or below `1 - expected_backorders /
   number_of_systems` by more than rounding
   (`logistics_optim.availability.availability_findings`).
 
 It suggests raised precision when the table was computed in doubles, and
-gives one `info` check when it finds nothing.
+gives one `info` check when it finds nothing. With no transport time from
+the depot it also records the rows where the depot holds stock but
+`depot_expected_backorders` is 0, where the bases' pipelines were taken as
+empty (`empty_findings`): `info` in doubles, where that number is below the
+smallest positive double, and a `warning` at raised precision, whose
+recursions lose it sooner.
 
 Model 6 reuses `postcheck_findings(params, table, *, backorders="expected_backorders")`,
 which gives the findings above but the availability's, one sentence each,
@@ -369,8 +374,10 @@ that precision, in Model 1's unit, known without running it. Each depot
 stock s_0 gives every base a table of s^max - s_0 + 1 rows, computed once
 for each distinct arrival rate, at Model 1's `SUMMED_ROW_WORK` (0.5) a row
 and `LEVEL_BEYOND_WORK` (0.15) for each stock level it reads beyond them
-(`logistics_optim.tails.levels_beyond`, with `largest_ratios`, a bound on
-the variance-to-mean ratio a base's pipeline can have at any depot stock),
+(`logistics_optim.tails.levels_beyond`, with `base_pipeline_bounds`, the
+least and largest mean and the largest variance-to-mean ratio a base's
+pipeline can have at any depot stock the cap pays for; a table far below
+its mean reads none),
 or `DECIMAL_TABLE_ROW_WORK` (27) a row in decimals. Model 2's allocation
 takes at most s^max - s_0 + 2 steps over them, each a
 point of the curve (`POINT_WORK`, 3), so the work grows as the square of

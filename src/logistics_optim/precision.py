@@ -94,12 +94,31 @@ def pipeline_precision_checks(means: Mapping[str, float], *, raised_precision: b
     ]
 
 
-def rounding_checks(findings: list[str], table: pd.DataFrame, *, in_decimal: bool) -> list[Check]:
+def rounding_checks(
+    findings: list[str], table: pd.DataFrame, *, in_decimal: bool, empty: list[str] | None = None
+) -> list[Check]:
     """The postcheck's `findings` on an efficient-curve `table` as `warning`s
     of rounding residue, suggesting raised precision when the table was
-    computed in doubles; `in_range_check` when there are none."""
+    computed in doubles; `in_range_check` when there are none. `empty` says
+    which pipelines were taken as empty although they hold something: in
+    doubles a mean below the smallest double, recorded as `info`, and in
+    decimals one whose recursion lost it, a finding like the others."""
+    empty = empty or []
+    if in_decimal:
+        findings, empty = findings + empty, []
+    notes = [
+        Check(
+            "postcheck",
+            "all",
+            finding,
+            "That number of units is below the smallest positive double, so the pipeline and its backorders are 0 "
+            "to every digit a double holds.",
+            "info",
+        )
+        for finding in empty
+    ]
     if not findings:
-        return [in_range_check(table, "all")]
+        return [in_range_check(table, "all"), *notes]
     if in_decimal:
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic. Computed "
@@ -111,4 +130,4 @@ def rounding_checks(findings: list[str], table: pd.DataFrame, *, in_decimal: boo
             "This is rounding residue of double-precision arithmetic at stock levels where the true value is close "
             f"to its bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
         )
-    return [Check("postcheck", "all", finding, decision, "warning", not in_decimal) for finding in findings]
+    return [Check("postcheck", "all", finding, decision, "warning", not in_decimal) for finding in findings] + notes

@@ -399,7 +399,8 @@ def postcheck(
                 f"{column} goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
                 f"the first at {rises.idxmax()}."
             )
-    checks = rounding_checks(findings, table, in_decimal=raised_precision) + below_zero_checks(table, "all")
+    empty = model_3.empty_findings(model, table)
+    checks = rounding_checks(findings, table, in_decimal=raised_precision, empty=empty) + below_zero_checks(table, "all")
     upper = table["expected_backorders_without_laterals"].astype(float)
     lower = table["expected_backorders_pooled"].astype(float)
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)

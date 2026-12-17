@@ -438,17 +438,35 @@ def test_deep_sru_stocks_leave_no_residue(raised_precision):
     assert [check.level for check in postcheck(params, table, raised_precision=raised_precision)] == ["info"]
 
 
-def test_the_poisson_limit_of_a_ratio_that_rounds_to_one_is_no_finding():
-    # the SRU's few backorders, against 60 LRUs in repair, leave a variance-to-mean ratio of 1 as a double,
-    # although their variance is above their mean: the Poisson is then the negative binomial to the last digit
+def test_sru_backorders_too_few_to_move_the_ratio_as_a_double_still_give_the_negative_binomial():
+    # against 160 LRUs in repair the deepest SRU stocks leave a variance over the mean of exactly 1 as a
+    # double; its excess over 1 is carried apart, so the distribution is still the one the source names
     params = small(lru_time=200.0, cost_cap=60.0)
 
     table = analytic_efficient_curve(params)
 
-    rounded = (table["lru_distribution"] == "poisson") & table[["stock_level_a", "stock_level_b"]].gt(0).any(axis=1)
-    assert rounded.any()
-    assert (table["sru_backorder_variance"] > table["sru_expected_backorders"])[rounded].any()
+    mean = 160 + table["sru_expected_backorders"]
+    stocked = table[["stock_level_a", "stock_level_b"]].gt(0).any(axis=1)
+    assert ((160 + table["sru_backorder_variance"]) / mean == 1)[stocked].any()
+    assert (table["lru_distribution"][stocked] == "negative binomial").all()
     assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+@pytest.mark.parametrize("cost_cap", [3.0, 12.0, 60.0])
+@pytest.mark.parametrize("lru_time", [0.0, 0.01, 40.0])
+def test_the_bounds_work_counts_with_hold_at_every_sru_solution(cost_cap, lru_time):
+    params = small(lru_time=lru_time, cost_cap=cost_cap)
+    params = params.model_copy(
+        update={"srus": [sru.model_copy(update={"mean_repair_time": 20 * sru.mean_repair_time}) for sru in params.srus]}
+    )
+    least, ratio = compute.lru_pipeline_bounds(params)
+
+    solutions = sru_solutions(params)
+    means = 0.8 * lru_time + solutions["expected_backorders"]
+    excesses = (solutions["backorder_variance"] - solutions["expected_backorders"]) / means
+
+    assert (means >= least * (1 - 1e-12)).all()
+    assert (1 + excesses <= ratio).all() and excesses.max() > 0.01
 
 
 def test_identical_srus_share_a_table_computed_once(monkeypatch):
@@ -581,7 +599,8 @@ def test_an_lru_pipeline_with_no_mean_is_empty_and_flagged():
     assert table["p"].tolist() == [1.0, 0.0, 0.0, 0.0] and (table["expected_backorders"] == 0).all()
     curve = analytic_efficient_curve(params)
     curve.loc[5, "lru_distribution"] = "empty"
-    (check,) = postcheck(params, curve)
+    (_, check) = postcheck(params, curve)
+    assert check.level == "info" and "below the smallest positive double" in check.decision
     assert check.finding.startswith(f"The LRU's pipeline mean is not above zero in 1 of {len(curve)} rows")
 
 

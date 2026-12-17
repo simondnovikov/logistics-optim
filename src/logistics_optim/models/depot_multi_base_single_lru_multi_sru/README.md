@@ -271,8 +271,8 @@ range share one table, each with its own name and price (Model 1's
 
 ### `base_distribution(params, base, depot_ebo, number=float)`
 
-A base's pipeline in `base_tables` as its mean and variance-to-mean ratio,
-1, in `number`s (`float` or `Decimal`), the form
+A base's pipeline in `base_tables` as its mean and its excess over a
+Poisson's variance, 0, in `number`s (`float` or `Decimal`), the form
 `logistics_optim.availability.fleet_systems` takes: a mean of 0 where the
 pipeline is empty.
 
@@ -452,14 +452,15 @@ Gives a `warning` for each of:
 - with one price at the depot and every base, `expected_backorders` going
   up with the total LRU stock on one SRU solution's curve, where each row
   is the least backorders at its total LRU stock;
-- rows where the depot's pipeline was taken as empty;
-- rows where the bases' pipelines were taken as empty;
 - `availability` outside [0, 1], or below `1 - expected_backorders /
   number_of_systems` by more than rounding
   (`logistics_optim.availability.availability_findings`).
 
 It suggests raised precision when the table was computed in doubles, and
-gives one `info` check when it finds nothing.
+gives one `info` check when it finds nothing. It also records the rows where
+the depot's or the bases' pipelines were taken as empty: `info` in doubles,
+where their mean is below the smallest positive double, and a `warning` at
+raised precision, whose recursions lose it sooner.
 
 ### `table_rows(params, *, raised_precision=False)`
 
