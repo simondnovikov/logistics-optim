@@ -4,10 +4,13 @@ import math
 import random
 from decimal import localcontext
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
 from e2e_helpers import write_end_to_end_outputs
+from matplotlib.colors import to_rgba
+from matplotlib.figure import Figure
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError
 
@@ -394,6 +397,72 @@ def test_plots_return_figures(params):
     table = analytic_efficient_solutions(params)
     assert plot_efficient_curve(table) is not None
     assert plot_stock_levels_by_item(table) is not None
+
+
+def stock_table(**stock_levels: list[int]) -> pd.DataFrame:
+    """A core table's cost and `stock_level_` columns, one row per level."""
+    rows = len(next(iter(stock_levels.values())))
+    return pd.DataFrame(
+        {"cumulative_cost": [100.0 * row for row in range(rows)]}
+        | {f"stock_level_{name}": levels for name, levels in stock_levels.items()}
+    )
+
+
+def legend_labels(fig: Figure) -> list[str]:
+    return [text.get_text() for text in fig.axes[0].get_legend().get_texts()]
+
+
+def test_stock_levels_plot_names_every_item_up_to_ten():
+    names = [f"item_{i}" for i in range(10)]
+    fig = plot_stock_levels_by_item(stock_table(**{name: [0, i, 2 * i] for i, name in enumerate(names)}))
+    lines = fig.axes[0].get_lines()
+
+    assert [line.get_label() for line in lines] == names
+    assert legend_labels(fig) == names
+    assert [to_rgba(line.get_color()) for line in lines] == [to_rgba(f"C{i}") for i in range(10)]
+    assert {line.get_linewidth() for line in lines} == {plt.rcParams["lines.linewidth"]}
+    plt.close(fig)
+
+
+@pytest.mark.parametrize(("items", "others"), [(11, "1 other"), (300, "290 others")])
+def test_stock_levels_plot_names_the_ten_highest_of_many_items(items, others):
+    table = stock_table(**{f"item_{i}": [0, i, 2 * i] for i in range(items)})
+    fig = plot_stock_levels_by_item(table)
+    ax = fig.axes[0]
+    named, gray = ax.get_lines()[:10], ax.get_lines()[10:]
+
+    assert legend_labels(fig) == [f"item_{i}" for i in range(items - 10, items)] + [others]
+    drawn = sorted(tuple(line.get_ydata()) for line in ax.get_lines())
+    assert drawn == sorted(tuple(table[f"stock_level_item_{i}"]) for i in range(items))
+    for line in named:
+        assert list(line.get_ydata()) == list(table[f"stock_level_{line.get_label()}"])
+    colors = {to_rgba(line.get_color()) for line in named}
+    assert len(colors) == 10
+    (gray_color,) = {to_rgba(line.get_color()) for line in gray}
+    assert gray_color not in colors
+    assert gray_color[0] == gray_color[1] == gray_color[2] > 0.6
+    assert max(line.get_linewidth() for line in gray) < min(line.get_linewidth() for line in named)
+    assert max(line.get_zorder() for line in gray) < min(line.get_zorder() for line in named)
+
+    fig.canvas.draw()
+    assert ax.get_legend().get_window_extent().height <= ax.get_window_extent().height
+    plt.close(fig)
+
+
+def test_stock_levels_plot_ranks_items_by_their_peak_and_ties_by_column():
+    levels = {f"item_{i}": [0, 5, 5] for i in range(9)}
+    fig = plot_stock_levels_by_item(
+        stock_table(low=[0, 1, 4], **levels, tied_first=[0, 0, 3], peaks=[0, 9, 0], tied_last=[0, 3, 3])
+    )
+    assert legend_labels(fig) == [*levels, "peaks", "3 others"]
+    plt.close(fig)
+
+    del levels["item_8"]
+    fig = plot_stock_levels_by_item(
+        stock_table(low=[0, 1, 2], **levels, tied_first=[0, 0, 3], peaks=[0, 9, 0], tied_last=[0, 3, 3])
+    )
+    assert legend_labels(fig) == [*levels, "tied_first", "peaks", "2 others"]
+    plt.close(fig)
 
 
 def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():

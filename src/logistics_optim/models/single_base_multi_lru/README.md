@@ -254,7 +254,12 @@ Re-exported unchanged from Model 1.
 ### `plot_stock_levels_by_item(table)`
 
 New: each item's stock level vs. cumulative cost, showing how the
-algorithm spreads the budget across items.
+algorithm spreads the budget across items. Up to 10 items, each has its
+own color and legend entry. Above 10, only the 10 items with the highest
+stock anywhere in the table do (of equal ones, the earlier column); the
+others are the thin light gray lines behind them, under one legend entry
+that counts them. Every item's stock is in the table, in its
+`stock_level_<item>` column.
 
 The rest:
 

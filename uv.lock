@@ -250,7 +250,7 @@ wheels = [
 
 [[package]]
 name = "logistics-optim"
-version = "0.26.3"
+version = "0.26.4"
 source = { editable = "." }
 dependencies = [
     { name = "matplotlib" },

@@ -766,6 +766,19 @@ def test_plots_return_figures():
     assert [line.get_label() for line in plot_stock_levels_by_item(table).axes[0].get_lines()] == ["item", "a", "b"]
 
 
+def test_stock_levels_plot_names_the_highest_on_the_efficient_curve():
+    levels = {f"sru_{i}": [0, 2, 2, 3] for i in range(10)}
+    table = pd.DataFrame(
+        {"cumulative_cost": [0.0, 10.0, 20.0, 30.0], "efficient": [True, True, False, True]}
+        | {f"stock_level_{name}": stock for name, stock in {"off_curve": [0, 1, 9, 1], **levels}.items()}
+    )
+    ax = plot_stock_levels_by_item(table).axes[0]
+
+    assert [text.get_text() for text in ax.get_legend().get_texts()] == [*levels, "1 other"]
+    assert [list(line.get_ydata()) for line in ax.get_lines()] == [[0, 2, 3]] * 10 + [[0, 1, 1]]
+    assert ax.get_title() == "Stock levels of the LRU and its SRUs on the efficient curve"
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> SRU tables, the efficient SRU
     solutions, the LRU's curve for each and the efficient curve -> outputs,
