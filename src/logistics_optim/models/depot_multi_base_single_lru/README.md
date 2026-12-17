@@ -295,9 +295,11 @@ no stock at the depot.
   (`logistics_optim.tails`), which keeps its relative precision at any mean
   and any stock, but for the depot's variance less its mean, the difference
   of two nearly equal doubles where the depot's pipeline is far below a unit.
-  The bases' expected backorders, far below any that matter, are then off by
-  up to a few times 1e-15 over the depot's mean, relatively (`3e-11` at a
-  mean of 1e-4, `7e-8` at 1e-8, at base stocks up to 5). On the example every row of `expected_backorders` is
+  With no transport time from the depot, where the bases then wait for next
+  to nothing, their expected backorders are off by up to a few times 1e-15
+  over the depot's mean, relatively (about `3e-11` at a mean of 1e-4, `2e-7`
+  at 1e-8, at base stocks up to 5); with a transport time the units in
+  transit hide it. On the example every row of `expected_backorders` is
   within about `1e-14` of its own size, down to the last, `6e-16`, and
   none is negative.
 - With `raised_precision=True` the computation runs in 50-digit decimal
