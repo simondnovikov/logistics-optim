@@ -126,7 +126,8 @@ in the package itself:
   them (`share_up`) and the logarithm of P(X <= s) (`log_at_most`);
 - `logistics_optim.input_paths` — alternative ways of giving one quantity;
 - `logistics_optim.names` — names that must differ, or that the results
-  reserve, and prices against the cost cap;
+  reserve, prices against the cost cap, and the cost cap's default
+  (`default_cost_cap`), refused where it is not a finite number;
 - `logistics_optim.units` — time units to days.
 
 ## Availability

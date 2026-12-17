@@ -109,7 +109,10 @@ in days and the periods in order of day. An item without
 pipeline mean on the evaluation day (`largest_pipeline_mean`); without
 `cost_cap`, the cap is every item's `max_stock_level` bought (the
 cheapest `unit_cost` where that is 0), so the list runs until every item is
-bought out.
+bought out (`logistics_optim.names.default_cost_cap`). A default that is
+not a finite number, an item's own cost or their total, is refused with a
+`ValueError` naming the item, or saying that the total is not finite, and
+suggesting `cost_cap` or a lower `max_stock_level`.
 
 ## Computation (`compute.py`)
 

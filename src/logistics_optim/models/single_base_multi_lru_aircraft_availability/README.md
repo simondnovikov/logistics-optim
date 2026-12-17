@@ -115,7 +115,11 @@ when every row of `subtypes` gives it. `max_stock_level` defaults to Model
   `application_share` to 1. An item with no row is installed once on
   every aircraft of every subtype; `resolve()` writes those rows out.
 - `cost_cap` defaults to the cost of buying every item from its stock on
-  hand to its `max_stock_level` (the cheapest `unit_cost` where that is 0).
+  hand to its `max_stock_level` (the cheapest `unit_cost` where that is 0),
+  by `logistics_optim.names.default_cost_cap`. A default that is not a
+  finite number, an item's own cost or their total, is refused with a
+  `ValueError` naming the item, or saying that the total is not finite, and
+  suggesting `cost_cap` or a lower `max_stock_level`.
 - `path_checks()` records, per item, the path used, an `info` check when
   that path is not per flying hour but another complete one is (the item
   then has use factors), and a warning for another complete path more
