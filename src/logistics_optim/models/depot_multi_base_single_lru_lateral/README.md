@@ -243,18 +243,20 @@ Time and memory are Model 3's, plus one Model 1 table.
 ### `pipeline_means(params)`
 
 Model 3's, plus the pooled system's (`pooled_pipeline_mean`, lambda_0
-(R + S)), the largest of them. Both bounds are computed in doubles up to a
-largest mean of 500 and in 50-digit decimal arithmetic above it or with
-`raised_precision=True` (`raised_precision_needed`), as in Model 3.
+(R + S)), the largest of them. Both bounds are computed in doubles, each
+row summed from its definition, at any mean, or in 50-digit decimal
+arithmetic with `raised_precision=True`, as in Model 3.
 
 ### `raised_precision_needed(params, *, raised_precision=False)`
 
-Whether both bounds are computed in decimal arithmetic (above).
+Whether both bounds are computed in decimal arithmetic: only when
+`raised_precision` asks for it.
 
-### `check_computable(params)`
+### `check_computable(params, *, raised_precision=False)`
 
-Raises `ValueError` before anything is computed where a pipeline is beyond
-that arithmetic too (a mean of about `2.3e18`), and at S = 0 with T above
+Raises `ValueError` before anything is computed where a pipeline's mean is
+not a finite double, or at raised precision above `1e49` (Model 3's
+range), and at S = 0 with T above
 0, where the source's function has no value: a serious limitation of the
 source's model, not an input error. S = 0 with T = 0 is computed.
 

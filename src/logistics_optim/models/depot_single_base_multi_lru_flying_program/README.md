@@ -143,10 +143,11 @@ no failure goes into (an `nrts_share` of 0 or 1) is 0.
 
 Adds them up: the base's pipeline with no stock at the depot.
 
-### `item_pipeline_means(params)`
+### `item_pipeline_means(params, *, raised_precision=False)`
 
 Every item's on the evaluation day, by name, from one `ProgramHours`;
-`item_tables` and `precompute` compute them once.
+`item_tables` and `precompute` compute them once. `ValueError` for an item
+`check_computable` refuses.
 
 ### `depot_table(params, item, *, raised_precision=False)`
 
@@ -167,9 +168,9 @@ is taken:
   holds no stock: Model 1's `backorder_table`;
 - as negative binomial under `vari-metric` when the depot holds stock:
   Model 3's `negative_binomial_table`;
-- as Poisson again where the variance-to-mean ratio comes out at most
-  1 although the depot holds stock (only rounding produces that, once
-  the depot holds far more than its pipeline);
+- as Poisson again where the variance-to-mean ratio rounds to 1 although
+  the depot holds stock (far more than its pipeline): the two
+  distributions are then the same in the arithmetic used;
 - as empty (Model 3's `empty_pipeline_table`) where the mean is not
   positive.
 
@@ -191,13 +192,17 @@ probability that the item's backorders hold at most D systems down, at most
 D x `quantity_per_system` backorders (`-inf` where that probability is 0).
 They are logarithms because the items' probabilities are only ever
 multiplied together; they are exponentiated only in the shopping list, in
-its weights, its `expected_systems_down` and its `marginal_value`. Where
-the item is computed at raised precision every column but `item`, `unit_cost`
-and the two stock levels holds `Decimal`s, the logarithms included. Each is the logarithm of a probability summed from the
-pipeline's distribution in that arithmetic, so it has that sum's range:
-`-inf` where the sum underflows to 0 and 0 where it rounds to 1. The
-distributions come from Models 1 and 3, whose recursions are not yet
-carried in logarithms (issue #74).
+its weights, its `expected_systems_down` and its `marginal_value`.
+
+In doubles every row of the base's tables is summed from its definition
+(`logistics_optim.tails`), and the logarithm of each confidence is taken
+from the smaller of it and its complement (`log_at_most`), so that it
+keeps its relative precision next to a confidence of 1 (a logarithm of
+`-1e-40`, say), and from the logarithms of the probabilities where the
+confidence itself is below the range of a double. At raised precision every
+column but `item`, `unit_cost` and the two stock levels holds `Decimal`s,
+the logarithms included: each is the logarithm of a probability summed in
+50 digits, 0 where that rounds to 1.
 
 ### `log_confidence_columns(number_of_systems)`
 
@@ -205,7 +210,9 @@ Names those columns, for `number_of_systems` n.
 
 ### `item_tables(params, *, raised_precision=False)`
 
-`item_table` for every item, by name.
+`item_table` for every item, by name. Items with the same pipelines,
+`quantity_per_system` and `max_stock_level` share one table, computed once,
+each with its own name and price.
 
 ### `shopping_list(item_tables, number_of_systems, cost_cap)`
 
@@ -271,31 +278,30 @@ target.
 
 ## Range, precision and checks
 
-- Up to an item's largest pipeline mean of 500 (`RAISED_PRECISION_ABOVE`
-  of `logistics_optim.precision`), its tables are computed in doubles. At the
-  default `cost_cap` that leaves rounding residue in the last rows:
-  `expected_backorders` can be slightly negative (near `-1e-13`; in the
-  example it comes from the base tables at a stocked depot, Model 3's
-  negative binomial table), and `availability` can go down by about
-  `1e-15` from one step to the next, as a confidence near 1 is a sum of
-  probabilities rounded in doubles.
-- Above 500, or with `raised_precision=True`, the item's tables are
-  computed in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), the
-  logarithms of its confidences included. Where any item is in decimal,
-  the shopping list keeps every item's logarithms in decimal (a double
-  converts exactly): their sum over the items, each step's largest sum
+- In doubles every row of every table is summed from its definition
+  (`logistics_optim.tails`), which keeps its relative precision at any
+  pipeline mean and any stock, and so do the logarithms of the
+  confidences: on the example, down to a benefit of `1e-33` per unit cost,
+  every value is within about `3e-14` of its own size.
+- With `raised_precision=True` every item's tables are computed by the
+  recursions in 50-digit decimal arithmetic (`DECIMAL_DIGITS`), the
+  logarithms of its confidences included, and
+  the shopping list keeps the logarithms in decimal: their sum over the
+  items, each step's largest sum
   and the differences from it, and the logarithm of `marginal_value`. Each
   is rounded to a double only at the exp that needs its plain value. Each
   item's change in its logarithms from one spare to the next is formed in
   decimal and rounded once, so that two close logarithms keep their
   common digits; the benefits, weighted sums of those changes, are then
-  formed in doubles, as are the expected backorders.
-  `raised_precision_needed` says which. The base's pipeline mean is passed to Model 1's `backorder_table`
+  formed in doubles, as are the expected backorders. Given tables of both
+  kinds, `shopping_list` converts the doubles exactly.
+  The base's pipeline mean is passed to Model 1's `backorder_table`
   as a double, so it carries a relative error of about `1e-16` either way.
-- Beyond a mean of about `2.3e18` the probability of an empty pipeline is
-  not representable in that arithmetic either, and a pipeline mean (or
-  the sum of an item's three) beyond the range of a double is not a
-  number at all: `check_computable` raises `ValueError` naming the item,
+- A pipeline mean (or the sum of an item's three) beyond the range of a
+  double is refused, and at raised precision one above `1e49`
+  (`logistics_optim.precision.DECIMALS_RESOLVE_UP_TO`), where 50 digits do
+  not resolve the recursions' subtractions: `check_computable` raises
+  `ValueError` naming the item,
   before anything is computed. Flying hours beyond a double do
   not refuse an item whose means are within it (each mean is formed
   exactly and rounded once). `item_table` (for its item), `item_tables`,
@@ -307,18 +313,19 @@ target.
 
 ### `raised_precision_needed(params, item, *, raised_precision=False)`
 
-Whether `item`'s tables are computed in decimal arithmetic (above).
+Whether `item`'s tables are computed in decimal arithmetic: only when
+`raised_precision` asks for it.
 
-### `check_computable(params)`
+### `check_computable(params, *, raised_precision=False)`
 
 Raises the `ValueError` above, naming the item.
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
 Records, per item, the failure-rate path checks (when `raw` has them), the
-three pipeline means on the evaluation day, and a `warning` if its largest
-mean is above 500 (else an `info` check saying doubles, or decimal when
-asked); then an `info` check naming the approximation.
+three pipeline means on the evaluation day, and an `info` check saying its
+tables are computed in doubles, with its largest mean, or, when asked, in
+decimal; then an `info` check naming the approximation.
 
 ### `postcheck(params, table, *, raised_precision=False)`
 
@@ -350,9 +357,7 @@ Gives a `warning` for each of:
 When it finds none of these, availability below 0 aside, it starts with
 `logistics_optim.availability.in_range_check`'s `info` check. It adds an
 `info` check for steps where no item's benefit is positive but
-availability is already within `ROUNDING_FALL` of 1 (in doubles, the last
-rows at the default `cost_cap`, where every confidence has rounded to 1;
-the residue warnings above cover those rows), and one where
+availability is already within `ROUNDING_FALL` of 1, and one where
 `marginal_value` is smaller in magnitude than the smallest positive
 double and stored as 0 although `scaled_marginal_value` is not 0.
 
@@ -366,24 +371,22 @@ Model 2's `table_rows`: one row per spare, at most every item's
 An upper bound on the elementary steps `analytic_shopping_list` takes, in
 Model 1's unit, known without running it. Each item builds a base table for
 every depot stock 0..s_max (`BASE_TABLE_WORK`, 450 units, each), of s_max -
-s_0 + N x `quantity_per_system` + 1 rows (`ROW_WORK`, 2, or
-`DECIMAL_ROW_WORK`, 21: a Poisson row in decimals exponentiates its
-probability's logarithm), tries every split (`SPLIT_WORK`, 0.5) and fills N +
+s_0 + N x `quantity_per_system` + 1 rows (Model 1's `SUMMED_ROW_WORK`,
+twice, for the row and its logarithm, and `LEVEL_BEYOND_WORK` for each
+stock level read beyond them, or `DECIMAL_TABLE_ROW_WORK` in decimal), tries every split (`SPLIT_WORK`, 0.5) and fills N +
 1 logarithms of confidences per total stock (`CONFIDENCE_WORK`, 1, plus
 `DECIMAL_LOG_WORK`, 30, in decimal: a 50-digit logarithm takes 4 to 80
 microseconds, by its argument); each step of the list costs `STEP_WORK`
-(60) plus `BENEFIT_WORK` (0.02) per item and value of D, and where any item
-is in decimal `DECIMAL_STEP_WORK` (60) plus `DECIMAL_BENEFIT_WORK` (0.2)
+(60) plus `BENEFIT_WORK` (0.02) per item and value of D, and in decimal
+`DECIMAL_STEP_WORK` (60) plus `DECIMAL_BENEFIT_WORK` (0.2)
 per item and value of D more, for at most Model 2's `allocation_steps`
 steps; the flying program's running totals cost `PERIOD_WORK` (2) per
-period, once; and each item costs `ITEM_WORK` (2,000) and the run
-`RUN_WORK` (2,000) besides. At `tests/test_work.py`'s 2.5 microseconds a unit, the bound
-came to 1.4 to 5 times the measured runs of its 18 shapes: 1.4 for one item
-in decimal, 100 deep, at 30 systems (its logarithms the slowest), 2.2 to
-2.5 for long programs, 900 items and items of few rows at hundreds or
-thousands of systems, 2.6 to 3.1 for the example and its larger copies, 4.4
-for deep items at raised precision, and 4.5 to 5 for one item over 10,000
-periods. The work grows with the square of the items' `max_stock_level`,
+period, once; and each item costs `ITEM_WORK` (2,000), also one that shares
+another's table, and the run `RUN_WORK` (2,000) besides. At `tests/test_work.py`'s 2.5 microseconds a unit, the bound
+came to 1.8 to 10 times the measured runs of its 18 shapes: about 2 at
+raised precision, 2.3 to 5 for the example and for single items, 6 to 8
+for programs of hundreds of periods, 40 items or 400 systems, and 10 for
+40 items at 200 systems under `metric`. The work grows with the square of the items' `max_stock_level`,
 with their number times the fleet size, and with the number of periods.
 
 ## Plots, example, registry

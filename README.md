@@ -48,29 +48,25 @@ in closed form. Model 5 may compute the first two of its three steps, as its
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
 of the run, which can be most of it); it then raises where `table_rows`
 raises. There (`tests/test_work.py` checks it, with random inputs and
-inputs built to be slow) runs took up to about 4 microseconds per unit,
-and up to about 4.6 in a separate measurement of Model 5 with many cheap
-bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a caller can bound
+inputs built to be slow) runs took up to about 4 microseconds per unit, a
+unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model. Measured for version 0.25.0, on a machine
+bound is depends on the model. Measured for version 0.26.0, on a machine
 where a unit took about 1 to 1.5 microseconds (so these ratios are about
-twice what they would be at 2.5 microseconds a unit), it is about 1.4 to 23
+twice what they would be at 2.5 microseconds a unit), it is about 1.4 to 30
 times for Model 1 (the most for tables in doubles, counted at half a unit a
 stock level whatever it costs: rows far past the mean, which are zeros, a
-fleet that reaches a huge mean; about 1.4 to 2.2 in decimals), about 1.7 to
-10 times for Model 2, about 2.3 to 5.4 times for Model 3, up to about 83
-times for Model 4 (3.8 to 11 on its timing inputs, 49 at raised precision
-with a fleet of 500, where a negative binomial table's decimal continuation
-is counted at the cost of a Poisson one, and 83 on one built to leave
-residue in Model 1's tables, which they no longer leave, so that its run
-stops far short of the steps counted), about 3.5 to 16 times for Model 9
-(the most for deep items at raised precision), and for Model 5 about 3.5 to
-16 times on its timing inputs, where its `work` computes those two steps
-(usually taking under a quarter of the run, at worst about all of it), and
-180 and 360 times on the two timing inputs where it does not (the
-availability's cost is counted at every point Step 3 could reach, and one
-of them was built to leave residue). It is about 2.8 to 4.1 times for
-Model 6, about 2.6 to 6.4 times for Model 7, and about 1.7 to 16 times for
+fleet that reaches a huge mean; about 1.4 to 2 in decimals), about 1 to
+10 times for Model 2, about 2.6 to 6.6 times for Model 3, about 5 to 10
+times for Model 4, and 67 on an input whose steps run far past the SRUs'
+pipelines, where the bound counts a step for every spare the cap buys;
+about 1.8 to 10 times for Model 9, and for Model 5 about 3.6 to
+14 times on its timing inputs, where its `work` computes those two steps
+(usually taking under a third of the run), and
+210 and 470 times on the two timing inputs where it does not (the
+availability's cost is counted at every point Step 3 could reach). It is
+about 1.9 to 3.4 times for
+Model 6, about 2.3 to 6.2 times for Model 7, and about 1.6 to 15 times for
 Model 8 (the most with few slots empty on many subtypes at raised
 precision). It is `inf` for an input too
 large to count in a float, never NaN.
@@ -90,8 +86,8 @@ Every model records what it decides and finds, as `logistics_optim.checks.Check`
 (stage, item, finding, decision, level):
 
 - `precompute(raw, params)` inspects the input before anything is computed
-  and decides how to compute it, for example in more digits where double
-  precision would fail. An input the model cannot be computed for at all
+  and decides how to compute it, for example in more digits where a number
+  is beyond the range of a double. An input the model cannot be computed for at all
   makes it, and `core_table`, raise `ValueError` before computing anything.
 - `postcheck(params, table)` inspects the computed table for values outside
   their valid range. A finding is a warning that says what would remove it;
@@ -109,21 +105,25 @@ repeating them (Model 3 runs Model 2's allocation over Model 1's tables),
 and its README says which. What several models need alike, and none owns, is
 in the package itself:
 
-- `logistics_optim.precision` — when a pipeline's recursion runs in
-  decimals, when it cannot be computed at all, and the checks that record
-  it (`check_pipelines_computable`, `pipelines_need_decimals`,
-  `pipeline_precision_checks`, `rounding_checks`);
+- `logistics_optim.precision` — the decimal arithmetic of raised precision,
+  which pipelines cannot be computed, and the checks that record the
+  arithmetic (`check_pipelines_computable`, `pipeline_precision_checks`,
+  `rounding_checks`), and a sum rounded once (`rounded_sum`);
 - `logistics_optim.availability` — the availability formulas and their
   checks (below);
-- `logistics_optim.poisson` — a Poisson pipeline's probabilities as
-  logarithms, in doubles (`log_poisson`) and in decimals
-  (`decimal_log_poisson`), and continued past a table
-  (`poisson_probabilities_beyond`);
+- `logistics_optim.poisson` and `logistics_optim.negative_binomial` — a
+  pipeline's probabilities as logarithms, in doubles (`log_poisson`,
+  `log_negative_binomial`) and in decimals (`decimal_log_poisson`,
+  `decimal_log_negative_binomial`), and continued past a table
+  (`poisson_probabilities_beyond`, `decimal_probabilities_beyond`). The
+  negative binomial is given by its mean and variance-to-mean ratio, and a
+  ratio of 1 is the Poisson;
 - `logistics_optim.tails` — a pipeline's shortage probability, expected
   backorders and their variance at every stock level from their
   definitions, summed from its probabilities, in doubles
-  (`poisson_backorder_moments`, `backorder_moments`), and the share of
-  systems up from them (`share_up`);
+  (`poisson_backorder_moments`, `negative_binomial_backorder_moments`,
+  `backorder_moments` for any distribution), the share of systems up from
+  them (`share_up`) and the logarithm of P(X <= s) (`log_at_most`);
 - `logistics_optim.input_paths` — alternative ways of giving one quantity;
 - `logistics_optim.names` — names that must differ, or that the results
   reserve, and prices against the cost cap;
@@ -158,16 +158,18 @@ steps of an allocation by total expected backorders, not every stock.
   `1 - expected_backorders / number_of_systems`, which counts every
   backorder as a system down; `expected_backorders` itself is unchanged.
   - Models 1 and 4 have one pipeline per row:
-    `E[min(B(s), N)] = EBO(s) - EBO(s + N)`
-    (`logistics_optim.availability.systems_down_from_backorders`), from the
-    same recursion continued N stock levels past the table's last row,
-    keeping only the values read (`expected_backorders_beyond`), so that
-    its time grows with N and its memory does not. In decimal digits
-    where the run is.
+    `E[min(B(s), N)] = EBO(s) - EBO(s + N)`. In doubles
+    (`logistics_optim.tails.share_up`) the levels N above the table's rows
+    are summed from their own definitions, whatever lies between, so
+    neither time nor memory grows with N. At raised precision the table's
+    recursion is continued N stock levels past its last row, keeping only
+    the values read (`expected_backorders_beyond`,
+    `systems_down_from_backorders`), so its time grows with N and its memory
+    does not.
   - Models 3 and 5 have one pipeline per base and one fleet. With several
     bases the total's distribution is the convolution of the bases' backorder distributions
-    (`backorder_distribution`, `total_backorder_distribution`,
-    `fleet_systems_down`): each base's from the distribution the model
+    (`logistics_optim.availability.fleet_systems`; at raised precision
+    `decimal_fleet_systems_down`): each base's from the distribution the model
     takes for its pipeline at the row's depot stock (Poisson, or negative
     binomial under Model 3's VARI-METRIC). The approximation gives each
     base's distribution and says nothing of their joint one; the share of
@@ -195,19 +197,22 @@ steps of an allocation by total expected backorders, not every stock.
     the exact share to about 0.03 above it under VARI-METRIC, and from
     about 0.17 below to 0.08 above under METRIC. All four extremes are at
     no depot-to-base time, and all but VARI-METRIC's upper one (the example
-    above, at a fleet of 3) at a fleet of 1. Every
-    probability is cut at N - 1, which leaves those entries exact. The bases' tables are computed again for each depot
-    stock in the result and continued up to N levels past their last row by each
-    pipeline's own step, keeping values, not table rows. With one base this
-    is `EBO(s) - EBO(s + N)`, as in Models 1 and 4, and memory does not grow
-    with N (a fleet of 4 million: 107 MB peak, against 105 MB before the
-    run). With several, each base's probabilities are kept for k up to
+    above, at a fleet of 3) at a fleet of 1. The
+    convolution is cut at N - 1, which leaves those entries exact. In
+    doubles the systems down, `sum_k k P(B = k) + N P(B >= N)`, and the
+    share up, `sum_k (1 - k / N) P(B = k)`, are each a sum of positive terms
+    from the pipelines' definitions, and the smaller of the two gives the
+    column, so it is always in [0, 1]. The bases' tables are computed again
+    for each depot stock in the result and up to N levels past their last
+    row, keeping values, not table rows. With one base this is `EBO(s) -
+    EBO(s + N)`, as in Models 1 and 4, and nothing grows with N in doubles
+    (Model 3 with one base and a fleet of 4 million: 0.3 s). With several, each base's probabilities are kept for k up to
     its largest stock + N - 1 for the convolution, a value per level, and the cost
     is up to N x N products for each base after the first and each row of
     the result, which bound N through `work` long before the values held
     matter; at raised precision every product is a `Decimal`'s, which is
-    much slower than in doubles (Model 5's example with a fleet of 300:
-    1.6 s in doubles, 68 s at raised precision).
+    much slower than in doubles (Model 3's example with a fleet of 400:
+    0.7 s in doubles, 7 s at raised precision).
   - A backorder at one base may hold down a system based elsewhere in this
     count: the bases' own fleet sizes are not kept after `resolve()`. With
     a fleet per base the systems down would be the bases' own

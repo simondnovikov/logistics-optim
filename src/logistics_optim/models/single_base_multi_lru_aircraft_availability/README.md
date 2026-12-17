@@ -140,7 +140,7 @@ factors are 1.
 
 Availabilities are carried as natural logarithms, in every column and
 helper whose name has `log` in it, from equation (2.4) to the list's
-running total; only the `availability` column is exponentiated, row by
+total; only the `availability` column is exponentiated, row by
 row. Powers become products, products sums, and the sort values are
 differences of logarithms, so a large `qpa` or an availability near 1
 keeps its digits.
@@ -234,13 +234,14 @@ the same function runs on simulated ones. Returns one row per purchase
 `units_purchased` (more than 1 for a group), `sort_value`,
 `cumulative_cost` (of the units bought, not of the stock on hand),
 `expected_backorders` (all items'), `log_availability` (equation (3.3) in
-logarithms: the running sum of the items' logarithms, so it is
-`log_availability_rate` at the row's stock levels, and `-inf` while an
+logarithms: the sum of the items' logarithms at the row's stock levels,
+`log_availability_rate` there, and `-inf` while an
 item's availability is 0), `availability` (its exponential), and one
 `stock_level_<item_name>` column per item. Step 0 is the stock on hand. As
 in Model 2, the step that takes the cost to or past `cost_cap` is the last;
 the list also ends when every item reaches its `max_stock_level`. Ties go
-to the item listed first. Computed in the arithmetic of the tables' values;
+to the item listed first. Both totals are added up afresh at every row, as
+a running total keeps the rounding of its first terms. Computed in the arithmetic of the tables' values;
 returns doubles.
 
 ### `analytic_shopping_list(params, *, raised_precision=False)`
@@ -291,8 +292,8 @@ list buys by availability per dollar, so this is the cheapest of its steps.
   to the default horizon: far beyond an item's mean its sort values are
   tiny but positive. Where an item's expected backorders come out
   negative, a sort value is negative or the availability falls in its last
-  digits (Model 1's recursions in doubles left that much residue, about
-  `1e-16` of the pipeline, and raised precision still runs them),
+  digits (Model 1's recursions, which raised precision runs, leave such
+  residue far beyond an item's mean),
   `postcheck` warns of each, and in doubles suggests raised precision,
   which removes such residue up to Model 1's default horizon. Installed
   units near the largest double make the share

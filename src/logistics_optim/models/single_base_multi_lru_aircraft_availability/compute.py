@@ -723,7 +723,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "precompute",
             "all items",
             "Raised precision was requested." if raised_precision else f"Raised precision is used: {' and '.join(causes)}.",
-            f"The component availabilities, their logarithms, the sort values and the running totals are computed in "
+            f"The component availabilities, their logarithms, the sort values and the totals are computed in "
             f"{DECIMAL_DIGITS}-digit arithmetic from the item tables' unrounded values.",
             "info",
         )
@@ -732,7 +732,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "precompute",
             "all items",
             "No raised precision was requested.",
-            "The component availabilities, sort values and running totals are computed in double precision.",
+            "The component availabilities, sort values and totals are computed in double precision.",
             "info",
         )
     return [*paths, *items, *edges, use, arithmetic]

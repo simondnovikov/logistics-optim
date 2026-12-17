@@ -156,7 +156,9 @@ Model 1's `backorder_table` for each SRU's pipeline, for every stock up to
 one past `max_sru_stock`: the allocation can then take the step that
 crosses the cap, which ends the source's sequence, instead of skipping an
 SRU whose table ran out. Its `expected_backorders` and
-`backorder_variance` are the SRU's backorders' mean and variance.
+`backorder_variance` are the SRU's backorders' mean and variance. SRUs with
+the same pipeline and stock range share one table (Model 1's
+`backorder_tables`).
 
 ### `sru_solutions(params, *, raised_precision=False)`
 
@@ -169,7 +171,7 @@ step (index `sru_step`, step 0 buying nothing), with columns:
   quotient;
 - `cumulative_cost`, the SRU stock's cost;
 - `expected_backorders` and `backorder_variance`, the SRUs' added up, read
-  from the tables (not Model 2's running total).
+  from the tables.
 
 ### `sru_steps(params, tables)`
 
@@ -191,9 +193,9 @@ summed backorders. The distribution:
 - Negative binomial (Model 3's `negative_binomial_table`) under
   `vari-metric` when an SRU is stocked.
 - Poisson again, the negative binomial's limit, where the
-  variance-to-mean ratio comes out at most 1 although an SRU is stocked:
-  the SRU stocks are so deep that their backorders' variance and mean no
-  longer differ in the arithmetic used (`postcheck` reports it).
+  variance-to-mean ratio rounds to 1 although an SRU is stocked: the SRUs'
+  few backorders, against the LRUs in repair, then no longer tell the two
+  distributions apart in the arithmetic used, so nothing is lost.
 - Empty (Model 3's `empty_pipeline_table`) where the mean divided by the
   arrival rate is not positive as a double: only with no LRU repair time
   and the SRUs' backorders at or below zero in the arithmetic used
@@ -214,13 +216,16 @@ for it, from 0 up (a generator). Columns:
   the expected share of systems up. A system carries one LRU, so every LRU
   backorder is an empty slot on a system of its own, and at most the N
   systems are down; an SRU backorder delays the repair of an LRU and holds
-  down no system itself. `lru_table` continues the LRU table's recursions
-  N stock levels past it, in whichever distribution it took (Model 1's
-  `backorder_table` for a Poisson pipeline), keeping only the values it
-  needs (`logistics_optim.availability.expected_backorders_beyond`), and
-  the expected systems down are `EBO_0(s_0) - EBO_0(s_0 + N)`
-  (`systems_down_from_backorders`), in the run's arithmetic; the column is
-  `1 - ` that `/ N` (`share_up_availability`), in [0, 1], and above `1 -
+  down no system itself. The expected systems down are `EBO_0(s_0) -
+  EBO_0(s_0 + N)`, in whichever distribution `lru_table` took (Model 1's
+  `backorder_table` for a Poisson pipeline). In doubles the levels N above
+  the table's are summed from their own definitions
+  (`logistics_optim.tails.share_up`), so the cost does not grow with N; at
+  raised precision the table's recursions are continued N stock levels
+  past it, keeping only the values they need
+  (`logistics_optim.availability.expected_backorders_beyond`,
+  `systems_down_from_backorders`). The column is `1 - ` that `/ N`, in
+  [0, 1], and above `1 -
   expected_backorders / number_of_systems` where the pipeline can hold
   more LRUs than there are systems.
 
@@ -264,49 +269,54 @@ availability column). With a `quantity_per_system` of 1, the default,
 nothing changes.
 
 Deep in the SRU sequence, where two SRUs' next steps lower the expected
-backorders by amounts that differ only by double-precision noise, which
-SRU is bought next is decided by that noise. The values and the efficient
-flags are not affected (the points concerned differ by about 1e-16 in
-expected backorders); only the stock vectors of points that are not
-efficient can differ from an exact computation.
+backorders per unit of cost by the same amount up to a unit in the last
+place, rounding decides which SRU is bought next. The values and the
+efficient flags are not affected; only the stock vectors of points that are
+not efficient can differ from an exact computation.
 
 ### `pipeline_means(params)`
 
 Gives the largest mean each pipeline has: the LRU's with no SRU stock, and
-each SRU's. Every pipeline distribution's recursion starts from its
-probability of zero, which is no smaller than the exponential of minus
-that mean.
+each SRU's.
 
-- Up to a largest mean of 500 (`RAISED_PRECISION_ABOVE` of
-  `logistics_optim.precision`), the
-  whole computation runs in doubles. Deep SRU stocks, which a large
-  `cost_cap` reaches, then leave rows where the SRUs' summed backorder
-  variance is not above their summed expected backorders (rounding at
-  values that small), so that the Poisson limit is used. The example's
-  `cost_cap` stays below that; the default one does not.
-- Above 500, or with `raised_precision=True`, it runs in 50-digit decimal
-  arithmetic (`DECIMAL_DIGITS`): the SRU and LRU tables keep their
-  `Decimal` values, as do Model 2's running totals and the SRUs' sums, and
-  the results are rounded to doubles. `raised_precision_needed` says which.
-  The LRU's pipeline time is passed to Model 1's `backorder_table` as a
-  double, so it carries a relative error of about `1e-16` either way.
-- Beyond a mean of about `2.3e18` the starting probability is not
-  representable in that arithmetic either: `check_computable` raises
-  `ValueError` naming the LRU or the SRU, before anything is computed.
+- In doubles every row of every table is summed from its definition
+  (`logistics_optim.tails`), which keeps its relative precision at any mean
+  and any stock: on the example every row is within about `1e-14` of its
+  own size, and with the default `cost_cap`, whose SRU stocks go far
+  beyond their pipelines, no value is negative.
+- With `raised_precision=True` the computation runs in 50-digit decimal
+  arithmetic (`DECIMAL_DIGITS`): the SRU and LRU tables follow by the
+  source's recursions and keep their `Decimal` values, as do the SRUs'
+  sums, and the results are rounded to doubles. The LRU's pipeline time is
+  passed to Model 1's `backorder_table` as a double, so it carries a
+  relative error of about `1e-16` either way. Far beyond a pipeline's mean
+  the recursions lose their digits, as Model 1's do, where doubles keep
+  theirs: with the example's input and the default `cost_cap` about half
+  of the rows then have `sru_expected_backorders` slightly below zero
+  (`-1e-46` at most), the order in which SRUs that deep are bought is
+  residue, and the table has 29,267 rows over 886 SRU stocks, against
+  19,602 over 464 in doubles. `postcheck` warns, and says that doubles
+  resolve them.
+- A mean that is not a finite double is refused, and at raised precision
+  one above `1e49` (`logistics_optim.precision.DECIMALS_RESOLVE_UP_TO`),
+  where 50 digits do not resolve the recursions' subtractions:
+  `check_computable` raises `ValueError` naming the LRU or the SRU, before
+  anything is computed.
 - The table has a row per SRU solution and LRU stock, so its size grows
-  with the square of `cost_cap`: the example's 802 rows take about a
-  quarter of a second.
+  with the square of `cost_cap`: the example's 802 rows take about 0.2
+  seconds.
 - The default `cost_cap` (when the raw input leaves it blank) can give
   tens of thousands of rows when the SRUs are much cheaper than the LRU,
-  the usual case: on the example's input it gives about 39,000. A caller
+  the usual case: on the example's input it gives about 20,000. A caller
   with a bound on the rows should give `cost_cap`, and can check
   `table_rows` first.
 
 ### `raised_precision_needed(params, *, raised_precision=False)`
 
-Whether the computation runs in decimal arithmetic (above).
+Whether the computation runs in decimal arithmetic: only when
+`raised_precision` asks for it.
 
-### `check_computable(params)`
+### `check_computable(params, *, raised_precision=False)`
 
 Raises the `ValueError` above. `analytic_efficient_curve`,
 `restricted_curves`, `sru_solutions` and `precompute` call it.
@@ -316,10 +326,9 @@ Raises the `ValueError` above. `analytic_efficient_curve`,
 Records, when `raw` has them, Model 1's input path checks for the LRU's
 arrival rate (when it gives one) and each SRU's path checks, and a
 `warning` when the SRUs' rates add up to more than 1% away from the LRU's
-own: the SRUs' sum is used. Then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), a `warning` for the LRU and each SRU
-whose largest mean is above 500, or one `info` check saying the
-computation runs in doubles or, when asked, in decimal; and an `info`
-check naming the approximation.
+own: the SRUs' sum is used. Then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), one `info` check saying the computation
+runs in doubles, with the largest pipeline mean, or, when asked, in
+decimal; and an `info` check naming the approximation.
 
 ### `postcheck(params, table, *, raised_precision=False)`
 
@@ -329,8 +338,9 @@ Gives a `warning` for each of:
   `sru_backorder_variance` below zero;
 - `expected_backorders` going up with the LRU stock on one SRU solution's
   curve;
-- under `vari-metric`, rows where an SRU is stocked but the LRU's pipeline
-  was taken as Poisson;
+- under `vari-metric`, rows where an SRU is stocked but
+  `sru_backorder_variance` is below `sru_expected_backorders` by more than
+  rounding, which the source rules out (Model 3's `variance_below_mean`);
 - rows where the LRU's pipeline was taken as empty;
 - `availability` outside [0, 1], or below `1 - expected_backorders /
   number_of_systems` by more than rounding
@@ -359,13 +369,15 @@ that precision, in Model 1's unit, known without running it:
   15 per SRU);
 - for each SRU solution, `CURVE_WORK` (400) and `CURVE_SRU_WORK` (40) per
   SRU, and the LRU's table: with B of the cap left, at most B / c_0 + 2
-  rows, each a point of the efficient curve (`POINT_WORK`, 3, and
-  `POINT_SRU_WORK`, 0.5 per SRU column). With `number_of_systems` N each
-  table's recursion is continued N stock levels (Model 1's
-  `CONTINUED_ROW_WORK` each; a Poisson table in doubles, which reads the
-  levels N above its rows instead, is counted the same way), each curve
-  costs `AVAILABILITY_CURVE_WORK`
-  (100) more and each row Model 1's `AVAILABILITY_ROW_WORK`. Model 2's
+  rows (Model 1's `SUMMED_ROW_WORK`, or `DECIMAL_TABLE_ROW_WORK` in
+  decimals), each a point of the efficient curve (`POINT_WORK`, 3, and
+  `POINT_SRU_WORK`, 0.5 per SRU column), and in doubles the stock levels
+  beyond its rows it reads (`logistics_optim.tails.levels_beyond`, with
+  `largest_ratio`, a bound on the LRU's variance-to-mean ratio). With
+  `number_of_systems` N each curve costs `AVAILABILITY_CURVE_WORK`
+  (100) more, each row Model 1's `AVAILABILITY_ROW_WORK`, and in doubles
+  the levels N above the rows as much again, or in decimals the recursion
+  continued N stock levels (Model 1's `CONTINUED_ROW_WORK` each). Model 2's
   `sum_over_states` bounds the sum over the solutions.
 - With mixed SRU prices the bound can be several times the run: Step 1
   buys the SRUs that cut backorders most per unit of cost first, where the

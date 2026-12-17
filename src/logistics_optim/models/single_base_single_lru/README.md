@@ -199,10 +199,13 @@ recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
   doubles, `EBO(s) = product - s + A(s)` (from (1.1) and (1.2)), and
   `no_shortage_prob` is `P(X <= s)` itself. The developer allowed computing
   from the definitions, and the form below the mean (#89). Against values
-  summed in 40 to 70 digits, every row is within about `3e-14` of its own
+  summed in 40 to 70 digits, every row of these three is within about
+  `3e-14` of its own
   size up to the default `max_stock_level` at products from 0.001 to
-  100,000, however small the value, within about `7e-14` thirty standard
-  deviations out; `shortage_prob` within about `1e-14` at products of 1e6
+  100,000, however small the value, and within about `1.3e-13` thirty
+  standard deviations out: the error of a probability grows with the size
+  of its logarithm, about 450 there, and `p` itself far below the mean
+  reaches `1e-13` the same way; `shortage_prob` within about `1e-14` at products of 1e6
   to 1e8, nine standard deviations out. No row is negative, `no_shortage_prob` is never
   above 1, and `availability` is within about `1e-14` of its value. The
   source's recursions, which subtract, left an absolute error instead, so
@@ -312,8 +315,7 @@ whose probability it evaluates
 (`logistics_optim.tails.poisson_levels_read`: its rows and the levels
 around them), and with `number_of_systems` N as much again for the levels
 N above its rows, and `AVAILABILITY_ROW_WORK` (0.5) for each row's
-availability. In decimals it is `table_work(rows, in_decimal=True)`:
-`TABLE_WORK`, and `DECIMAL_TABLE_ROW_WORK` (27) a row, where each row's
+availability. In decimals it is `TABLE_WORK`, and `DECIMAL_TABLE_ROW_WORK` (27) a row, where each row's
 probability is exponentiated from its logarithm; with N,
 `CONTINUED_ROW_WORK` (27) for each of the N stock levels the recursion is
 continued, and `AVAILABILITY_ROW_WORK` (2) for each row's availability.
@@ -323,10 +325,11 @@ closed forms on the input alone (Model 5 may also compute its Steps 1 and
 machine, where a unit took about 2.5 microseconds; so it is an upper bound
 on the run time up to those constants, not an estimate of it. A count
 beyond a float is `inf` (`as_work`), and every model's `work` gives `inf`
-rather than NaN (`finite_or_inf`). `table_work(rows, in_decimal=False)`,
-`TABLE_WORK` and 1 a row, and `DECIMAL_ROW_WORK` (5), a row of a recursion
-of plain values in decimals, are what the other models' own recursions
-count.
+rather than NaN (`finite_or_inf`). `table_work(rows, mean,
+*, in_decimal)` is the work of one table without a fleet, for the models
+that build on this one; those that count a table's rows and the stock
+levels it reads beyond them apart (`logistics_optim.tails.levels_beyond`)
+take `LEVEL_BEYOND_WORK` (0.15) for each of the latter.
 
 ## Plots, example, registry
 

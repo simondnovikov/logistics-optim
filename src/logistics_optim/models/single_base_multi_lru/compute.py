@@ -139,7 +139,7 @@ def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> 
 
 def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's result will be computed, as a record: every item's
-    Model 1 decision, then how the running total is kept. `ValueError` if
+    Model 1 decision, then how the total is taken. `ValueError` if
     an item cannot be computed at all."""
     raw_items = getattr(raw, "items", [None] * len(params.items))
     checks = [

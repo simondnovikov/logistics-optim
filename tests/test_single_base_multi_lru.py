@@ -145,6 +145,33 @@ def test_total_ebo_equals_sum_of_item_ebo_at_each_step(params):
         assert row["expected_backorders"] == pytest.approx(total), f"step {step}"
 
 
+def test_the_total_keeps_its_relative_precision_far_down_the_list():
+    # a running total kept the rounding of its first values, about 1e-15, all the way down
+    items = [
+        LRUItem(item_name="a", arrival_rate=6.0, mean_repair_time=10.0, unit_cost=1.0, max_stock_level=148),
+        LRUItem(item_name="b", arrival_rate=5.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=38),
+    ]
+    params = SingleBaseMultiLRUInput(items=items, cost_cap=1e6)
+
+    total = analytic_efficient_solutions(params)["expected_backorders"]
+    raised = analytic_efficient_solutions(params, raised_precision=True)["expected_backorders"]
+
+    assert 0 < total.iloc[-1] < 1e-18
+    assert total.tolist() == pytest.approx(raised.tolist(), rel=1e-13, abs=0)
+    assert (total.diff().dropna() <= 0).all()
+
+
+def test_a_total_beyond_a_double_is_infinite():
+    items = [
+        LRUItem(item_name=name, arrival_rate=1e308, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=2)
+        for name in ("a", "b")
+    ]
+
+    table = analytic_efficient_solutions(SingleBaseMultiLRUInput(items=items, cost_cap=3.0))
+
+    assert (table["expected_backorders"] == math.inf).all()
+
+
 def test_optimal_solution_matches_proposition_2_1(params):
     table = analytic_efficient_solutions(params)
     q = 1000.0  # cost per grounded aircraft
