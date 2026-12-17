@@ -133,7 +133,7 @@ mean_repair_time`, `max_stock_level` and `number_of_systems`, have the same
 numbers, and an input whose key came before gets a copy of that table with
 its own `item`, `unit_cost` and `cumulative_cost`. Models 2 and 8 build
 their item tables with it; a fleet's items often share their pipelines
-(2,000 items over 14 pipelines: 0.27 seconds for their tables, where
+(2,000 items over 14 pipelines: 0.28 seconds for their tables, where
 computing each took 0.67 on the version before). `tables_work(inputs, *,
 raised_precision=False)` is its `work`: each distinct pipeline's once, and
 `TABLE_COPY_WORK` (100) plus `COPY_ROW_WORK` (0.1) a row for each copy.
@@ -185,33 +185,42 @@ recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
 
 - In doubles, at any finite product, `shortage_prob`, `expected_backorders`
   and `backorder_variance` are computed row by row from their definitions
-  rather than by the source's recursions, (1.6) `R(s) = P(X > s)` and (1.9)
-  `EBO(s) = sum_{k > s} (k - s) P(X = k)`, and `VBO(s) = Var[(X - s)+]`
-  (`logistics_optim.tails`, which gives the sums). `R(s)` is SciPy's
-  `pdtrc`, a regularized incomplete gamma function. Each row's sums run
-  over whichever side of the mean has the small terms, so that nothing is
-  subtracted from a larger value: at or above the mean the tail sums
-  `EBO(s) = sum_{j >= s} R(j)` and its square's, summed backward from where
-  `R` is zero in doubles; below it the same moments through `A(s) = E[(s -
-  X)+] = sum_{j < s} P(X <= j)`, `EBO(s) = product - s + A(s)`. Measured
-  against 70 digits, every row is within about `5e-14` of its own size up
-  to the default `max_stock_level` at products from 0.001 to 100,000,
-  however small the value, and within about `1e-12` twelve standard
-  deviations out (about `7e-13` at a product of 300), where SciPy's
-  function loses a few digits. No row is negative, `no_shortage_prob` is
-  never above 1, and `availability` is within about `1e-14` of its value.
-  The source's recursions, which subtract, left an absolute error instead,
-  so that rows far past the mean had no correct digit and some were
-  negative (relative errors of 1e8 to 1e12 at the default horizon).
-  The developer allowed computing from the definitions (#89).
-- A row that the definitions sum takes about a tenth of a row of the
-  recursion: a product of 10,000 tabulates in 5 milliseconds, 100,000 in
-  45, and 1,000,000 (a million rows) in half a second; a fleet of 20,000 at
-  10,000 adds nothing it did not need before (5.4 milliseconds). Besides
-  its rows, a table evaluates the tail functions from about 39 standard
-  deviations below the mean, where the left sums start, and above its last
-  row up to where `R` is zero in doubles, about as far above
-  (`logistics_optim.tails.poisson_levels_read`).
+  rather than by the source's recursions, (1.6) `R(s) = P(X > s) = sum_{k >
+  s} P(X = k)` and (1.9) `EBO(s) = sum_{k > s} (k - s) P(X = k)`, and
+  `VBO(s) = Var[(X - s)+]` (`logistics_optim.tails`, which gives the sums):
+  sums of the probabilities themselves, each from Loader's form above.
+  Each row's sums run over whichever side of the mean has the small terms,
+  so that nothing is subtracted from a larger value: at or above the mean
+  `R(s)` and then `EBO(s) = sum_{j >= s} R(j)` and its square's, summed
+  backward from where what is left of the tail no longer changes a row;
+  below it the same moments through `P(X <= s)` and `A(s) = E[(s - X)+] =
+  sum_{j < s} P(X <= j)`, summed forward from where `P(X <= s)` is zero in
+  doubles, `EBO(s) = product - s + A(s)` (from (1.1) and (1.2)), and
+  `no_shortage_prob` is `P(X <= s)` itself. The developer allowed computing
+  from the definitions, and the form below the mean (#89). Against values
+  summed in 40 to 70 digits, every row is within about `3e-14` of its own
+  size up to the default `max_stock_level` at products from 0.001 to
+  100,000, however small the value, within about `7e-14` thirty standard
+  deviations out; `shortage_prob` within about `1e-14` at products of 1e6
+  to 1e8, nine standard deviations out. No row is negative, `no_shortage_prob` is never
+  above 1, and `availability` is within about `1e-14` of its value. The
+  source's recursions, which subtract, left an absolute error instead, so
+  that rows far past the mean had no correct digit and some were negative
+  (relative errors of 1e8 to 1e12 at the default horizon). SciPy's
+  incomplete gamma function, tried for `R`, was no better up to a product
+  of about 2e5 and wrong beyond it from about 4.5 standard deviations above
+  the mean (by 7.5e-6 at 1e6, 36% at 1e8).
+- A row of the table takes about a third of a row of the recursion: a
+  product of 10,000 tabulates in 3 milliseconds, 100,000 in 25, and
+  1,000,000 (a million rows) in a quarter of a second; a fleet of 20,000 at
+  10,000 adds little (4.7 milliseconds). Besides its rows, a table
+  evaluates the probabilities from about 39 standard deviations below the
+  mean, where the left sums start, and a few levels past its last row, at
+  most up to where they are zero in doubles, about as far above
+  (`logistics_optim.tails.poisson_levels_read`); `CHUNK` (65,536) at a
+  time, so that memory grows with its rows alone. A table whose rows or
+  fleet reach a large mean does all of that: at a product of 1e12 with
+  11 rows and a fleet of 1e12, about 9 seconds.
 - At a product of 2^53 (about `9.0e15`) and beyond, a double holds the
   expected backorders, about the product, only to the nearest whole number
   or coarser, so the rows of a table there differ by less than that
@@ -297,8 +306,8 @@ without computing it.
 An upper bound on the elementary steps `backorder_table` takes at that
 precision, known without running it; its unit, one row of the recursion in
 double precision, is every model's. In doubles it is `TABLE_WORK` (250)
-for building the table and `SUMMED_ROW_WORK` (0.25) for each stock level
-whose tail probabilities it evaluates
+for building the table and `SUMMED_ROW_WORK` (0.5) for each stock level
+whose probability it evaluates
 (`logistics_optim.tails.poisson_levels_read`: its rows and the levels
 around them), and with `number_of_systems` N as much again for the levels
 N above its rows, and `AVAILABILITY_ROW_WORK` (0.5) for each row's

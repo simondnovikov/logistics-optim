@@ -50,7 +50,17 @@ def model_1(p: BaseModel) -> list[Variant]:
         ("pipeline mean 100k", p.model_copy(update={"max_stock_level": 110_000, "arrival_rate": 10_000.0}), False),
         ("pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "arrival_rate": 1e16}), False),
         # rows up to the mean, summed from the left tail, from about 39 standard deviations below it
-        ("pipeline mean 1e6, rows to the mean", p.model_copy(update={"max_stock_level": 1_000_000, "arrival_rate": 1e5}), False),
+        (
+            "pipeline mean 1e6, rows to the mean",
+            p.model_copy(update={"max_stock_level": 1_000_000, "arrival_rate": 1e5, "number_of_systems": None}),
+            False,
+        ),
+        # a short table whose fleet reaches the mean: the left sums over 39 standard deviations for 11 rows
+        (
+            "pipeline mean 1e10, fleet at the mean",
+            p.model_copy(update={"max_stock_level": 10, "arrival_rate": 1e9, "number_of_systems": 10**10}),
+            False,
+        ),
         ("raised precision", p.model_copy(update={"max_stock_level": 30_000}), True),
         ("raised precision, pipeline mean 3,000", p.model_copy(update={"max_stock_level": 4_000, "arrival_rate": 300.0}), True),
         # each exp of a logarithm near -1e17 takes about twice as long
@@ -684,7 +694,7 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
     work = spec.work(params.model_copy(update=update))
 
     assert time.perf_counter() - start < 0.1
-    # a stock level of a table in doubles is a quarter of a unit
+    # a stock level of a table in doubles is half a unit
     assert work >= 1e199 and not math.isnan(work)
 
 

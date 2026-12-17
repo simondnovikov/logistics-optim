@@ -54,24 +54,25 @@ bases on a loaded machine, a unit taking about 2.5; the test allows 7; so a call
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model. Measured for version 0.25.0, on a machine
 where a unit took about 1 to 1.5 microseconds (so these ratios are about
-twice what they would be at 2.5 microseconds a unit), it is about 1.5 to 10
-times for Model 1 (the most for tables in doubles, counted at a quarter of
-a unit a stock level where one takes about a tenth; about 1.5 to 2.3 in
-decimals), about 1.3 to 10 times for Model 2, about 2.4 to 5.5 times for
-Model 3, up to about 90 times for Model 4 (3.8 to 11 on its timing inputs,
-49 at raised precision with a fleet of 500, where a negative binomial
-table's decimal continuation is counted at the cost of a Poisson one, and
-90 on one built to leave residue in Model 1's tables, which they no longer
-leave, so that its run stops far short of the steps counted), about 3.9 to
-16 times for Model 9 (the most for deep items at raised precision), and for
-Model 5 about 3.7 to 13 times on its timing inputs, where its `work`
-computes those two steps (usually taking under a quarter of the run, at
-worst about all of it), and 180 and 380 times on the two timing inputs
-where it does not (the availability's cost is counted at every point Step
-3 could reach, and one of them was built to leave residue). It is about
-2.9 to 4.1 times for Model 6, about 2.7 to 6.4 times for Model 7, and about
-1.2 to 16 times for Model 8 (the most with few slots empty on many
-subtypes at raised precision). It is `inf` for an input too
+twice what they would be at 2.5 microseconds a unit), it is about 1.4 to 23
+times for Model 1 (the most for tables in doubles, counted at half a unit a
+stock level whatever it costs: rows far past the mean, which are zeros, a
+fleet that reaches a huge mean; about 1.4 to 2.2 in decimals), about 1.7 to
+10 times for Model 2, about 2.3 to 5.4 times for Model 3, up to about 83
+times for Model 4 (3.8 to 11 on its timing inputs, 49 at raised precision
+with a fleet of 500, where a negative binomial table's decimal continuation
+is counted at the cost of a Poisson one, and 83 on one built to leave
+residue in Model 1's tables, which they no longer leave, so that its run
+stops far short of the steps counted), about 3.5 to 16 times for Model 9
+(the most for deep items at raised precision), and for Model 5 about 3.5 to
+16 times on its timing inputs, where its `work` computes those two steps
+(usually taking under a quarter of the run, at worst about all of it), and
+180 and 360 times on the two timing inputs where it does not (the
+availability's cost is counted at every point Step 3 could reach, and one
+of them was built to leave residue). It is about 2.8 to 4.1 times for
+Model 6, about 2.6 to 6.4 times for Model 7, and about 1.7 to 16 times for
+Model 8 (the most with few slots empty on many subtypes at raised
+precision). It is `inf` for an input too
 large to count in a float, never NaN.
 
 Model 8's `work` bounds its `precompute` and `postcheck` as well as its
@@ -120,7 +121,7 @@ in the package itself:
   (`poisson_probabilities_beyond`);
 - `logistics_optim.tails` — a pipeline's shortage probability, expected
   backorders and their variance at every stock level from their
-  definitions, summed from its tail probabilities, in doubles
+  definitions, summed from its probabilities, in doubles
   (`poisson_backorder_moments`, `backorder_moments`), and the share of
   systems up from them (`share_up`);
 - `logistics_optim.input_paths` — alternative ways of giving one quantity;

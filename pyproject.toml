@@ -12,7 +12,6 @@ dependencies = [
     "pandas>=2.2,<3",
     "pandas-stubs>=2.2,<3",
     "pydantic>=2.13.4",
-    "scipy>=1.15",
 ]
 
 [build-system]

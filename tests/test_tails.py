@@ -18,6 +18,7 @@ from logistics_optim.models.single_base_single_lru.compute import (
     tables_work,
     work,
 )
+from logistics_optim.poisson import log_poisson
 from logistics_optim.tails import (
     poisson_backorder_moments,
     poisson_levels_read,
@@ -60,19 +61,64 @@ def test_every_row_keeps_its_relative_precision_up_to_the_default_horizon(mean):
 
     moments = poisson_backorder_moments(mean, 0, top + 1)
 
-    for got, column in zip(moments[:3], expected, strict=True):
+    for got, column in zip(moments[1:4], expected, strict=True):
         assert worst_relative(got, column) < 1e-13
 
 
-def test_rows_twelve_standard_deviations_out_keep_all_but_a_few_digits():
-    # SciPy's incomplete gamma function gives about 7e-13 there; the recursions in doubles have no digit left
+def test_rows_far_past_the_default_horizon_keep_their_relative_precision():
+    # twelve standard deviations out: the recursions in doubles have no digit left there
     mean, top = 300.0, 600
     expected = reference(mean, top)
 
     moments = poisson_backorder_moments(mean, 0, top + 1)
 
-    for got, column in zip(moments[:3], expected, strict=True):
-        assert worst_relative(got, column) < 1e-12
+    for got, column in zip(moments[1:4], expected, strict=True):
+        assert worst_relative(got, column) < 1e-13
+
+
+def log_factorial(k: int) -> Decimal:
+    """log(k!) for a large k in the active context, by Stirling's series."""
+    n = Decimal(k)
+    pi = Decimal("3.14159265358979323846264338327950288419716939937510")
+    return (n + Decimal("0.5")) * n.ln() - n + (2 * pi).ln() / 2 + 1 / (12 * n) - 1 / (360 * n**3) + 1 / (1260 * n**5)
+
+
+def shortage_by_terms(mean: float, s: int) -> float:
+    """P(X > s) summed term by term in 40 digits, from P(X = s + 1) by the ratio mean / k."""
+    with localcontext() as context:
+        context.prec = 40
+        m, k = Decimal(mean), s + 1
+        term = (k * m.ln() - m - log_factorial(k)).exp()
+        total = Decimal(0)
+        while term > total * Decimal("1e-40"):
+            total += term
+            k += 1
+            term = term * m / k
+        return float(total)
+
+
+@pytest.mark.parametrize("mean", [1e6, 1e7, 1e8])
+@pytest.mark.parametrize("z", [0.5, 4.75, 9.0])
+def test_a_large_mean_keeps_its_tail_where_an_incomplete_gamma_function_loses_it(mean, z):
+    # SciPy's pdtrc, a regularized incomplete gamma function, was off by 7.5e-6 at a mean of 1e6 and
+    # by 36% at 1e8, from about 4.5 standard deviations above the mean
+    s = math.floor(mean + z * math.sqrt(mean))
+
+    (r,) = poisson_backorder_moments(mean, s, s + 1).r
+
+    assert r == pytest.approx(shortage_by_terms(mean, s), rel=1e-14)
+
+
+@pytest.mark.parametrize("mean", [0.5, 20.0, 3000.0])
+def test_the_values_do_not_depend_on_how_many_levels_are_held_at_once(monkeypatch, mean):
+    top = default_max_stock_level(mean) + 40
+    whole = poisson_backorder_moments(mean, 0, top + 1)
+    monkeypatch.setattr(tails, "CHUNK", 7)
+
+    chunked = poisson_backorder_moments(mean, 0, top + 1)
+
+    for got, expected in zip(chunked, whole, strict=True):
+        np.testing.assert_allclose(got, expected, rtol=1e-13, atol=0.0)
 
 
 @pytest.mark.parametrize("mean", [0.0, 0.3, 7.5, 64.0, 1e4])
@@ -89,12 +135,12 @@ def test_a_run_of_levels_has_the_values_of_the_whole_table(mean, start, stop):
 def test_a_mean_of_zero_has_nothing_in_its_pipeline():
     moments = poisson_backorder_moments(0.0, 0, 4)
 
-    assert [column.tolist() for column in moments[:3]] == [[0.0] * 4] * 3
+    assert [column.tolist() for column in moments[1:4]] == [[0.0] * 4] * 3
 
 
 @pytest.mark.parametrize("mean", [2.0**53, 1e16, 1e100, 1e300])
 def test_rows_far_below_a_huge_mean_have_every_unit_in_the_pipeline(mean):
-    r, ebo, vbo, _ = poisson_backorder_moments(mean, 0, 3)
+    _, r, ebo, vbo, *_ = poisson_backorder_moments(mean, 0, 3)
 
     assert r.tolist() == [1.0] * 3
     assert ebo.tolist() == [mean, mean - 1, mean - 2]
@@ -104,7 +150,7 @@ def test_rows_far_below_a_huge_mean_have_every_unit_in_the_pipeline(mean):
 def test_rows_far_above_the_mean_are_zero_without_counting_up_to_them():
     moments = poisson_backorder_moments(3.0, 10**155, 10**155 + 5)
 
-    assert [column.tolist() for column in moments[:3]] == [[0.0] * 5] * 3
+    assert [column.tolist() for column in moments[1:4]] == [[0.0] * 5] * 3
 
 
 def systems_up(mean: float, stock: int, fleet: int) -> float:
@@ -145,22 +191,17 @@ def test_share_up_stays_a_share_where_the_backorders_are_hundreds_of_systems():
 
 @pytest.mark.parametrize("mean", [0.0, 0.5, 20.0, 1e4, 1e16])
 @pytest.mark.parametrize(("start", "stop"), [(0, 30), (0, 12_000), (25, 40), (9_000, 9_100), (20_000, 20_010)])
-def test_levels_read_counts_every_level_the_tail_functions_are_evaluated_at(monkeypatch, mean, start, stop):
-    read = {"pdtr": 0, "pdtrc": 0}
+def test_levels_read_counts_every_level_whose_probability_is_evaluated(monkeypatch, mean, start, stop):
+    read = []
 
-    def counted(name, function):
-        def call(k, m):
-            read[name] += len(k)
-            return function(k, m)
+    def counted(mean, first, end):
+        read.append(end - first)
+        return log_poisson(mean, first, end)
 
-        return call
-
-    monkeypatch.setattr(tails, "pdtr", counted("pdtr", tails.pdtr))
-    monkeypatch.setattr(tails, "pdtrc", counted("pdtrc", tails.pdtrc))
+    monkeypatch.setattr(tails, "log_poisson", counted)
     poisson_backorder_moments(mean, start, stop)
 
-    # the left sums evaluate both tail functions at their levels, the right ones P(X > s) alone
-    assert read["pdtr"] <= read["pdtrc"] <= poisson_levels_read(mean, start, stop)
+    assert sum(read) <= poisson_levels_read(mean, start, stop)
 
 
 def model_1(name: str, rate: float, time: float, cost: float, top: int, fleet: int | None = None) -> SingleBaseSingleLRUInput:

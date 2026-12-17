@@ -12,7 +12,6 @@ from collections.abc import Callable, Iterable
 from decimal import Decimal, localcontext
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 from ...availability import (
@@ -178,8 +177,9 @@ def postcheck(
         return [Check("postcheck", params.item_name, finding, decision, "warning") for finding in findings]
     if params.max_stock_level > default_max_stock_level(lam_t):
         decision = (
-            "This is rounding residue of double-precision arithmetic. Computing this model at raised precision "
-            f"({DECIMAL_DIGITS} digits) removes it up to stock level {default_max_stock_level(lam_t)}; {beyond}."
+            "This is rounding residue of double-precision arithmetic. Up to stock level "
+            f"{default_max_stock_level(lam_t)}, computing this model at raised precision ({DECIMAL_DIGITS} digits) "
+            f"removes it; beyond it, doubles are the more precise of the two: {beyond}."
         )
     else:
         decision = (
@@ -208,11 +208,11 @@ TABLE_WORK = 250.0
 # probability exponentiated from its logarithm too
 AVAILABILITY_ROW_WORK = {False: 0.5, True: 2.0}
 CONTINUED_ROW_WORK = {False: 0.25, True: 27.0}
-# and a stock level of this table in doubles, where the tail functions and
-# the sums over them take about a tenth of a row of the recursion, and a copy
+# and a stock level of this table in doubles, whose probability and the sums
+# over it take about a third of a row of the recursion, and a copy
 # of a table for an item of the same pipeline (`backorder_tables`) and each of
 # its rows
-SUMMED_ROW_WORK = 0.25
+SUMMED_ROW_WORK = 0.5
 TABLE_COPY_WORK = 100.0
 COPY_ROW_WORK = 0.1
 
@@ -366,13 +366,13 @@ def tables_work(inputs: Iterable[SingleBaseSingleLRUInput], *, raised_precision:
 
 
 def _double_columns(lam_t: float, s_max: int, fleet: int | None) -> list:
-    """The table's columns in doubles: P(X = s) from its logarithm, R, EBO
-    and VBO from their definitions (`logistics_optim.tails`), and with a
+    """The table's columns in doubles: P(X = s) from its logarithm
+    (`log_poisson`), R, EBO and VBO from their definitions
+    (`logistics_optim.tails`), and with a
     fleet of N, EBO at the levels past the table that the availability
     reads, from the same definitions."""
-    p = np.exp(log_probabilities(lam_t, s_max))
     moments = poisson_backorder_moments(lam_t, 0, s_max + 1)
-    columns = [p, moments.r, 1 - moments.r, moments.ebo, moments.vbo]
+    columns = [moments.p, moments.r, moments.at_most, moments.ebo, moments.vbo]
     if fleet:
         beyond = poisson_backorder_moments(lam_t, max(s_max + 1, fleet), s_max + fleet + 1)
         columns.append(share_up(moments, beyond, fleet))

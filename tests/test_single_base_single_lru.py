@@ -102,9 +102,8 @@ def test_table_in_doubles_matches_the_recursion_in_high_precision(lam_t, s_max):
     expected = paper_recursion(lam_t, s_max)
 
     for column in expected.columns:
-        # every row within its own size, however far past the mean: SciPy's tail functions lose a few
-        # digits at twelve standard deviations (7e-13 at a product of 300), and entries below 1e-300
-        # lose them to the double's own range
+        # every row within its own size, however far past the mean; entries below 1e-300 lose digits to
+        # the double's own range
         assert table[column].to_numpy() == pytest.approx(expected[column].to_numpy(), rel=1e-12, abs=1e-300), column
 
 
@@ -304,7 +303,8 @@ def test_postcheck_beyond_the_default_horizon_promises_only_what_raised_precisio
     raised = postcheck(params, backorder_table(params, raised_precision=True), raised_precision=True)
 
     assert doubles and all(check.suggests_raised_precision for check in doubles)
-    assert all(f"removes it up to stock level {default_max_stock_level(20.0)}" in check.decision for check in doubles)
+    assert all(f"Up to stock level {default_max_stock_level(20.0)}, computing" in check.decision for check in doubles)
+    assert all("beyond it, doubles are the more precise of the two" in check.decision for check in doubles)
     # the recursion's residue far beyond the mean, which the definitions in doubles resolve
     assert raised and all(check.level == "warning" and not check.suggests_raised_precision for check in raised)
     assert all("Computed without raised precision, every row is summed" in check.decision for check in raised)
