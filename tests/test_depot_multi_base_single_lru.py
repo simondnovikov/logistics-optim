@@ -709,6 +709,24 @@ def test_a_small_pipeline_keeps_its_relative_precision_where_the_ratio_is_next_t
     assert doubles == pytest.approx(raised, rel=1e-13, abs=0)
 
 
+def test_raised_precision_agrees_with_doubles_at_a_deep_depot_stock():
+    # V - 1 falls to about 1e-60 there, where 1 + (V - 1) holds none of it
+    params = small(cost_cap=50.0).model_copy(
+        update={
+            "bases": [Base(base_name="a", arrival_rate=1.0)],
+            "mean_repair_time": 1.0,
+            "transport_time_base_to_depot": 0.0,
+            "transport_time_depot_to_base": 2.0,
+        }
+    )
+
+    for depot_stock in (3, 25, 39):
+        doubles = fixed_depot_solutions(params, depot_stock)["expected_backorders"].to_numpy()
+        raised = fixed_depot_solutions(params, depot_stock, raised_precision=True)["expected_backorders"].to_numpy()
+        # beyond about 1e-30 the decimals' recursions lose their digits
+        assert raised == pytest.approx(doubles, rel=1e-12, abs=1e-40)
+
+
 def test_rates_whose_sum_is_beyond_a_double_are_refused_by_name_and_never_run():
     params = small(cost_cap=4.0).model_copy(
         update={"bases": [Base(base_name=name, arrival_rate=1.7e308) for name in ("a", "b")], "mean_repair_time": 1e-300}
@@ -717,6 +735,12 @@ def test_rates_whose_sum_is_beyond_a_double_are_refused_by_name_and_never_run():
     assert table_rows(params) == 5 and work(params) == math.inf
     with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, inf"):
         precompute(None, params)
+    # one base's own mean still finite
+    rates = [1.7e308, 8.5e307, 5.67e307]
+    mixed = small(cost_cap=4.0).model_copy(
+        update={"bases": [Base(base_name=f"b{i}", arrival_rate=rate) for i, rate in enumerate(rates)], "number_of_systems": 5}
+    )
+    assert work(mixed) == math.inf
 
 
 def test_work_of_a_few_spares_far_below_a_large_pipeline_is_the_tables_rows():

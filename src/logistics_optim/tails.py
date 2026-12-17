@@ -125,6 +125,7 @@ def negative_binomial_backorder_moments(mean: float, excess: float, start: int, 
     mean 0."""
     if excess <= 0 or mean == 0:
         return poisson_backorder_moments(mean, start, stop)
+    mean, excess = float(mean), float(excess)
     ratio = 1 + excess
     # P(X = k + 1) / P(X = k) = (mean + (V - 1) k) / (V (k + 1)) approaches (V - 1) / V from one side
     limit = excess / ratio
@@ -212,7 +213,7 @@ def levels_beyond(
     where P(X <= k) is a double. Where that and the rows are more than
     `CHUNK`, they count up to three times, as the search for the place
     doubles its probes and the sums read the levels again."""
-    if not (math.isfinite(mean) and math.isfinite(ratio)):
+    if not (math.isfinite(mean) and math.isfinite(ratio) and math.isfinite(least_mean)):
         return math.inf
     beyond = 0.0
     # both levels below the mean rise with it where they are positive; a mean just above 0 has the first at 0

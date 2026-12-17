@@ -20,6 +20,7 @@ import pandas as pd
 
 from .checks import Check, out_of_range
 from .negative_binomial import decimal_probabilities_beyond
+from .poisson import decimal_expm1, decimal_log1p
 from .tails import negative_binomial_backorder_moments, share_up
 
 # availability may fall below its bound 1 - EBO / N by this many units in the last place of 1
@@ -389,44 +390,6 @@ def _in_decimal(value: Any) -> bool:
 
 def _elementwise(function: Any, value: Any) -> Any:
     return np.frompyfunc(function, 1, 1)(value) if isinstance(value, np.ndarray) else function(value)
-
-
-# where |z| is below this, ln(1 + z) and exp(z) - 1 are summed as their series
-SERIES_BELOW = Decimal("0.01")
-
-
-def decimal_log1p(z: Decimal) -> Decimal:
-    """ln(1 + z) to the context's precision: the series z - z^2/2 + ...
-    where |z| is small, so that 1 + z does not lose z's digits."""
-    if z.is_nan() or abs(z) >= SERIES_BELOW:
-        return (1 + z).ln()
-    total = Decimal(0)
-    power = z
-    k = 1
-    while True:
-        new = total + power / k
-        if new == total:
-            return total
-        total = new
-        power *= -z
-        k += 1
-
-
-def decimal_expm1(y: Decimal) -> Decimal:
-    """exp(y) - 1 to the context's precision: the series y + y^2/2! + ...
-    where |y| is small, so that exp(y) does not round to 1."""
-    if y.is_nan() or abs(y) >= SERIES_BELOW:
-        return y.exp() - 1
-    total = Decimal(0)
-    term = y
-    k = 1
-    while True:
-        new = total + term
-        if new == total:
-            return total
-        total = new
-        k += 1
-        term = term * y / k
 
 
 def log_aircraft_availability(

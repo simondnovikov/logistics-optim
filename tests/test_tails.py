@@ -398,6 +398,11 @@ def test_a_table_far_below_every_mean_reads_nothing_beyond_its_rows():
     assert levels_beyond(1e8, 3.0, 11) > 1e5
 
 
+@pytest.mark.parametrize("least_mean", [math.inf, math.nan])
+def test_levels_beyond_is_infinite_where_the_least_mean_is_no_number(least_mean):
+    assert levels_beyond(5.0, 2.0, 11, least_mean=least_mean) == math.inf
+
+
 @pytest.mark.parametrize(("mean", "excess"), [*NEGATIVE_BINOMIALS, (3000.0, 1e-4), (3000.0, 0.5)])
 def test_the_logarithm_of_at_most_keeps_its_precision_at_both_ends(mean, excess):
     top = math.floor(mean + 8 * math.sqrt(mean * (1 + excess)) + 5)

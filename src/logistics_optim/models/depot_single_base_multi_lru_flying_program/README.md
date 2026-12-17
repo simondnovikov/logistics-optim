@@ -169,9 +169,9 @@ is taken:
 - as negative binomial under `vari-metric` when the depot holds stock:
   Model 3's `negative_binomial_table`;
 - as Poisson again where the depot's backorder variance does not come out
-  above its mean although it holds stock: only rounding of two nearly equal
-  values gives that, and the two distributions then differ by no more than
-  the tables' own rounding;
+  above its mean although it holds stock: only rounding of two
+  nearly equal values gives that. It takes a depot pipeline of a tiny fraction of a unit,
+  and the backorders it misstates are then far below any that matter;
 - as empty (Model 3's `empty_pipeline_table`) where the mean is not
   positive.
 

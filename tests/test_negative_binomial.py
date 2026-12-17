@@ -11,7 +11,7 @@ from logistics_optim.negative_binomial import (
     decimal_probabilities_beyond,
     log_negative_binomial,
 )
-from logistics_optim.poisson import log_poisson
+from logistics_optim.poisson import decimal_log_poisson, log_poisson
 
 # means and excesses V - 1: next to 0 and beyond what a ratio holds next to 1, a pipeline of few units, a large
 # one, and one whose mean is far out in its right tail
@@ -31,8 +31,11 @@ def by_recursion(mean: float, excess: float, stop: int) -> list[Decimal]:
 def test_the_logarithms_are_those_of_the_source_recursion(mean, excess):
     stop = int(mean + 12 * math.sqrt(mean * (1 + excess)) + 30)
     with localcontext() as context:
-        context.prec = 60
+        # enough for 1 + excess to hold the smallest excess here
+        context.prec = 110
         expected = [p.ln() for p in by_recursion(mean, excess, stop)]
+    with localcontext() as context:
+        context.prec = 60
         decimals = decimal_log_negative_binomial(Decimal(mean), Decimal(excess), stop)
         assert max(abs(got - log) for got, log in zip(decimals, expected, strict=True)) < Decimal("1e-50")
 
@@ -48,6 +51,23 @@ def test_a_run_of_levels_has_the_values_of_the_whole():
 
     for start, stop in [(0, 1), (1, 2), (3, 30), (150, 200)]:
         np.testing.assert_array_equal(log_negative_binomial(40.0, 1.5, start, stop), whole[start:stop])
+
+
+@pytest.mark.parametrize("excess", ["1e-20", "1e-40", "1e-48", "1e-60", "1e-200"])
+def test_a_vanishing_excess_keeps_the_decimals_next_to_the_poisson(excess):
+    # ln(1 + excess) in 50 digits is 0 from an excess of 1e-50 and nearly all rounding before: P(X = 0) was 1
+    with localcontext() as context:
+        context.prec = 50
+        near = decimal_log_negative_binomial(Decimal(3), Decimal(excess), 60)
+        poisson = decimal_log_poisson(Decimal(3), 60)
+        assert max(abs(a - b) for a, b in zip(near, poisson, strict=True)) < 3000 * Decimal(excess) + Decimal("1e-45")
+
+
+def test_a_numpy_scalar_whose_division_overflows_gives_no_warning():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        logs = log_negative_binomial(np.float64(3.0), np.float64(1e-310), 0, 30)
+    assert logs == pytest.approx(log_poisson(3.0, 0, 30), rel=1e-14)
 
 
 @pytest.mark.parametrize("excess", [0.0, -1e-16, -0.5])

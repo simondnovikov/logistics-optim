@@ -285,6 +285,22 @@ def test_a_pooled_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised
         precompute(None, pooled, raised_precision=True)
 
 
+@pytest.mark.parametrize("bounds_reversed", [False, True])
+def test_postcheck_records_the_rows_whose_pipelines_were_taken_as_empty(bounds_reversed):
+    params = small(lateral_supply_time=0.0).model_copy(update={"transport_time_depot_to_base": 0.0})
+    table = analytic_lateral_curve(params)
+    table.loc[8, "depot_expected_backorders"] = 0.0
+    if bounds_reversed:
+        table.loc[3, "expected_backorders_pooled"] = table.loc[3, "expected_backorders_without_laterals"] * 1.01
+
+    checks = postcheck(params, table)
+
+    (empty,) = [check for check in checks if "taken as empty" in check.finding]
+    assert empty.level == "info" and not empty.suggests_raised_precision
+    in_range = [check for check in checks if check.finding.startswith("Every value")]
+    assert len(in_range) == (0 if bounds_reversed else 1)
+
+
 def test_postcheck_flags_a_lower_bound_above_the_upper_one():
     params = small()
     table = analytic_lateral_curve(params)

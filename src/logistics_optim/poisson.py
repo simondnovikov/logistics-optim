@@ -160,6 +160,44 @@ def decimal_log_ratio(k: int | Decimal) -> Decimal:
         total = new
 
 
+# where |z| is below this, ln(1 + z) and exp(z) - 1 are summed as their series
+SERIES_BELOW = Decimal("0.01")
+
+
+def decimal_log1p(z: Decimal) -> Decimal:
+    """ln(1 + z) to the context's precision: the series z - z^2/2 + ...
+    where |z| is small, so that 1 + z does not lose z's digits."""
+    if z.is_nan() or abs(z) >= SERIES_BELOW:
+        return (1 + z).ln()
+    total = Decimal(0)
+    power = z
+    k = 1
+    while True:
+        new = total + power / k
+        if new == total:
+            return total
+        total = new
+        power *= -z
+        k += 1
+
+
+def decimal_expm1(y: Decimal) -> Decimal:
+    """exp(y) - 1 to the context's precision: the series y + y^2/2! + ...
+    where |y| is small, so that exp(y) does not round to 1."""
+    if y.is_nan() or abs(y) >= SERIES_BELOW:
+        return y.exp() - 1
+    total = Decimal(0)
+    term = y
+    k = 1
+    while True:
+        new = total + term
+        if new == total:
+            return total
+        total = new
+        k += 1
+        term = term * y / k
+
+
 def _decimal_log(mean: Decimal) -> Decimal:
     return mean.ln() if mean > 0 else Decimal("-Infinity")
 

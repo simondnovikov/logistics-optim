@@ -685,6 +685,33 @@ def test_base_pipelines_with_no_mean_are_empty_and_flagged(raised_precision):
     assert check.finding.startswith(f"The bases' pipelines have no positive mean in 1 of {len(curve)} rows")
 
 
+@pytest.mark.parametrize("cost_cap", [2.0, 8.0, 40.0])
+@pytest.mark.parametrize("to_base", [0.0, 0.5])
+def test_the_least_means_work_counts_with_hold_at_every_solution(cost_cap, to_base):
+    params = small(cost_cap=cost_cap, to_base=to_base, repair_time=8.0)
+    least = compute._least_means(params)
+    step_2 = depot_solutions(params)
+
+    depot_means = 1.5 * (0.5 + 8.0) + step_2["sru_expected_backorders"]
+    base_means = {name: rate * (to_base + step_2["depot_expected_backorders"] / 1.5) for name, rate in (("n", 1.0), ("s", 0.5))}
+
+    assert (depot_means >= least["depot"] * (1 - 1e-12)).all()
+    for name, means in base_means.items():
+        assert (means >= least[name] * (1 - 1e-12)).all()
+    if cost_cap == 2.0:
+        # with two spares the bases still wait for nearly all the depot repairs
+        assert least["n"] > 0.5 * base_means["n"].max()
+
+
+def test_rates_whose_sum_is_beyond_a_double_are_refused_by_name():
+    params = small(cost_cap=4.0).model_copy(
+        update={"bases": [Base(base_name=name, arrival_rate=1.7e308, unit_cost=1.0) for name in ("n", "s")]}
+    )
+
+    with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, inf"):
+        precompute(None, params)
+
+
 def test_with_no_transport_or_repair_time_the_pipelines_hold_only_backorders():
     params = small(repair_time=0.0, to_depot=0.0, to_base=0.0)
 

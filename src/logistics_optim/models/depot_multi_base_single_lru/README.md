@@ -171,9 +171,9 @@ table, computed once, each with its own name:
 - Negative binomial (`negative_binomial_table`) under `vari-metric` when
   the depot holds stock.
 - Poisson again, the negative binomial's limit, where the depot's backorder
-  variance does not come out above its mean although it holds stock: only
-  rounding of two nearly equal values gives that, and the two distributions
-  then differ by no more than the tables' own rounding.
+  variance does not come out above its mean although it holds stock: only rounding of two
+  nearly equal values gives that. It takes a depot pipeline of a tiny fraction of a unit,
+  and the backorders it misstates are then far below any that matter.
 - Empty (`empty_pipeline_table`) where the pipeline mean is not positive:
   no transport time from the depot, and the depot's expected backorders at
   or below zero in the arithmetic used (`postcheck` reports it).
@@ -290,7 +290,10 @@ no stock at the depot.
 
 - In doubles every row of every table is summed from its definition
   (`logistics_optim.tails`), which keeps its relative precision at any mean
-  and any stock: on the example every row of `expected_backorders` is
+  and any stock, but for the depot's variance less its mean, the difference
+  of two nearly equal doubles where the depot's pipeline is far below a unit
+  (at a mean of 1e-4 the bases' expected backorders are then within about
+  `4e-13`, at 1e-8 within `1e-9`): on the example every row of `expected_backorders` is
   within about `1e-14` of its own size, down to the last, `6e-16`, and
   none is negative.
 - With `raised_precision=True` the computation runs in 50-digit decimal

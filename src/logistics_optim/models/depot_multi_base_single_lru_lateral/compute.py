@@ -16,6 +16,7 @@ import pandas as pd
 
 from ...availability import (
     below_zero_checks,
+    in_range_check,
     insert_availability,
     pooled_units_checks,
     single_lru_availability,
@@ -428,5 +429,6 @@ def postcheck(
             decision,
             "warning",
         )
-        checks = [check for check in checks if check.level == "warning"] + [reversal]
+        in_range = in_range_check(table, "all")
+        checks = [check for check in checks if check != in_range] + [reversal]
     return checks

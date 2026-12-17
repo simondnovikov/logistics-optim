@@ -30,6 +30,7 @@ import numpy as np
 from .poisson import (
     _HALF_LOG_TWO_PI,
     _stirlerr,
+    decimal_log1p,
     decimal_log_poisson,
     decimal_log_ratio,
     log_poisson,
@@ -66,8 +67,11 @@ def _deviance(x: np.ndarray, m: np.ndarray, difference: np.ndarray) -> np.ndarra
         total = total + term / (2 * j + 1)
     if near.all():
         return total
-    # two logarithms: x / m can be below the range of a double
-    return np.where(near, total, x * (np.log(x) - np.log(m)) - difference)
+    with np.errstate(under="ignore"):
+        share = x / m
+    # x / m can be below the range of a double, where two logarithms cost a digit instead
+    log_share = np.where(share > 1e-300, np.log(np.maximum(share, 1e-300)), np.log(x) - np.log(m))
+    return np.where(near, total, x * log_share - difference)
 
 
 # n = mean / (V - 1) is held to this range: 0 and infinity have no logarithm,
@@ -82,6 +86,8 @@ def log_negative_binomial(mean: float, excess: float, start: int, stop: int) -> 
     or the mean 0."""
     if excess <= 0 or mean == 0:
         return log_poisson(mean, start, stop)
+    # a numpy scalar's division would warn where it overflows
+    mean, excess = float(mean), float(excess)
     ratio = 1 + excess
     k = np.arange(start, stop, dtype=float)
     positive = np.maximum(k, 1.0)
@@ -125,7 +131,8 @@ def decimal_log_negative_binomial(mean: Decimal, excess: Decimal, stop: int) -> 
     `decimal_log_poisson` where the excess is at most 0 or the mean 0."""
     if excess <= 0 or mean == 0:
         return decimal_log_poisson(mean, stop)
-    values = [-mean * (1 + excess).ln() / excess] * stop
+    # not ln(1 + excess): 50 digits of 1 + excess hold few or none of a small excess's
+    values = [-mean * decimal_log1p(excess) / excess] * stop
     for k, step in zip(range(1, stop), _decimal_log_steps(mean, excess, 0), strict=False):
         values[k] = values[k - 1] + step
     return values

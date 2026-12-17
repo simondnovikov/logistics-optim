@@ -194,8 +194,9 @@ summed backorders. The distribution:
   `vari-metric` when an SRU is stocked.
 - Poisson again, the negative binomial's limit, where the SRUs' backorder
   variance does not come out above their mean although an SRU is stocked:
-  only rounding of two nearly equal values gives that, and the two
-  distributions then differ by no more than the tables' own rounding. The
+  only rounding of two
+  nearly equal values gives that. It takes SRU pipelines of a tiny fraction of a unit,
+  and the backorders it misstates are then far below any that matter. The
   variance-to-mean ratio less 1 is formed from the SRUs' values alone, so
   that a great many LRUs in repair do not round it away.
 - Empty (Model 3's `empty_pipeline_table`) where the mean divided by the
@@ -283,7 +284,8 @@ each SRU's.
 
 - In doubles every row of every table is summed from its definition
   (`logistics_optim.tails`), which keeps its relative precision at any mean
-  and any stock: on the example every row is within about `1e-14` of its
+  and any stock, but for the SRUs' variance less their mean, as Model 3's
+  for its depot: on the example every row is within about `1e-14` of its
   own size, and with the default `cost_cap`, whose SRU stocks go far
   beyond their pipelines, no value is negative.
 - With `raised_precision=True` the computation runs in 50-digit decimal
