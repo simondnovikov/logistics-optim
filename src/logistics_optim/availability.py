@@ -19,7 +19,10 @@ import numpy as np
 import pandas as pd
 
 from .checks import Check, out_of_range
-from .negative_binomial import decimal_probabilities_beyond
+from .negative_binomial import (
+    decimal_log_negative_binomial,
+    decimal_probabilities_beyond,
+)
 from .poisson import decimal_expm1, decimal_log1p
 from .tails import negative_binomial_backorder_moments, share_up
 
@@ -202,12 +205,16 @@ def decimal_fleet_systems_down(
     keeping only the values read (`expected_backorders_beyond`), so memory
     does not grow with N. With several, each site's P(X = k) is continued
     to its largest stock + N - 1 for the convolution, a value per level and
-    no table rows."""
+    no table rows. The probabilities are carried as logarithms up to the
+    convolution, which multiplies them: each is exponentiated once, not once
+    per product, which takes many times as long for the same digits."""
     levels, tops = _largest_stock(stock, tables)
 
     def beyond(name: str, count: int) -> Iterable[Decimal]:
-        p = tables[name]["p"]
-        return decimal_probabilities_beyond(*distributions[name], p.iloc[-1].ln(), len(p) - 1, count)
+        # the logarithm the last row's p was exponentiated from, not the logarithm of p
+        rows = len(tables[name])
+        log_last = decimal_log_negative_binomial(*distributions[name], rows)[-1]
+        return decimal_probabilities_beyond(*distributions[name], log_last, rows - 1, count)
 
     if len(tables) == 1:
         ((name, table),) = tables.items()

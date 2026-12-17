@@ -455,6 +455,9 @@ def model_7(p: BaseModel) -> list[Variant]:
         ("no spares, a square box", p.model_copy(update={"number_of_systems": 30, "max_stock_level": 0, "max_base_channels": 30, "max_depot_channels": 60}), False),
         ("raised precision", p.model_copy(update={"max_stock_level": 12, "max_base_channels": 6, "max_depot_channels": 12}), True),
         ("raised precision, 200 systems", p.model_copy(update={"number_of_systems": 200, "max_stock_level": 4, "max_base_channels": 3, "max_depot_channels": 3}), True),
+        # few products per factor: the exponentials dominate, kept (a square box) or beyond KEPT_FACTORS
+        ("raised precision, no spares, a square box", p.model_copy(update={"number_of_systems": 30, "max_stock_level": 0, "max_base_channels": 30, "max_depot_channels": 30}), True),
+        ("raised precision, 1000 systems, 110 base channels", p.model_copy(update={"number_of_systems": 1000, "max_stock_level": 0, "max_base_channels": 110, "max_depot_channels": 2}), True),
     ]
 
 
