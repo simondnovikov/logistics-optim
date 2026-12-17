@@ -258,9 +258,9 @@ VARIANCE_TOLERANCE = 1e-12
 
 
 def variance_below_mean(variance: pd.Series, mean: pd.Series) -> pd.Series:
-    """Where a backorder variance is below its mean by more than rounding,
-    which the source's analysis rules out."""
-    return variance < mean - VARIANCE_TOLERANCE * mean.abs()
+    """Where a backorder variance, not itself below zero, is below its mean
+    by more than rounding, which the source's analysis rules out."""
+    return (variance >= 0) & (variance < mean - VARIANCE_TOLERANCE * mean.abs())
 
 
 def postcheck_findings(

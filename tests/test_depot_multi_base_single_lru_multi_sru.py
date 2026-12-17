@@ -2,6 +2,7 @@ import itertools
 import math
 import tracemalloc
 from decimal import Decimal
+from functools import partial
 
 import pandas as pd
 import pytest
@@ -501,7 +502,7 @@ def test_precompute_records_every_path_double_precision_and_metric():
         "No unit_cost was given for this base.",
         "The item's unit_cost, 100, is used.",
     )
-    assert checks[5].finding.startswith("The mean number of units in every pipeline is at most 500 (the largest, depot's")
+    assert checks[5].finding.startswith("The largest mean number of units in a pipeline is ")
     assert checks[6].finding == "The approximation is metric, the only one the source gives for this model."
     assert precompute(None, small(), raised_precision=True)[0].finding == "Raised precision was requested."
 
@@ -535,7 +536,7 @@ def test_precompute_warns_when_the_srus_do_not_add_up_to_the_bases():
     )
 
 
-def test_a_pipeline_above_the_threshold_is_computed_in_decimals_and_warned_about_by_name():
+def test_a_large_pipeline_is_computed_in_doubles():
     params = small(cost_cap=4.0).model_copy(
         update={
             "bases": [
@@ -552,34 +553,58 @@ def test_a_pipeline_above_the_threshold_is_computed_in_decimals_and_warned_about
     checks = precompute(None, params)
     table = analytic_efficient_curve(params)
 
-    assert [check.item for check in checks if check.level == "warning"] == ["depot", "n"]
-    assert checks[0].finding.startswith("The mean number of units in its pipeline with no SRU stock is 601.8,")
-    assert checks[1].finding.startswith(
-        "The mean number of units in its pipeline with no stock at the depot or of any SRU is 601.2,"
-    )
+    assert all(check.level == "info" for check in checks)
+    assert checks[0].finding.startswith("The largest mean number of units in a pipeline is 601.8, depot's.")
     for solution, row in table.iterrows():
         assert row["expected_backorders"] == pytest.approx(direct_ebo(params, stock_of(row, params)), rel=1e-9), solution
     assert [check.level for check in postcheck(params, table)] == ["info"]
 
 
+def test_step_1_runs_in_the_arithmetic_the_precompute_records(monkeypatch):
+    # the SRUs' rates add up to 20 a day, far above the base's 0.1: the workshop's own pipeline mean is 2,000
+    params = small(cost_cap=4.0).model_copy(
+        update={
+            "bases": [Base(base_name="n", arrival_rate=0.1, unit_cost=1.0)],
+            "srus": [
+                SRU(sru_name=name, arrival_rate=10.0, mean_repair_time=0.01, unit_cost=1.0) for name in ("a", "b")
+            ],
+            "mean_repair_time": 100.0,
+        }
+    )
+    arithmetic = []
+    original = compute.sru_tables
+    monkeypatch.setattr(
+        compute,
+        "sru_tables",
+        lambda *args, **keywords: (tables := original(*args, **keywords), arithmetic.append(type(tables["a"]["p"].iloc[0])))[0],
+    )
+
+    analytic_efficient_curve(params)
+    analytic_efficient_curve(params, raised_precision=True)
+
+    assert not issubclass(arithmetic[0], Decimal) and arithmetic[1] is Decimal
+
+
 @pytest.mark.parametrize(
-    "function", [analytic_efficient_curve, sru_solutions, lambda params: list(depot_curves(params)), lambda params: precompute(None, params)]
+    "function",
+    [analytic_efficient_curve, sru_solutions, lambda *a, **k: list(depot_curves(*a, **k)), partial(precompute, None)],
 )
 @pytest.mark.parametrize(("where", "name"), [("srus", "depot"), ("bases", "n")])
-def test_a_pipeline_beyond_any_arithmetic_is_refused_by_name_before_anything_is_computed(monkeypatch, function, where, name):
+def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision(monkeypatch, function, where, name):
+    if where == "srus":
+        update = {"srus": [SRU(sru_name="a", arrival_rate=1e50, mean_repair_time=4.0, unit_cost=1.0)]}
+    else:
+        update = {"transport_time_depot_to_base": 1e50}
+    params = small(cost_cap=2.0).model_copy(update=update)
+    function(params)
+
     def computed(*args, **kwargs):
         raise AssertionError("a table was computed")
 
     monkeypatch.setattr(compute, "backorder_table", computed)
     monkeypatch.setattr(compute, "sru_tables", computed)
-    if where == "srus":
-        update = {"srus": [SRU(sru_name="a", arrival_rate=1e18, mean_repair_time=4.0, unit_cost=1.0)]}
-    else:
-        update = {"transport_time_depot_to_base": 1e19}
-    params = small(cost_cap=2.0).model_copy(update=update)
-
-    with pytest.raises(ValueError, match=f"{name}: the mean number of units in its pipeline, .* beyond the range"):
-        function(params)
+    with pytest.raises(ValueError, match=f"{name}: the mean number of units in its pipeline, .* compute it without raised"):
+        function(params, raised_precision=True)
 
 
 def test_postcheck_flags_a_negative_value_and_suggests_raised_precision():

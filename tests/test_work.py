@@ -337,7 +337,7 @@ def model_9(p: BaseModel) -> list[Variant]:
             for i in range(count)
         ]
 
-    # a surge forty times the example's, its radar's pipeline above 500 units, so in decimal
+    # a surge forty times the example's, its radar's pipeline above 500 units
     surge = [period.model_copy(update={"flying_hours_per_day": period.flying_hours_per_day * 40}) for period in p.flying_program]
     cheap = [p.items[0].model_copy(update={"item_name": f"c{i}", "unit_cost": 1.0, "max_stock_level": 20}) for i in range(80)]
 
@@ -366,7 +366,7 @@ def model_9(p: BaseModel) -> list[Variant]:
         ("items 5 times as deep", p.model_copy(update={"items": items(4, 5)}), False),
         ("deep, raised precision", p.model_copy(update={"items": items(2, 6)}), True),
         (
-            "decimal, pipeline mean 520",
+            "pipeline mean 520",
             p.model_copy(
                 update={
                     "flying_program": surge,
@@ -397,9 +397,9 @@ def model_9(p: BaseModel) -> list[Variant]:
             p.model_copy(update={"items": shallow(20, 3), "number_of_systems": 100, "cost_cap": 1e12}),
             True,
         ),
-        # the surge's item in decimal, its shopping list's logarithms with it, at 30 values of D
+        # the surge's item, its confidences next to 0 at little stock, at 30 values of D
         (
-            "decimal, 100 deep, 30 systems",
+            "pipeline mean 520, 100 deep, 30 systems",
             p.model_copy(
                 update={
                     "flying_program": surge,
@@ -422,7 +422,7 @@ def model_6(p: BaseModel) -> list[Variant]:
         ("12 bases", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap * 1.5}), False),
         ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap * 2}), False),
         ("raised precision", p, True),
-        # the pooled system's pipeline above 500 where Model 3's are not: both bounds in decimals
+        # the pooled system's pipeline above 500 where Model 3's are not
         ("pooled above 500", p.model_copy(update={"transport_time_depot_to_base": 800.0}), False),
     ]
 

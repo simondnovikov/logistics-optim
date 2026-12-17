@@ -1,7 +1,9 @@
 import itertools
 import math
 from decimal import Context, Decimal, Inexact, localcontext
+from functools import partial
 
+import numpy as np
 import pandas as pd
 import pytest
 from e2e_helpers import write_end_to_end_outputs
@@ -20,6 +22,7 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program import (
     analytic_shopping_list,
     basket_for_availability_targets,
     check_computable,
+    compute,
     flying_hours,
     item_table,
     item_tables,
@@ -38,7 +41,7 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program.plots imp
     plot_efficient_curve,
     plot_stock_levels_by_item,
 )
-from logistics_optim.models.single_base_single_lru.compute import decimal_context
+from logistics_optim.precision import decimal_context
 from logistics_optim.registry import get_model
 from logistics_optim.tabular import TabularInputError
 
@@ -638,26 +641,69 @@ def surge(factor: float) -> DepotSingleBaseMultiLRUFlyingProgramInput:
     return one().model_copy(update={"flying_program": program, "items": [item], "cost_cap": 3.0})
 
 
-def test_a_pipeline_above_500_is_computed_in_decimal_and_recorded():
-    params = surge(20.0)  # a base pipeline of 518.4 units with no depot stock
+def test_a_large_pipeline_is_computed_in_doubles_as_at_raised_precision():
+    # a base pipeline of 2,592 units with no depot stock: Pr(pipeline <= x) is below the range of a double
+    params = surge(100.0)
     checks = precompute(None, params)
     table = analytic_shopping_list(params)
+    raised = analytic_shopping_list(params, raised_precision=True)
+    (item,) = params.items
+    columns = log_confidence_columns(params.number_of_systems)
 
-    assert sum(means_of(ONE_ITEM, params).values()) == pytest.approx(518.4)
-    assert any(check.level == "warning" and "decimal" in check.decision for check in checks)
-    assert table.loc[0, "expected_backorders"] == pytest.approx(518.4)
+    assert sum(means_of(ONE_ITEM, params).values()) == pytest.approx(2592.0)
+    assert all(check.level == "info" for check in checks)
+    assert table.loc[0, "expected_backorders"] == pytest.approx(2592.0)
     assert table["expected_systems_down"].tolist() == pytest.approx([11.0] * 4)
+    logs = item_table(params, item)[columns].to_numpy()
+    assert (logs < -2000).all() and np.isfinite(logs).all()
+    expected = item_table(params, item, raised_precision=True)[columns].to_numpy().astype(float)
+    assert logs == pytest.approx(expected, rel=1e-14)
+    # the benefits are differences of two such logarithms
+    for column in ("scaled_marginal_value", "expected_backorders"):
+        assert table[column].iloc[1:].tolist() == pytest.approx(raised[column].iloc[1:].tolist(), rel=1e-10), column
 
 
-def test_a_pipeline_beyond_decimal_range_is_refused_before_computing():
-    params = surge(1e20)
+def test_a_pipeline_beyond_the_decimals_is_refused_only_at_raised_precision():
+    params = surge(1e50)
+    check_computable(params)
+    precompute(None, params)
+    analytic_shopping_list(params)
 
-    with pytest.raises(ValueError, match="beyond the range"):
-        check_computable(params)
-    with pytest.raises(ValueError, match="beyond the range"):
-        analytic_shopping_list(params)
-    with pytest.raises(ValueError, match="beyond the range"):
-        precompute(None, params)
+    for function in (check_computable, analytic_shopping_list, partial(precompute, None)):
+        with pytest.raises(ValueError, match="lru: .* compute it without raised precision"):
+            function(params, raised_precision=True)
+
+
+def test_items_with_the_same_pipelines_share_a_table_computed_once(monkeypatch):
+    params = resolve(EXAMPLE)
+    first = params.items[0]
+    same = first.model_copy(update={"item_name": "same", "unit_cost": 3.5})
+    deeper = first.model_copy(update={"item_name": "deeper", "max_stock_level": first.max_stock_level + 1})
+    params = params.model_copy(update={"items": [first, same, deeper]})
+    computed = []
+    original = compute._item_table
+    monkeypatch.setattr(
+        compute, "_item_table", lambda p, item, *rest: (computed.append(item.item_name), original(p, item, *rest))[1]
+    )
+
+    tables = item_tables(params)
+
+    assert computed == [first.item_name, "deeper"]
+    pd.testing.assert_frame_equal(tables["same"], item_table(params, same))
+
+
+def test_confidences_next_to_1_keep_their_distance_from_it():
+    # ln(1 - x) of an x of 1e-20 and less is x itself, where ln of the rounded confidence is 0
+    params = resolve(EXAMPLE)
+    item = params.items[0].model_copy(update={"max_stock_level": 60})
+    columns = log_confidence_columns(params.number_of_systems)
+
+    logs = item_table(params, item)[columns].to_numpy()
+    expected = item_table(params, item, raised_precision=True)[columns].to_numpy()
+
+    assert -1e-40 < logs[-1, -1] < 0
+    resolved = expected.astype(float) < -1e-35
+    assert logs[resolved] == pytest.approx(expected[resolved].astype(float), rel=1e-11, abs=0)
 
 
 def test_a_pipeline_mean_beyond_a_double_is_refused_and_an_empty_one_is_0_however_long():
@@ -693,8 +739,9 @@ def test_finite_means_whose_sum_is_beyond_a_double_are_refused_naming_the_item()
     for refused in (precompute, lambda _, p: analytic_shopping_list(p)):
         with pytest.raises(ValueError, match="lru: .* beyond the range of a double"):
             refused(None, params)
-    assert math.isfinite(work(params))
-    assert raised_precision_needed(params, item)
+    assert work(params) == math.inf
+    assert not raised_precision_needed(params, item)
+    assert raised_precision_needed(params, item, raised_precision=True)
 
 
 @pytest.mark.parametrize(("nrts_share", "pipeline", "mean"), [(0.0, "base_repair", 3e8), (1e-310, "order_and_ship", 2e-302)])
@@ -721,13 +768,23 @@ def test_postcheck_reports_availability_below_zero_as_the_sources_count():
     assert table["availability"].iloc[0] == pytest.approx(1 - 11 / 10)
 
 
-def test_postcheck_reports_residue_in_doubles_and_none_at_raised_precision():
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_postcheck_finds_no_residue_in_the_example(raised_precision):
     params = resolve(EXAMPLE)
-    doubles = postcheck(params, analytic_shopping_list(params))
-    raised = postcheck(params, analytic_shopping_list(params, raised_precision=True), raised_precision=True)
+    table = analytic_shopping_list(params, raised_precision=raised_precision)
 
-    assert any(check.suggests_raised_precision for check in doubles)
-    assert [check.level for check in raised] == ["info"]
+    assert [check.level for check in postcheck(params, table, raised_precision=raised_precision)] == ["info"]
+
+
+def test_postcheck_reports_residue_in_doubles_with_raised_precision_as_the_remedy():
+    params = resolve(EXAMPLE)
+    table = analytic_shopping_list(params)
+    table.loc[5, "expected_backorders"] = -1e-15
+
+    checks = postcheck(params, table)
+
+    assert checks and all(check.level == "warning" and check.suggests_raised_precision for check in checks)
+    assert not any(check.suggests_raised_precision for check in postcheck(params, table, raised_precision=True))
 
 
 def test_postcheck_reports_availability_falling_at_a_step():

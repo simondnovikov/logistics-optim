@@ -4,6 +4,7 @@ import random
 import tracemalloc
 from decimal import Decimal
 from fractions import Fraction
+from functools import partial
 
 import pandas as pd
 import pytest
@@ -485,33 +486,90 @@ def test_precompute_records_raised_precision_on_request():
     assert (check.finding, check.level) == ("Raised precision was requested.", "info")
 
 
-def test_a_pipeline_above_the_threshold_is_computed_in_decimals_and_warned_about_by_name():
-    params = small(cost_cap=3.0).model_copy(
-        update={"bases": [Base(base_name="a", arrival_rate=150.0), Base(base_name="b", arrival_rate=0.3)]}
+def test_a_large_pipeline_is_computed_in_doubles_as_at_raised_precision():
+    # exp(-mean) is below the range of a double here: depot 750.3 * 4, base a 750 * 5 with no stock at the depot
+    params = small(cost_cap=40.0).model_copy(
+        update={
+            "bases": [Base(base_name="a", arrival_rate=750.0), Base(base_name="b", arrival_rate=0.3)],
+            "number_of_systems": 5,
+        }
     )
 
-    warnings = [check for check in precompute(None, params) if check.level == "warning"]
+    assert not compute.raised_precision_needed(params)
+    assert all(check.level == "info" for check in precompute(None, params))
     table = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
 
-    # depot: 150.3 * 4; base a: 150 * 5 with no stock at the depot
-    assert [check.item for check in warnings] == ["depot", "a"]
-    assert str(warnings[0]).startswith("depot: The mean number of units in its pipeline is 601.2, above 500.")
-    assert table.loc[0, "expected_backorders"] == pytest.approx(150.3 * 5.0)
+    assert table.loc[0, "expected_backorders"] == pytest.approx(750.3 * 5.0, rel=1e-15)
     assert (table["expected_backorders"].diff().dropna() < 0).all()
+    for column in ("expected_backorders", "availability", "depot_backorder_variance"):
+        assert table[column].tolist() == pytest.approx(raised[column].tolist(), rel=1e-13), column
 
 
-@pytest.mark.parametrize("function", [analytic_efficient_curve, lambda params: precompute(None, params)])
-def test_a_pipeline_beyond_any_arithmetic_is_refused_by_name_before_anything_is_computed(monkeypatch, function):
+@pytest.mark.parametrize("function", [analytic_efficient_curve, partial(precompute, None)])
+def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision(monkeypatch, function):
+    params = small(cost_cap=2.0).model_copy(
+        update={"bases": [Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=1e50)]}
+    )
+    function(params)
+
     def computed(*args, **kwargs):
         raise AssertionError("a table was computed")
 
     monkeypatch.setattr(compute, "backorder_table", computed)
-    params = small(cost_cap=2.0).model_copy(
-        update={"bases": [Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=1e18)]}
+    with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, .* compute it without raised"):
+        function(params, raised_precision=True)
+    infinite = params.model_copy(update={"mean_repair_time": 1e300})
+    with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, inf, is not a finite number"):
+        function(infinite)
+
+
+def test_bases_with_the_same_arrival_rate_share_a_table_computed_once(monkeypatch):
+    params = small().model_copy(
+        update={"bases": [Base(base_name=name, arrival_rate=rate) for name, rate in [("a", 0.5), ("b", 0.3), ("c", 0.5)]]}
+    )
+    depot = depot_table(params).loc[2]
+    computed = []
+    original = compute.negative_binomial_table
+    monkeypatch.setattr(
+        compute, "negative_binomial_table", lambda name, *values: (computed.append(name), original(name, *values))[1]
     )
 
-    with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, .* beyond the range"):
-        function(params)
+    tables = base_tables(params, 2, depot["expected_backorders"], depot["backorder_variance"])
+
+    assert computed == ["a", "b"]
+    pd.testing.assert_frame_equal(tables["c"].drop(columns="item"), tables["a"].drop(columns="item"))
+    assert (tables["c"]["item"] == "c").all() and (tables["a"]["item"] == "a").all()
+
+
+def test_backorders_far_down_the_curve_keep_their_relative_precision():
+    # the recursions and the running total in doubles gave negative rows from about 1e-15 down
+    params = small(cost_cap=45.0)
+
+    table = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
+
+    assert 0 < table["expected_backorders"].iloc[-1] < 1e-20
+    assert table["expected_backorders"].tolist() == pytest.approx(raised["expected_backorders"].tolist(), rel=1e-12, abs=0)
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+@pytest.mark.parametrize("to_base", [0.0, 0.5, 20.0])
+def test_the_ratio_work_counts_with_is_at_least_every_bases(to_base):
+    for rate in (0.01, 0.8, 30.0, 400.0):
+        params = small(cost_cap=3000.0).model_copy(
+            update={
+                "bases": [Base(base_name="a", arrival_rate=rate), Base(base_name="b", arrival_rate=rate / 4)],
+                "transport_time_depot_to_base": to_base,
+            }
+        )
+        depot, most = depot_table(params), compute.largest_ratios(params)
+        for depot_stock in range(0, 3000, 1 if rate < 1 else 37):
+            if depot.loc[depot_stock, "expected_backorders"] < 1e-250:
+                break
+            moments = pipeline_moments(params, *depot.loc[depot_stock, ["expected_backorders", "backorder_variance"]])
+            for base in params.bases:
+                assert moments.loc[base.base_name, "variance"] <= most[base.arrival_rate] * moments.loc[base.base_name, "mean"]
 
 
 def test_postcheck_flags_a_negative_total_and_suggests_raised_precision():
@@ -527,14 +585,17 @@ def test_postcheck_flags_a_negative_total_and_suggests_raised_precision():
     assert raised.level == "warning" and not raised.suggests_raised_precision
 
 
-def test_postcheck_flags_rows_where_the_depot_variance_is_not_above_its_mean():
+def test_postcheck_flags_rows_where_the_depot_variance_is_below_its_mean():
     params = small()
     table = analytic_efficient_curve(params)
+    # equal to its mean up to rounding: the Poisson limit is then the negative binomial itself
     table.loc[5, "depot_backorder_variance"] = table.loc[5, "depot_expected_backorders"]
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+    table.loc[5, "depot_backorder_variance"] *= 0.99
 
     (check,) = postcheck(params, table)
 
-    assert check.finding.startswith("depot_backorder_variance is not above depot_expected_backorders in 1 of 8 rows")
+    assert check.finding.startswith("depot_backorder_variance is below depot_expected_backorders in 1 of 8 rows")
     assert postcheck(params.model_copy(update={"approximation": "metric"}), table)[0].level == "info"
 
 

@@ -1,5 +1,6 @@
 import itertools
 import math
+from functools import partial
 
 import pandas as pd
 import pytest
@@ -7,6 +8,7 @@ from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
 from logistics_optim.models.single_base_multi_lru import efficient_solutions
+from logistics_optim.models.single_base_single_lru import compute as model_1_compute
 from logistics_optim.models.single_base_single_lru_multi_sru import (
     EXAMPLE,
     SRU,
@@ -424,16 +426,52 @@ def test_raised_precision_agrees_with_doubles():
     assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
 
 
-def test_raised_precision_removes_the_residue_of_deep_sru_stocks():
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_deep_sru_stocks_leave_no_residue(raised_precision):
+    # the recursions and running totals of doubles ended below zero here
     params = resolve(EXAMPLE).model_copy(update={"cost_cap": 1_500_000.0})
 
-    doubles = postcheck(params, analytic_efficient_curve(params))
-    raised = analytic_efficient_curve(params, raised_precision=True)
+    table = analytic_efficient_curve(params, raised_precision=raised_precision)
 
-    assert doubles and all(check.level == "warning" and check.suggests_raised_precision for check in doubles)
     # the example's cheapest row has more expected backorders than systems, but not more systems down
-    assert raised.loc[0, "expected_backorders"] > params.number_of_systems
-    assert [check.level for check in postcheck(params, raised, raised_precision=True)] == ["info"]
+    assert table.loc[0, "expected_backorders"] > params.number_of_systems
+    assert [check.level for check in postcheck(params, table, raised_precision=raised_precision)] == ["info"]
+
+
+def test_the_poisson_limit_of_a_ratio_that_rounds_to_one_is_no_finding():
+    # the SRU's few backorders, against 60 LRUs in repair, leave a variance-to-mean ratio of 1 as a double,
+    # although their variance is above their mean: the Poisson is then the negative binomial to the last digit
+    params = small(lru_time=200.0, cost_cap=60.0)
+
+    table = analytic_efficient_curve(params)
+
+    rounded = (table["lru_distribution"] == "poisson") & table[["stock_level_a", "stock_level_b"]].gt(0).any(axis=1)
+    assert rounded.any()
+    assert (table["sru_backorder_variance"] > table["sru_expected_backorders"])[rounded].any()
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+def test_identical_srus_share_a_table_computed_once(monkeypatch):
+    params = small().model_copy(
+        update={
+            "srus": [
+                SRU(sru_name="a", arrival_rate=0.5, mean_repair_time=2.0, unit_cost=1.0),
+                SRU(sru_name="b", arrival_rate=0.5, mean_repair_time=2.0, unit_cost=1.0),
+            ]
+        }
+    )
+    computed = []
+    original = model_1_compute.backorder_table
+    monkeypatch.setattr(
+        model_1_compute,
+        "backorder_table",
+        lambda given, **keywords: (computed.append(given.item_name), original(given, **keywords))[1],
+    )
+
+    tables = compute.sru_tables(params)
+
+    assert computed == ["a"]
+    assert tables["a"]["expected_backorders"].tolist() == tables["b"]["expected_backorders"].tolist()
 
 
 def test_precompute_records_double_precision_and_the_approximation():
@@ -447,35 +485,41 @@ def test_precompute_records_double_precision_and_the_approximation():
     assert (requested.finding, requested.level) == ("Raised precision was requested.", "info")
 
 
-def test_a_pipeline_above_the_threshold_is_computed_in_decimals_and_warned_about_by_name():
-    params = small(cost_cap=4.0).model_copy(
-        update={"srus": [SRU(sru_name="a", arrival_rate=300.0, mean_repair_time=2.0, unit_cost=1.0)]}
+def test_a_large_pipeline_is_computed_in_doubles_as_at_raised_precision():
+    # the LRU: 1,500 * (1 + 2) with no SRU stock; a: 1,500 * 2, where exp(-mean) is below the range of a double
+    params = small(cost_cap=40.0).model_copy(
+        update={
+            "srus": [SRU(sru_name="a", arrival_rate=1500.0, mean_repair_time=2.0, unit_cost=1.0)],
+            "number_of_systems": 3,
+        }
     )
 
-    warnings = [check for check in precompute(None, params) if check.level == "warning"]
+    assert all(check.level == "info" for check in precompute(None, params))
     table = analytic_efficient_curve(params)
+    raised = analytic_efficient_curve(params, raised_precision=True)
 
-    # the LRU: 300 * (1 + 2) with no SRU stock; a: 300 * 2
-    assert [check.item for check in warnings] == ["item", "a"]
-    assert str(warnings[0]).startswith("item: The mean number of units in its pipeline with no SRU stock is 900")
-    assert table.loc[0, "expected_backorders"] == pytest.approx(900.0)
+    assert table.loc[0, "expected_backorders"] == pytest.approx(4500.0, rel=1e-15)
+    for column in ("expected_backorders", "availability", "sru_backorder_variance"):
+        assert table[column].tolist() == pytest.approx(raised[column].tolist(), rel=1e-13), column
     for _, curve in table.groupby("sru_step"):
         assert (curve.sort_values("stock_level_item")["expected_backorders"].diff().dropna() < 0).all()
     assert [check.level for check in postcheck(params, table)] == ["info"]
 
 
-@pytest.mark.parametrize("function", [analytic_efficient_curve, sru_solutions, lambda params: precompute(None, params)])
-def test_a_pipeline_beyond_any_arithmetic_is_refused_by_name_before_anything_is_computed(monkeypatch, function):
+@pytest.mark.parametrize("function", [analytic_efficient_curve, sru_solutions, partial(precompute, None)])
+def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision(monkeypatch, function):
+    params = small(cost_cap=2.0).model_copy(
+        update={"srus": [SRU(sru_name="a", arrival_rate=1e50, mean_repair_time=4.0, unit_cost=1.0)]}
+    )
+    function(params)
+
     def computed(*args, **kwargs):
         raise AssertionError("a table was computed")
 
     monkeypatch.setattr(compute, "backorder_table", computed)
-    params = small(cost_cap=2.0).model_copy(
-        update={"srus": [SRU(sru_name="a", arrival_rate=1e18, mean_repair_time=4.0, unit_cost=1.0)]}
-    )
-
-    with pytest.raises(ValueError, match="item: the mean number of units in its pipeline, .* beyond the range"):
-        function(params)
+    monkeypatch.setattr(compute, "backorder_tables", computed)
+    with pytest.raises(ValueError, match="item: the mean number of units in its pipeline, .* compute it without raised"):
+        function(params, raised_precision=True)
 
 
 def test_postcheck_flags_a_negative_value_and_suggests_raised_precision():
@@ -505,14 +549,14 @@ def test_postcheck_flags_backorders_going_up_with_the_lru_stock():
     )
 
 
-def test_postcheck_flags_poisson_rows_with_sru_stock_only_under_vari_metric():
+def test_postcheck_flags_an_sru_variance_below_its_mean_only_under_vari_metric():
     params = small()
     table = analytic_efficient_curve(params)
-    table.loc[table.index[-1], "lru_distribution"] = "poisson"
+    table.loc[table.index[-1], "sru_backorder_variance"] = 0.99 * table.loc[table.index[-1], "sru_expected_backorders"]
 
     (check,) = postcheck(params, table)
 
-    assert check.finding.startswith("sru_backorder_variance is not above sru_expected_backorders in 1 of ")
+    assert check.finding.startswith("sru_backorder_variance is below sru_expected_backorders in 1 of ")
     assert postcheck(params.model_copy(update={"approximation": "metric"}), table)[0].level == "info"
 
 
