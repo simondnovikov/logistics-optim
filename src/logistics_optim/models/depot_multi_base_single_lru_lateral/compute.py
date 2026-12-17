@@ -157,10 +157,10 @@ def check_interpolation_defined(params: DepotMultiBaseSingleLRULateralInput) -> 
         )
 
 
-def interpolation_parameter(params: DepotMultiBaseSingleLRULateralInput) -> float:
-    """A, eq. 3-2: the source's regression on the order and ship time S,
-    the depot repair time R (days) and the average daily demand per base D;
-    `inf` where it is beyond a double. `ValueError` at S = 0."""
+def log_interpolation_parameter(params: DepotMultiBaseSingleLRULateralInput) -> float:
+    """log A, eq. 3-2: the source's regression on the order and ship time S,
+    the depot repair time R (days) and the average daily demand per base D,
+    in logarithms. `ValueError` at S = 0."""
     if order_and_ship_time(params) <= 0:
         raise ValueError("eq. 3-2 is not defined at an order and ship time (transport_time_depot_to_base) of 0")
     values = {
@@ -168,21 +168,31 @@ def interpolation_parameter(params: DepotMultiBaseSingleLRULateralInput) -> floa
         "depot_repair_time": depot_repair_time(params),
         "base_demand": average_base_demand(params),
     }
-    # in logarithms: a power of a ratio far from 1 is beyond a double before the product is
-    log_a = math.log(REGRESSION_CONSTANT) + math.fsum(
+    # a power of a ratio far from 1 is beyond a double before the product is
+    return math.log(REGRESSION_CONSTANT) + math.fsum(
         power * (math.log(values[name]) - math.log(scale)) for name, (scale, power) in REGRESSION_TERMS.items()
     )
-    return math.exp(log_a) if log_a < math.log(sys.float_info.max) else math.inf
+
+
+def _exp(log_value: float) -> float:
+    """exp(`log_value`), `inf` where it is beyond a double."""
+    return math.exp(log_value) if log_value < math.log(sys.float_info.max) else math.inf
+
+
+def interpolation_parameter(params: DepotMultiBaseSingleLRULateralInput) -> float:
+    """A, eq. 3-2 (`log_interpolation_parameter`); `inf` where it is beyond
+    a double. `ValueError` at S = 0."""
+    return _exp(log_interpolation_parameter(params))
 
 
 def interpolation_value(params: DepotMultiBaseSingleLRULateralInput) -> float:
     """F = 1 - exp(-A T), eq. 3-1: the share of the gap between the bounds
-    that is left with lateral supply time T. 0 at T = 0, the pooled system,
-    whatever A is."""
+    that is left with lateral supply time T, with A T as log A + log T. 0 at
+    T = 0, the pooled system, whatever A is."""
     if params.lateral_supply_time == 0:
         return 0.0
     check_interpolation_defined(params)
-    return -math.expm1(-interpolation_parameter(params) * params.lateral_supply_time)
+    return -math.expm1(-_exp(log_interpolation_parameter(params) + math.log(params.lateral_supply_time)))
 
 
 def pooled_table(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> pd.DataFrame:

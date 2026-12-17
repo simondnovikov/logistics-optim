@@ -201,7 +201,9 @@ depot channels, then that with B for each number of base channels and each
   over `n_U >= M`, so the share of the second is at most 1 as computed.
 - With `raised_precision=True` the same convolution runs in
   `DECIMAL_DIGITS` (50) decimal digits, with the results rounded to
-  doubles; it is about 5 to 50 times slower. Each factor is carried as its
+  doubles; it is about 5 to 50 times slower, and up to about 200 times for
+  a box with many base channels and no spares, where the exponentials are
+  most of the run. Each factor is carried as its
   logarithm and exponentiated once, as it enters the sums, whose terms are
   products of factors (Python's `Decimal` holds their range, which a double
   does not). An exponential of 50 digits costs some 80 products, and one
@@ -342,7 +344,9 @@ the measured run: below 1 (0.61 at worst, a unit taking about 4.1
 microseconds) for large fleets with as many base channels, one to three
 depot channels and up to three spares, where each base channel's cost
 does not shrink with the spares; about 4.5 for square boxes without
-spares.
+spares. At raised precision it was about 0.45 to 0.55 for boxes of 100 and
+more base channels without spares (a unit taking up to about 5.7
+microseconds, on a busy machine), whose runs are mostly exponentials.
 
 ## Plots, example, registry
 

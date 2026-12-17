@@ -7,13 +7,35 @@ import pytest
 
 from logistics_optim import availability
 from logistics_optim.availability import fleet_systems
+from logistics_optim.models.depot_multi_base_single_lru.compute import (
+    negative_binomial_table,
+)
+from logistics_optim.models.single_base_single_lru_multi_sru.compute import (
+    _negative_binomial_availability,
+)
 from logistics_optim.negative_binomial import decimal_log_negative_binomial
+from logistics_optim.precision import decimal_context
 
 Site = tuple[float, float, int]
 
 
 def stock_table(*rows: list[int]) -> pd.DataFrame:
     return pd.DataFrame([{f"stock_level_s{j}": s for j, s in enumerate(row)} for row in rows])
+
+
+def test_a_table_is_continued_from_its_logarithm_not_from_its_last_probability():
+    mean, excess = Decimal(3), Decimal("0.5")
+    with localcontext(decimal_context()):
+        table = negative_binomial_table("s0", mean, excess, 1.0, 5)
+        changed = table.copy()
+        changed.loc[5, "p"] = Decimal("0.5")
+        stock, distributions = stock_table([2], [5]), {"s0": (mean, excess)}
+        down = availability.decimal_fleet_systems_down({"s0": table}, stock, 4, distributions)
+
+        assert availability.decimal_fleet_systems_down({"s0": changed}, stock, 4, distributions) == down
+        # Model 4's, of the same distribution
+        shares = _negative_binomial_availability(table, mean, excess, 4)
+        assert _negative_binomial_availability(changed, mean, excess, 4).equals(shares)
 
 
 def by_definition(sites: list[Site], fleet: int) -> tuple[float, float]:

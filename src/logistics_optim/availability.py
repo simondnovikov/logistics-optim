@@ -211,6 +211,8 @@ def decimal_fleet_systems_down(
     levels, tops = _largest_stock(stock, tables)
 
     def beyond(name: str, count: int) -> Iterable[Decimal]:
+        if count == 0:
+            return iter(())
         # the logarithm the last row's p was exponentiated from, not the logarithm of p
         rows = len(tables[name])
         log_last = decimal_log_negative_binomial(*distributions[name], rows)[-1]
