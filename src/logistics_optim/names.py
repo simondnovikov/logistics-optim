@@ -1,11 +1,12 @@
 """Validation shared by the models' input schemas: names that label rows and
-columns of the results, and prices against the cost cap."""
+columns of the results, prices against the cost cap, and the cost cap's
+default."""
 
 from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from pydantic_core import PydanticCustomError
 
@@ -48,3 +49,32 @@ def check_finite_spares(cost_cap: float, unit_costs: Iterable[float]) -> None:
     """`ValueError` unless `cost_cap` buys a finite number of spares at every price."""
     if not all(math.isfinite(cost_cap / unit_cost) for unit_cost in unit_costs):
         raise ValueError("cost_cap / unit_cost is not a finite number")
+
+
+def default_cost_cap(
+    items: Sequence[tuple[str, int, float]], add: Callable[[list[float]], float] = math.fsum
+) -> float:
+    """The cost of buying each `(item_name, units, unit_cost)`, totalled by
+    `add`: a `ValueError` naming the item, or the total, that is not a
+    finite double."""
+    blank = "cost_cap is left blank, and its default, the cost of buying"
+    advice = "give cost_cap, or a lower max_stock_level"
+    costs = []
+    for name, units, unit_cost in items:
+        try:
+            cost = units * unit_cost
+        except OverflowError:
+            cost = math.inf
+        if not math.isfinite(cost):
+            raise ValueError(f"{name}: {blank} this item up to its max_stock_level, is not a finite number; {advice}")
+        costs.append(cost)
+    try:
+        total = add(costs)
+    except OverflowError:
+        total = math.inf
+    if not math.isfinite(total):
+        raise ValueError(
+            f"{blank} every item up to its max_stock_level, is not a finite number: each item's cost is, "
+            f"their total is not; {advice}"
+        )
+    return total
