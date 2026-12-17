@@ -17,6 +17,7 @@ from logistics_optim.availability import (
 )
 from logistics_optim.checks import out_of_range
 from logistics_optim.models.single_base_multi_lru import (
+    SPEC,
     LRUItem,
     SingleBaseMultiLRUInput,
     SingleBaseMultiLRURawInput,
@@ -665,6 +666,32 @@ def test_final_input_rejects_non_finite_numbers(field):
         LRUItem(**values | {field: float("inf")})
     with pytest.raises(ValidationError, match="finite"):
         SingleBaseMultiLRUInput(items=[LRUItem(**values), LRUItem(**values | {"item_name": "rotor"})], cost_cap=float("inf"))
+
+
+@pytest.mark.parametrize(
+    ("change", "refused"),
+    [
+        ({0: {"max_stock_level": 10**400}}, "hydraulic_pump"),
+        ({0: {"max_stock_level": 10**300, "unit_cost": 1e10}}, "hydraulic_pump"),
+        ({i: {"max_stock_level": 10**300, "unit_cost": 1.5e8} for i in (0, 1)}, "every item"),
+        ({0: {"arrival_rate": 1e300, "mtbr_hours": None, "mean_repair_time": 1e6, "unit_cost": 1e3}}, "hydraulic_pump"),
+    ],
+    ids=["horizon_beyond_doubles", "item_cost_beyond_doubles", "total_beyond_doubles", "default_horizon"],
+)
+def test_a_default_cost_cap_beyond_doubles_is_refused(change, refused):
+    values = SPEC.example.model_dump() | {"cost_cap": None}
+    for index, update in change.items():
+        values["items"][index] |= update
+
+    with pytest.raises(ValueError) as error:
+        SPEC.resolve(SPEC.raw_input.model_validate(values))
+    message = str(error.value)
+    total = "cost_cap is left blank, and its default, the cost of buying every item up to its max_stock_level"
+    item = f"{refused}: cost_cap is left blank, and its default, the cost of buying this item up to its max_stock_level"
+    assert message.startswith(total if refused == "every item" else item)
+    assert "is not a finite number" in message and message.endswith("give cost_cap, or a lower max_stock_level")
+    assert "Input" not in message
+    assert SPEC.resolve(SPEC.raw_input.model_validate(values | {"cost_cap": 1e6})).cost_cap == 1e6
 
 
 def test_end_to_end_pipeline_generates_inspectable_outputs():

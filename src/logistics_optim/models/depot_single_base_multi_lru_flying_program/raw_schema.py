@@ -24,7 +24,7 @@ from logistics_optim.input_paths import (
     complete_path,
     complete_paths,
 )
-from logistics_optim.names import refuse_repeated
+from logistics_optim.names import default_cost_cap, refuse_repeated
 from logistics_optim.units import TimeUnit, convert_duration
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -262,7 +262,7 @@ def resolve(raw: DepotSingleBaseMultiLRUFlyingProgramRawInput) -> DepotSingleBas
 
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        cost_cap = math.fsum(item.max_stock_level * item.unit_cost for item in items) or min(
+        cost_cap = default_cost_cap([(item.item_name, item.max_stock_level, item.unit_cost) for item in items]) or min(
             item.unit_cost for item in items
         )
     return DepotSingleBaseMultiLRUFlyingProgramInput(

@@ -32,7 +32,7 @@ from logistics_optim.input_paths import (
     complete_path,
     complete_paths,
 )
-from logistics_optim.names import refuse_repeated, repeated
+from logistics_optim.names import default_cost_cap, refuse_repeated, repeated
 from logistics_optim.units import TimeUnit, days, per_day
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -336,9 +336,9 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
     cost_cap = raw.cost_cap
     if cost_cap is None:
         # at least one unit's cost, for items that start at their horizon
-        cost_cap = math.fsum((i["max_stock_level"] - i["stock_on_hand"]) * i["unit_cost"] for i in items) or min(
-            i["unit_cost"] for i in items
-        )
+        cost_cap = default_cost_cap(
+            [(i["item_name"], i["max_stock_level"] - i["stock_on_hand"], i["unit_cost"]) for i in items]
+        ) or min(i["unit_cost"] for i in items)
     return AircraftAvailabilityInput(
         items=items,
         subtypes=[

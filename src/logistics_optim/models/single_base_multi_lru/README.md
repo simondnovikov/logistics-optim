@@ -80,7 +80,11 @@ Resolves each item with Model 1's `resolve()` (a validation error is reported at
 that item, as one of the raw input would be; a `ValueError`, such as a
 pipeline that is not finite, names the item) and returns
 `SingleBaseMultiLRUInput`. `cost_cap` is auto-computed (sum of each item's
-own resolved `max_stock_level * unit_cost`) if omitted.
+own resolved `max_stock_level * unit_cost`) if omitted, by
+`logistics_optim.names.default_cost_cap`. A default that is not a finite
+number, an item's own cost or their total, is refused with a `ValueError`
+naming the item, or saying that the total is not finite, and suggesting
+`cost_cap` or a lower `max_stock_level`.
 
 ## Computation (`compute.py`)
 

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
 from pydantic_core.core_schema import ErrorType
 
-from ...names import refuse_repeated
+from ...names import default_cost_cap, refuse_repeated
 from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
 from ..single_base_single_lru.raw_schema import resolve as resolve_item
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
@@ -88,7 +88,9 @@ def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
 
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        cost_cap = sum(item.max_stock_level * item.unit_cost for item in resolved_items)
+        cost_cap = default_cost_cap(
+            [(item.item_name, item.max_stock_level, item.unit_cost) for item in resolved_items], add=sum
+        )
 
     return SingleBaseMultiLRUInput(
         items=[
