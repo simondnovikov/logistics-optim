@@ -429,7 +429,8 @@ call it.
 
 Records, when `raw` has them, each base's Model 1 input path check and each
 SRU's Model 4 path checks. It gives a `warning` when the SRUs' arrival
-rates add up to more than 1% away from the bases': the bases' sum is used
+rates add up to more than 1% away from the bases' (`sru_rate_checks(params)`,
+which Model 11 records for each family): the bases' sum is used
 as the workshop's arrival rate, and each SRU's own rate for its pipeline;
 and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`).
 It records as `info` each price of a spare LRU left blank, at the depot or
@@ -437,7 +438,7 @@ at a base, and taken from the item's `unit_cost`, and a `cost_cap` left
 blank with the value it was given. Then one `info` check saying
 the computation runs in doubles, with the largest pipeline mean, or, when
 asked, in decimal; and an `info` check naming the
-approximation, METRIC.
+approximation, METRIC (`approximation_check()`).
 
 ### `postcheck(params, table, *, raised_precision=False)`
 
@@ -584,4 +585,5 @@ The rest:
   (`core_table` is `analytic_efficient_curve`), with the `items`, `bases`,
   `srus` and `settings` sheets above.
 
-Several LRU types, each with its own SRUs, are not covered here.
+Several LRU types, each with its own SRUs, are Model 11, which runs this
+model's `analytic_efficient_curve` for each.

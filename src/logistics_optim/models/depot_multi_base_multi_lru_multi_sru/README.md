@@ -1,0 +1,377 @@
+# Model 11: a central depot and several bases, several LRU, each with its SRUs
+
+Several types of repairable item ("LRUs"), each with its own
+shop-replaceable units ("SRUs"), used at several bases, with one budget for
+the spares of all of them. Every defect of an LRU is a defect in exactly one
+of its SRUs. The bases hold spare LRUs but no workshop: a defect LRU goes to
+the central depot, whose workshop repairs it by fitting a spare of the SRU
+it needs and repairs the SRU itself. An LRU with its SRUs is a family, and
+each family alone is Model 5. The result is a list of steps: which family
+to buy for next, and the stock of every LRU at the depot and at every base,
+and of every SRU, after each step. This file documents the code in this
+directory — how to use the schemas and what each function computes.
+
+The model combines Model 5 (each family's curve, by the source's three
+steps) with Model 10 (the total curve from the families' segments) and
+reuses their functions. Only the METRIC approximation is offered, as in
+Model 5.
+
+## Final input (`schema.py`)
+
+`DepotMultiBaseMultiLRUMultiSRUInput`, every time in the time unit of the
+arrival rates. Every number is finite.
+
+| Field | Type / allowed values | Meaning |
+|---|---|---|
+| `items` | list of at least 2 `LRUItem`, unique `item_name`s | The families (below). |
+| `transport_time_base_to_depot` | float, at least 0 | Time to send a defect LRU from a base to the depot, the same for every family; may be 0. |
+| `transport_time_depot_to_base` | float, at least 0 | Time to send a functioning LRU from the depot to a base, the same for every family; may be 0. |
+| `cost_cap` | float, above 0 | No row of the table costs more than this, up to rounding. |
+| `number_of_systems` | int above 0, optional | Fleet size across all bases, used only for the `availability` column and its target lookups. |
+
+`LRUItem`, one family:
+
+| Field | Type / allowed values | Meaning |
+|---|---|---|
+| `item_name` | text | Label for this LRU in tables and plots. |
+| `unit_cost` | float, above 0 | Cost of one spare LRU, the same at the depot and every base. |
+| `mean_repair_time` | float, at least 0 | Time to repair a defect LRU at the depot's workshop when a spare of the SRU it needs is in stock (Model 4's meaning). May be 0. |
+| `bases` | list of at least one of Model 3's `Base` | `base_name` and the `arrival_rate` (above 0) of this LRU's defects there. Every family has the same bases in the same order; names are unique and none may be `depot`. The LRU's arrival rate at the workshop is not a field: it is its bases' added up. |
+| `srus` | list of at least one of Model 4's `SRU` | `sru_name`, `arrival_rate` of its defects, `mean_repair_time` of one of its defect units (above 0) and `unit_cost` of one spare. |
+| `max_item_cost` | float, above 0 | The most to spend on this LRU and its SRUs together: its own curve is computed up to the least of this and `cost_cap`. |
+
+SRU names are unique across every family's SRUs, none is `depot` and none
+is a base's name. The result has a column `stock_level_<item_name>_<place>`
+for every LRU at the depot and at every base and for each of its SRUs, so
+names under which two of them would be the same column are refused: LRU
+`a_b` at base `c`, and `a` at `b_c`, or `a`'s SRU `b_c`. A family whose
+cap, the least of `cost_cap` and its `max_item_cost`, over the price of a
+spare of the LRU or of one of its SRUs is not a finite number is refused
+too, as Model 5 refuses it.
+
+## Raw input (`raw_schema.py`)
+
+`DepotMultiBaseMultiLRUMultiSRURawInput` and `resolve()`. As tables it is
+five sheets:
+
+- `items` — one `ItemRawInput` row per LRU, at least 2: Model 10's columns
+  without `max_stock_level`, then `max_item_cost`. `mean_repair_time` is
+  Model 5's, the repair given a spare of the SRU it needs, and `unit_cost`
+  the price at the depot and every base. Names must differ
+  (`repeated_item_name`).
+- `bases` — Model 10's: one `BaseRawInput` row per base, its fleet and how
+  much a system there operates. Names must differ (`repeated_base_name`)
+  and none may be `depot` (`reserved_base_name`).
+- `arrivals` — Model 10's, optional: one `ArrivalRawInput` row per LRU and
+  base whose arrival rate is known. Each names an LRU of `items` and a base
+  of `bases` (`unknown_arrivals_name`), and each pair has at most one row
+  (`repeated_arrival`).
+- `srus` — one `SRURawInput` row per SRU, at least one for every LRU
+  (`lru_without_srus`, at the LRU's row): Model 5's columns, then
+  `item_name`, the LRU it belongs to, which must be on `items`
+  (`unknown_sru_item`). Names must differ across the sheet
+  (`repeated_sru_name`), none may be `depot` (`reserved_sru_name`) and none
+  a base's name (`sru_named_as_base`). An SRU shared by two LRUs is not
+  covered.
+- `settings` — one row: both transport times, each with its own `_unit`
+  column; `cost_cap`; `number_of_systems`. They hold for every family.
+  There is no `approximation`: METRIC is the only one.
+
+A time unit is one of `hour`, `day`, `week`, `month`, `year`, `day` when
+blank.
+
+| Sheet | Column | Meaning | Unit |
+|---|---|---|---|
+| `items` | `item_name` | Label of the LRU (required). | — |
+| `items` | `unit_cost` | Cost per spare LRU, the same at the depot and every base (required). | cost |
+| `items` | `mean_repair_time` | Time to repair a defect LRU at the depot workshop when a spare of the SRU it needs is in stock; may be 0 (required). | `mean_repair_time_unit` |
+| `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
+| `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
+| `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
+| `items` | `max_item_cost` | The most to spend on the LRU and its SRUs; when blank, see `resolve()`. | cost |
+| `bases` | `base_name` | Label of the base (required). | — |
+| `bases` | `number_of_systems` | Systems operating from this base. | systems |
+| `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
+| `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `arrivals` | `item_name` | The LRU, as on `items` (required). | — |
+| `arrivals` | `base_name` | The base, as on `bases` (required). | — |
+| `arrivals` | `arrival_rate` | Defect arrivals of this LRU at this base (required in each row). | per `arrival_rate_time_unit` |
+| `arrivals` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `srus` | `sru_name` | Label of the SRU (required). | — |
+| `srus` | `unit_cost` | Cost per spare unit of this SRU (required). | cost |
+| `srus` | `mean_repair_time` | Expected repair time of a defect unit of this SRU, above 0 (required). | `mean_repair_time_unit` |
+| `srus` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `srus` | `arrival_rate` | Defects of this SRU, if known. | per `arrival_rate_time_unit` |
+| `srus` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `srus` | `share_of_lru_failures` | Fraction of its LRU's defects that are in this SRU, in (0, 1]. | — |
+| `srus` | `item_name` | The LRU this SRU belongs to, as on `items` (required). | — |
+| `settings` | `transport_time_base_to_depot` | Time to send a defect LRU from a base to the depot (required). | `transport_time_base_to_depot_unit` |
+| `settings` | `transport_time_base_to_depot_unit` | Its time unit. | time unit |
+| `settings` | `transport_time_depot_to_base` | Time to send a functioning LRU from the depot to a base (required). | `transport_time_depot_to_base_unit` |
+| `settings` | `transport_time_depot_to_base_unit` | Its time unit. | time unit |
+| `settings` | `cost_cap` | `C^max`; when blank, see `resolve()`. | cost |
+| `settings` | `number_of_systems` | Fleet size across all bases; when blank, see `resolve()`. | systems |
+
+Each LRU gets its arrival rate at every base by one of Model 10's
+`INPUT_PATHS`, and each SRU its own by one of Model 4's, the first that is
+complete; two LRUs, and two SRUs, may use different ones. A column written
+`<sheet>.<column>` is another sheet's, given when every row there gives it,
+except that `direct` is complete for an LRU when `arrivals` has a row of it
+for every base:
+
+| Target field | Path | Columns |
+|---|---|---|
+| `arrival_rate` of the LRU at each base | `direct` | `arrivals.arrival_rate` |
+| `arrival_rate` of the LRU at each base | `derived` | `mtbr_hours`, `bases.utilization_per_system`, `bases.number_of_systems` |
+| `arrival_rate` of the LRU at each base | `calendar` | `mtbr_calendar_time`, `bases.number_of_systems` |
+| `arrival_rate` of the LRU at each base | `removal_rate` | `removals_per_1000_hours`, `bases.utilization_per_system`, `bases.number_of_systems` |
+| `arrival_rate` of the SRU | `direct` | `arrival_rate` |
+| `arrival_rate` of the SRU | `share` | `share_of_lru_failures`, of its LRU's rates at the bases added up |
+
+The `arrivals` rows of an LRU that lacks some base are ignored when another
+path is complete. With none complete, the LRU's row is refused, naming the
+bases without an `arrivals` row (`uncovered_arrival_rate`, or
+`missing_input_path` when `arrivals` has no rows at all), and an SRU row
+with neither column is refused (`missing_input_path`). Every LRU path gives
+the LRU's removals as the repair shop receives them, all installed units
+together, as in Model 10: `quantity_per_system` does not enter the rate.
+
+The sheets' checks of Model 10 are shared functions of its `raw_schema.py`
+(`arrival_errors`, `pathless_errors`, `lru_paths`, `lru_path_checks`); the
+`srus` rows are Model 5's `SRURawInput` with `item_name` added after its
+columns.
+
+### `srus_by_item()`
+
+A method: each LRU's rows of the `srus` sheet, in their order there.
+
+### `lru_arrival_rates()`
+
+A method: each LRU's arrival rate per day, its rates at the bases by its
+first complete path added up, of which an SRU's share is taken.
+
+### `path_checks()`
+
+A method: Model 10's records of the LRUs' paths (per LRU, which path gave
+its rates and their total over the bases; per base a warning for each other
+complete path more than 1% away there or not computable), then Model 4's of
+each SRU's, under `<sru_name> of <item_name>`.
+
+### `resolve(raw)`
+
+`resolve()` converts every time to days and every rate to per day. An LRU's
+`max_item_cost`, when omitted, is Model 5's default `cost_cap` for that
+family alone: its `unit_cost` times Model 1's `default_max_stock_level` of
+the whole fleet's pipeline with no stock anywhere, the LRU's and its SRUs'.
+`cost_cap`, when omitted, is every LRU's `max_item_cost` added up, so that
+every family's curve is followed to its end. When `number_of_systems` is
+omitted and every base gives its fleet, it is their sum. A rate, a time or
+a default that is not a finite number above 0 once converted is refused
+with a `ValueError` naming the LRU, and the base or the SRU where it is
+one's.
+
+## Computation (`compute.py`)
+
+### `family_cost_cap(params, item)`
+
+The cap of a family's own curve: the least of `cost_cap` and its
+`max_item_cost`.
+
+### `as_model_5(params, item)`
+
+One family as Model 5's final input: `unit_cost` as the price of a spare
+LRU at the depot and at every base, its cost cap `family_cost_cap`, and
+without `number_of_systems`, since the availability here is not Model 5's.
+
+### `family_curves(params, *, raised_precision=False)`
+
+For each family in turn, the `LRUItem`, its Model 5 input and Model 5's
+`analytic_efficient_curve` for it. A generator; it refuses an input that
+cannot be computed before it computes the first curve.
+
+### `efficient_rows(curve)`
+
+The rows of a family's curve that the total takes: its `efficient` rows,
+each with fewer expected backorders than every cheaper one kept. Model 5's
+`efficient` marks the points on the southwestern boundary of the hull, the
+points on an edge included within a tolerance, so two can have one cost
+(a spare SRU and a spare LRU at the depot give the same point when nothing
+takes time on the way to the depot), or one a hair more backorders than
+the one before it. Of two at one cost the first is kept, which has the
+fewest, and such a point is left out, so that every step of the total costs
+more than 0 and has a `marginal_value` of at least 0.
+
+### `total_efficient_curve(curves, cost_cap, number_of_systems=None, *, allowances=None)`
+
+Model 10's function, re-exported: it takes the families' curves as tables
+by name, not the schema, so it runs on curves computed any other way, each
+in the shape of Model 5's `efficient_curve`. From one row of a curve to the
+next is a segment, bought as a whole. Starting from no stock, each step
+takes the steepest of the families' next segments (the largest drop in
+expected backorders per cost); of equally steep ones, that of the family
+given first. A family's segments are taken in its own order. It stops at
+the first segment that would take the total past `cost_cap` and does not
+look for a cheaper one, so some budget can be left, and at the end of
+every curve. With `allowances`, a family's segment may pass `cost_cap` by
+that family's allowance (here Model 5's `cost_cap_allowance`, a billionth
+of a spare of its cheapest kind) and the rounding of the costs, and the
+table has no `units_purchased`: a segment can change a family's LRU and SRU
+stocks in both directions, so a count of the units it buys would mean
+nothing; the stock columns say what is held.
+
+### `analytic_total_efficient_curve(params, *, raised_precision=False)`
+
+`total_efficient_curve` of the `efficient_rows` of the `family_curves`, with
+each family's `cost_cap_allowance`; this is `SPEC.core_table`. One row per
+step (index `step`, step 0 with no stock), with columns:
+
+- `item_purchased`, the family whose segment the step takes, and
+  `marginal_value`, the segment's drop in expected backorders over its
+  cost;
+- `cumulative_cost` and `expected_backorders`, the families' own values at
+  their stocks in that row, added up afresh and rounded once, not a running
+  total; a family's `expected_backorders` are its LRU's at the bases added
+  up, Model 5's (5.6);
+- with `number_of_systems`, `availability`: the Aircraft Availability
+  Model's product over the families of each one's expected backorders
+  against the whole fleet (`logistics_optim.availability.aircraft_availability`,
+  as in Models 2 and 10). It is NaN where a family's expected backorders
+  exceed the fleet;
+- `stock_level_<item_name>_depot`, `stock_level_<item_name>_<base_name>`
+  for every base and `stock_level_<item_name>_<sru_name>` for each of its
+  SRUs, for every family.
+
+Each family's curve is Model 5's, the source's three-step heuristic, with
+its misses: a family's stocks in a row are the best the heuristic found at
+its cost, not always the best there is (Model 5's README says where it can
+miss). A segment joins two of a family's solutions, each found for its own
+cost, so a stock can go down from one step to the next while others go up:
+the LRU at the depot for more at the bases, or one SRU for another. Read a
+row as what to hold and where, not as a shipment to add to the row before.
+In the example 26 of the 94 steps lower some stock.
+
+### `basket_for_target(table, *, target_ebo=None, budget=None)`
+
+Re-exported unchanged from Model 1.
+
+### `basket_for_availability_targets(table, availability_targets)`
+
+Model 2's function of the same name: for each target, the first step whose
+availability reaches it. The steps minimize total expected backorders, not
+cost per availability, so another stock can reach a target for less.
+
+## Range, precision and checks
+
+The `availability` takes a family's backorders to be spread at random over
+the whole fleet, wherever the system is based, and independently of the
+other families', as Model 10's. With one family it would not be Model 5's
+column, which counts the systems down from the backorders' distribution.
+
+With a `quantity_per_system` above 1 the installed units are one pooled
+item, as in Models 1 to 6 and 10: the availability takes every missing unit
+to hold down a system of its own, so it is not the share of systems with all
+their units installed. The table is computed, and `precompute` records a
+`warning` for each such LRU when there is an availability column.
+
+In doubles every family's curve has Model 5's range and precision: each
+value is summed from its definition at any pipeline mean. With
+`raised_precision=True` every family's curve is computed in 50-digit decimal
+arithmetic and rounded to doubles, and the curves are combined in doubles.
+On the example the two give the same stocks in every step, and values that
+agree to a relative 3e-14.
+
+### `pipeline_means(params)`
+
+The largest mean of every family's pipelines (Model 5's `pipeline_means`),
+under names like `engine at the depot`, `engine at north` and `compressor
+of engine`.
+
+### `check_computable(params, *, raised_precision=False)`
+
+Raises `ValueError`, naming the LRU and the depot or base, or the SRU and
+its LRU, where one of those means is not a finite double or, at raised
+precision, is above `1e49`. The depot's pipeline holds its SRUs' means, so
+it is the one named when an SRU's is too large. `family_curves`, and so
+the core table and `postcheck`, and `precompute` call it before anything is
+computed.
+
+### `precompute(raw, params, *, raised_precision=False)`
+
+Records, when `raw` is given, the raw input's `path_checks()` and the
+`quantity_per_system` warnings; for each family, Model 5's `warning`, under
+the LRU's name, when its SRUs' arrival rates add up to more than 1% away
+from its LRU's (`sru_rate_checks`); an `info` check naming the LRUs whose
+`max_item_cost` was left blank, with the cost each was given, and one for a
+blank `cost_cap`; one `info` check naming the families whose `max_item_cost`
+ends their curve where `cost_cap` alone would allow more; the arithmetic,
+with the largest pipeline mean; and Model 5's check naming the
+approximation (`approximation_check`).
+
+### `postcheck(params, table, *, raised_precision=False)`
+
+Gives, for the table, Model 2's checks of an allocation: a `warning` for
+`expected_backorders` or `marginal_value` below zero, an `availability`
+outside [0, 1] or a total that goes up, and one for the steps whose
+availability is blank, naming the LRUs whose expected backorders exceed
+the fleet. For each family it computes the curve again and gives what Model
+5's `postcheck` finds on it, under the LRU's name. One `info` check when
+there is nothing to find. Computing the curves again takes about as long as
+the table did.
+
+### `table_rows(params, *, raised_precision=False)`
+
+The most rows the table can have: step 0, and one for each row past the
+first of every family's curve, of which Model 5's `table_rows` is the
+bound. It computes what Model 5's `table_rows` computes, Steps 1 and 2 of a
+family where they are small, and raises where it raises.
+
+### `work(params, *, raised_precision=False)`
+
+An upper bound on the elementary steps of `precompute`, the core table and
+`postcheck` together, in Model 1's unit, known without running them: Model
+5's `work` for every family's curve, twice, since `postcheck` computes it
+again, Model 5's `postcheck` of it (`POSTCHECK_WORK` a family and
+`POSTCHECK_ROW_WORK` a row of its `table_rows`), and Model 2's
+`allocation_work` for the steps. The curves dominate. It computes what
+Model 5's `work` and `table_rows` compute for each family, so on the
+example it takes about 0.65 seconds, under half the run, and it raises
+where they raise. It does not read `number_of_systems`. A family's curve is
+bounded by its own cap, so one cheap family under a large `cost_cap` is
+bounded by its `max_item_cost`.
+
+## Plots, example, registry
+
+`plots.py`:
+
+### `plot_efficient_curve(table)`
+
+Re-exported unchanged from Model 2: total cost against expected backorders,
+a point per step.
+
+### `plot_stock_levels_by_family(table)`
+
+Model 2's `plot_stock_levels_by_item` over every LRU's stock at the depot
+and at each base and every SRU's; above 10 such columns, those with the
+highest stock are named.
+
+The rest:
+
+- `example.py` — `EXAMPLE`, one filled-in raw input: an engine with three
+  SRUs (two by their share of the engine's failures, one by its own rate)
+  and a radar with two (by their shares), at three bases of 36 systems; the
+  engine's rates come from its reliability figures and the bases' flying,
+  the radar's from the `arrivals` sheet, which also gives a `max_item_cost`
+  below `cost_cap`. The 80% target needs stock of both LRUs at the depot
+  and at every base, and of every SRU. It is the one in
+  `examples/depot_multi_base_multi_lru_multi_sru.xlsx`, and `SPEC.example`.
+- `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
+  (`core_table` is `analytic_total_efficient_curve`), with the `items`,
+  `bases`, `arrivals`, `srus` and `settings` sheets above.
+
+Prices that differ between the depot and the bases, transport times that
+differ between families, an LRU used at only some of the bases, an SRU
+shared by two LRUs, stock already owned, and an allocation by availability
+are not covered.

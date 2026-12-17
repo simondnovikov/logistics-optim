@@ -12,6 +12,7 @@ DEEP = {
     "single_base_single_lru_multi_sru": {"cost_cap": 2_500_000.0},
     "depot_multi_base_single_lru_multi_sru": {"cost_cap": 3_500_000.0},
     "depot_single_base_multi_lru_flying_program": {"max_stock_level": 70, "cost_cap": 1e9},
+    "depot_multi_base_multi_lru_multi_sru": {"max_item_cost": 3e6, "cost_cap": 4.5e6},
 }
 
 
@@ -20,9 +21,10 @@ def test_raised_precision_gives_the_values_of_doubles_however_deep_the_stock(nam
     spec = get_model(name)
     params = spec.resolve(spec.example)
     update = dict(DEEP[name])
-    if "max_stock_level" in update:
-        top = update.pop("max_stock_level")
-        update["items"] = [item.model_copy(update={"max_stock_level": top}) for item in params.items]
+    for horizon in ("max_stock_level", "max_item_cost"):
+        if horizon in update:
+            top = update.pop(horizon)
+            update["items"] = [item.model_copy(update={horizon: top}) for item in params.items]
     params = params.model_copy(update=update)
 
     doubles = spec.core_table(params)

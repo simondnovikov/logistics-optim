@@ -386,7 +386,7 @@ def precompute(
         *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
         *_default_checks(raw, params),
         *_precision_checks(params, raised_precision=raised_precision),
-        _approximation_check(),
+        approximation_check(),
     ]
 
 
@@ -394,20 +394,27 @@ def _path_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -> l
     lam_00 = lru_arrival_rate(params)
     checks = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
     checks += [check for sru in getattr(raw, "srus", []) for check in sru.path_checks(lam_00)]
+    return checks + sru_rate_checks(params)
+
+
+def sru_rate_checks(params: DepotMultiBaseSingleLRUMultiSRUInput) -> list[Check]:
+    """A `warning`, under the LRU's name, when the SRUs' arrival rates add
+    up to more than `PATHS_AGREE_WITHIN` away from the bases'."""
+    lam_00 = lru_arrival_rate(params)
     total = math.fsum(sru.arrival_rate for sru in params.srus)
-    if abs(total - lam_00) > PATHS_AGREE_WITHIN * lam_00:
-        checks.append(
-            Check(
-                "precompute",
-                params.item_name,
-                f"The SRUs' arrival rates add up to {total:g} per day, more than {PATHS_AGREE_WITHIN:.0%} away from "
-                f"the bases' added up, {lam_00:g}; the model has every defect LRU with a defect in exactly one SRU.",
-                "The bases' sum is used as the LRU's arrival rate at the workshop, and each SRU's own rate for its "
-                "pipeline; check the bases' and the SRUs' rates or shares.",
-                "warning",
-            )
+    if abs(total - lam_00) <= PATHS_AGREE_WITHIN * lam_00:
+        return []
+    return [
+        Check(
+            "precompute",
+            params.item_name,
+            f"The SRUs' arrival rates add up to {total:g} per day, more than {PATHS_AGREE_WITHIN:.0%} away from "
+            f"the bases' added up, {lam_00:g}; the model has every defect LRU with a defect in exactly one SRU.",
+            "The bases' sum is used as the LRU's arrival rate at the workshop, and each SRU's own rate for its "
+            "pipeline; check the bases' and the SRUs' rates or shares.",
+            "warning",
         )
-    return checks
+    ]
 
 
 def _default_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -> list[Check]:
@@ -453,7 +460,8 @@ def _precision_checks(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_pr
     )
 
 
-def _approximation_check() -> Check:
+def approximation_check() -> Check:
+    """The `info` check naming the approximation, METRIC, the only one."""
     return Check(
         "precompute",
         "all",

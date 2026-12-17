@@ -108,7 +108,7 @@ Returns one row per step: `item_purchased`, `marginal_value` (the canceled
 quotient), `cumulative_cost`, `expected_backorders`, and one
 `stock_level_<item_name>` column per item; with `number_of_systems`, also
 `availability` right after `expected_backorders` (`step_availability`),
-which the allocation itself does not read. Models 3 to 5 (and Model 10, through Model 3) call it over
+which the allocation itself does not read. Models 3 to 5 (and Models 10 and 11, through Models 3 and 5) call it over
 their bases' or SRUs' tables without `number_of_systems`.
 `expected_backorders` is the items' own expected backorders at the step's
 stock levels, added up afresh at every step, (2.2), not the running total

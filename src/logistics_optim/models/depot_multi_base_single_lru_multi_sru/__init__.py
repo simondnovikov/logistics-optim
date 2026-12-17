@@ -3,7 +3,8 @@ levels"): a central depot with the workshop and several bases, one
 line-replaceable unit (LRU) repaired by replacing one of several
 shop-replaceable units (SRUs), under the METRIC approximation.
 
-Source: Section 5 of the paper, without Section 5.1.
+Source: Section 5 of the paper; Section 5.1, several LRU types each with its
+SRUs, is Model 11.
 """
 
 from logistics_optim.registry import ModelSpec
