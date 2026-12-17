@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ...names import check_unique
+from ..depot_multi_base_multi_lru.schema import Stock, stock_column
+from ..depot_multi_base_single_lru.schema import DEPOT, Base
+from ..single_base_single_lru_multi_sru.schema import SRU
+
+
+class LRUItem(BaseModel):
+    """One LRU family: an LRU type, its repair and price, where its defects
+    arrive, and its own SRUs."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
+    unit_cost: float = Field(gt=0, description="Cost per spare LRU, the same at the depot and every base.")
+    mean_repair_time: float = Field(
+        ge=0,
+        description=(
+            "Time to repair a defect LRU at the depot workshop when a spare of the SRU it needs is in stock (T_rep)."
+        ),
+    )
+    bases: list[Base] = Field(
+        min_length=1, description="The arrival rate of this LRU's defects at each base; the same bases for every LRU."
+    )
+    srus: list[SRU] = Field(min_length=1, description="This LRU's SRUs: every defect of it is in exactly one of them.")
+    max_item_cost: float = Field(
+        gt=0, description="The most to spend on this LRU and its SRUs, at the depot and the bases together."
+    )
+
+
+class DepotMultiBaseMultiLRUMultiSRUInput(BaseModel):
+    """Inputs for Model 11: a central depot with the only workshop and
+    stock of every LRU and of its SRUs, several bases with local stock of
+    the LRUs, several LRU families sharing one budget (Svanberg, Section
+    5.1). Each family alone is Model 5's input. All times are in the time
+    unit of the arrival rates."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    items: list[LRUItem] = Field(min_length=2)
+    transport_time_base_to_depot: float = Field(
+        ge=0, description="Time to send a defect LRU of any family from a base to the depot (T_bd)."
+    )
+    transport_time_depot_to_base: float = Field(
+        ge=0, description="Time to send a functioning LRU of any family from the depot to a base (T_db)."
+    )
+    cost_cap: float = Field(gt=0, description="C^max: no row of the table costs more than this.")
+    number_of_systems: int | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Fleet size across all bases, which the availability column takes to carry one unit of each LRU per "
+            "system. Not used by the allocation; with it, the table has that column."
+        ),
+    )
+
+    @field_validator("items")
+    @classmethod
+    def _names(cls, items: list[LRUItem]) -> list[LRUItem]:
+        check_unique([item.item_name for item in items], "item_name", "items")
+        bases = [base.base_name for base in items[0].bases]
+        check_unique(bases, "base_name", "bases")
+        if DEPOT in bases:
+            raise ValueError(f"no base may be named {DEPOT!r}, the name of the depot's columns")
+        for item in items:
+            if [base.base_name for base in item.bases] != bases:
+                raise ValueError(f"{item.item_name}: its bases must be those of {items[0].item_name}, in the same order")
+        srus = [sru.sru_name for item in items for sru in item.srus]
+        check_unique(srus, "sru_name", "the SRUs of every LRU")
+        if DEPOT in srus:
+            raise ValueError(f"no SRU may be named {DEPOT!r}, the name of the depot's columns")
+        for item in items:
+            for sru in item.srus:
+                if sru.sru_name in bases:
+                    raise ValueError(f"{item.item_name}: its SRU {sru.sru_name} has a base's name")
+        for stock, other in shared_stock_columns(stock_places(items)).items():
+            raise ValueError(shared_column_message(stock, other, srus))
+        return items
+
+    @model_validator(mode="after")
+    def _finite_number_of_spares(self) -> DepotMultiBaseMultiLRUMultiSRUInput:
+        for item in self.items:
+            cap = min(self.cost_cap, item.max_item_cost)
+            if not all(math.isfinite(cap / price) for price in (item.unit_cost, *(sru.unit_cost for sru in item.srus))):
+                raise ValueError(
+                    f"{item.item_name}: its cost cap, the least of cost_cap and its max_item_cost, over the price of a "
+                    "spare of it or of one of its SRUs is not a finite number"
+                )
+        return self
+
+
+def stock_places(items: Iterable[LRUItem]) -> dict[str, list[str]]:
+    """Each LRU's places in the result's stock columns: the depot, every
+    base and each of its SRUs."""
+    return {
+        item.item_name: [DEPOT, *(base.base_name for base in item.bases), *(sru.sru_name for sru in item.srus)]
+        for item in items
+    }
+
+
+def shared_stock_columns(places: Mapping[str, Iterable[str]]) -> dict[Stock, Stock]:
+    """The stocks, (LRU, place), whose `stock_column` is also an earlier
+    LRU's, with that one: LRU `a_b` at `c`, and `a` at `b_c`. A place is
+    the depot, a base or an SRU."""
+    seen: dict[str, Stock] = {}
+    shared = {}
+    for item_name, item_places in places.items():
+        for place in item_places:
+            column = stock_column(item_name, place)
+            other = seen.setdefault(column, (item_name, place))
+            if other[0] != item_name:
+                shared[item_name, place] = other
+    return shared
+
+
+def shared_column_message(stock: Stock, other: Stock, sru_names: Iterable[str]) -> str:
+    srus = set(sru_names)
+
+    def named(item_name: str, place: str) -> str:
+        return f"{item_name}'s SRU {place}" if place in srus else f"{item_name} at {place}"
+
+    return (
+        f"{named(*stock)} and {named(*other)} would share the result's column {stock_column(*stock)}; rename the "
+        "LRU, the base or the SRU"
+    )

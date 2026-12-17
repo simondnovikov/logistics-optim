@@ -304,7 +304,7 @@ def in_range_check(table: pd.DataFrame, item: str) -> Check:
 
 def pooled_units_checks(item: str, quantity_per_system: int, number_of_systems: int | None) -> list[Check]:
     """A `warning` when `item` has several units on each system and the
-    table has an availability column (Models 1 to 6 and 10): the units are
+    table has an availability column (Models 1 to 6, 10 and 11): the units are
     pooled into one item, and the model's availability takes every missing unit to
     hold down a system of its own."""
     if quantity_per_system == 1 or number_of_systems is None:

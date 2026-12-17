@@ -12,7 +12,8 @@ size). Each time carries its own unit; `resolve()` converts them all via
 from __future__ import annotations
 
 import math
-from typing import Any, ClassVar
+from collections.abc import Sequence
+from typing import Any, ClassVar, Protocol
 
 from pydantic import (
     BaseModel,
@@ -196,7 +197,7 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
 
     @model_validator(mode="after")
     def _sheets_agree(self) -> DepotMultiBaseMultiLRURawInput:
-        errors = [*self._shared_columns(), *self._wrong_arrivals(), *self._without_a_path()]
+        errors = [*self._shared_columns(), *arrival_errors(self), *pathless_errors(self)]
         if errors:
             # pydantic keeps these locations, each a row of one of the sheets
             raise ValidationError.from_exception_data(type(self).__name__, errors)
@@ -206,92 +207,127 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
         position = {item.item_name: i for i, item in enumerate(self.items)}
         shared = shared_stock_columns(position, [base.base_name for base in self.bases])
         return [
-            _error("shared_stock_column", ("items", position[stock[0]], "item_name"), shared_column_message(stock, other), stock[0])
+            input_error("shared_stock_column", ("items", position[stock[0]], "item_name"), shared_column_message(stock, other), stock[0])
             for stock, other in shared.items()
         ]
 
-    def _wrong_arrivals(self) -> list[InitErrorDetails]:
-        names = {
-            "item_name": ("items", {item.item_name for item in self.items}),
-            "base_name": ("bases", {base.base_name for base in self.bases}),
-        }
-        errors, seen = [], set()
-        for i, row in enumerate(self.arrivals):
-            for column, (sheet, known) in names.items():
-                name = getattr(row, column)
-                if name not in known:
-                    errors.append(
-                        _error("unknown_arrivals_name", ("arrivals", i, column), f"{name} is not on the {sheet} sheet", name)
-                    )
-            pair = (row.item_name, row.base_name)
-            if pair in seen:
-                message = f"{row.item_name} at {row.base_name} has more than one row"
-                errors.append(_error("repeated_arrival", ("arrivals", i), message, row))
-            seen.add(pair)
-        return errors
-
-    def _without_a_path(self) -> list[InitErrorDetails]:
-        arrivals = self.arrivals_by_item()
-        # `TabularLayout.missing_inputs` reports an LRU without a path itself, unless the arrivals sheet has rows:
-        # it then counts that path as given for every LRU
-        kind = "uncovered_arrival_rate" if self.arrivals else "missing_input_path"
-        others = [path for name, path in ItemRawInput.INPUT_PATHS["arrival_rate"].items() if name != "direct"]
-        ways = ", or ".join(" + ".join(path) for path in others)
-        errors = []
-        for i, item in enumerate(self.items):
-            given = arrivals[item.item_name]
-            if self.paths(item, given):
-                continue
-            lacking = ", ".join(base.base_name for base in self.bases if base.base_name not in given)
-            message = (
-                f"{item.item_name}: give its arrival_rate on the arrivals sheet for every base (it has none for "
-                f"{lacking}), or {ways}"
-            )
-            errors.append(_error(kind, ("items", i), message, item))
-        return errors
-
     def arrivals_by_item(self) -> dict[str, Arrivals]:
         """Each LRU's `arrivals` rows by base."""
-        rows: dict[str, Arrivals] = {item.item_name: {} for item in self.items}
-        for row in self.arrivals:
-            rows.setdefault(row.item_name, {})[row.base_name] = row
-        return rows
+        return arrivals_by_item(self)
 
     def paths(self, item: ItemRawInput, arrivals: Arrivals) -> list[str]:
         """The LRU's complete paths, the first of them the one used:
         `direct` only when its `arrivals` cover every base."""
-        covered = all(base.base_name in arrivals for base in self.bases)
-        sheets = {"bases": self.bases, "arrivals": list(arrivals.values()) if covered else []}
-        return complete_paths(item, "arrival_rate", sheets)
+        return lru_paths(self, item, arrivals)
 
     def path_checks(self) -> list[Check]:
         """Per LRU, which path gave its arrival rates, and per base a warning
         for each other complete path more than 1% away or not computable."""
-        arrivals = self.arrivals_by_item()
-        checks = []
-        for item in self.items:
-            given = arrivals[item.item_name]
-            paths = self.paths(item, given)
+        return lru_path_checks(self)
 
-            def rate_at(base: BaseRawInput, path: str, item=item, given=given) -> float:
-                return arrival_rate_at(item, base, given, path)
 
-            def fleet_rate(path: str, rate_at=rate_at) -> float:
-                return rounded_sum([rate_at(base, path) for base in self.bases])
+class LRUSheets(Protocol):
+    """The sheets an LRU's arrival rate at each base comes from: `items`,
+    rows with `ItemRawInput`'s `INPUT_PATHS` and arrival-rate columns, and
+    `bases` and `arrivals` as here. Model 10's raw input, and any other
+    with these three sheets."""
 
-            chosen, *_ = arrival_rate_path_checks(f"{item.item_name}, all bases", paths, fleet_rate)
-            checks.append(chosen)
-            if len(paths) == 1:
-                continue
-            for base in self.bases:
-                _, *others = arrival_rate_path_checks(
-                    f"{item.item_name} at {base.base_name}", paths, lambda path, base=base, rate_at=rate_at: rate_at(base, path)
+    items: Sequence[Any]
+    bases: Sequence[BaseRawInput]
+    arrivals: Sequence[ArrivalRawInput]
+
+
+def arrivals_by_item(raw: LRUSheets) -> dict[str, Arrivals]:
+    """Each LRU's `arrivals` rows by base."""
+    rows: dict[str, Arrivals] = {item.item_name: {} for item in raw.items}
+    for row in raw.arrivals:
+        rows.setdefault(row.item_name, {})[row.base_name] = row
+    return rows
+
+
+def lru_paths(raw: LRUSheets, item: Any, arrivals: Arrivals) -> list[str]:
+    """The LRU's complete paths, the first of them the one used: `direct`
+    only when its `arrivals` cover every base."""
+    covered = all(base.base_name in arrivals for base in raw.bases)
+    sheets = {"bases": raw.bases, "arrivals": list(arrivals.values()) if covered else []}
+    return complete_paths(item, "arrival_rate", sheets)
+
+
+def lru_path_checks(raw: LRUSheets) -> list[Check]:
+    """Per LRU, which path gave its arrival rates, and per base a warning for
+    each other complete path more than 1% away or not computable."""
+    arrivals = arrivals_by_item(raw)
+    checks = []
+    for item in raw.items:
+        given = arrivals[item.item_name]
+        paths = lru_paths(raw, item, given)
+
+        def rate_at(base: BaseRawInput, path: str, item=item, given=given) -> float:
+            return arrival_rate_at(item, base, given, path)
+
+        def fleet_rate(path: str, rate_at=rate_at) -> float:
+            return rounded_sum([rate_at(base, path) for base in raw.bases])
+
+        chosen, *_ = arrival_rate_path_checks(f"{item.item_name}, all bases", paths, fleet_rate)
+        checks.append(chosen)
+        if len(paths) == 1:
+            continue
+        for base in raw.bases:
+            _, *others = arrival_rate_path_checks(
+                f"{item.item_name} at {base.base_name}", paths, lambda path, base=base, rate_at=rate_at: rate_at(base, path)
+            )
+            checks += others
+    return checks
+
+
+def arrival_errors(raw: LRUSheets) -> list[InitErrorDetails]:
+    """The `arrivals` rows naming an LRU or a base the other sheets do not
+    have, and those repeating a pair, each at its row."""
+    names = {
+        "item_name": ("items", {item.item_name for item in raw.items}),
+        "base_name": ("bases", {base.base_name for base in raw.bases}),
+    }
+    errors, seen = [], set()
+    for i, row in enumerate(raw.arrivals):
+        for column, (sheet, known) in names.items():
+            name = getattr(row, column)
+            if name not in known:
+                errors.append(
+                    input_error("unknown_arrivals_name", ("arrivals", i, column), f"{name} is not on the {sheet} sheet", name)
                 )
-                checks += others
-        return checks
+        pair = (row.item_name, row.base_name)
+        if pair in seen:
+            message = f"{row.item_name} at {row.base_name} has more than one row"
+            errors.append(input_error("repeated_arrival", ("arrivals", i), message, row))
+        seen.add(pair)
+    return errors
 
 
-def _error(kind: str, loc: tuple[int | str, ...], message: str, value: Any) -> InitErrorDetails:
+def pathless_errors(raw: LRUSheets) -> list[InitErrorDetails]:
+    """The LRUs with no complete path, each at its row of `items`, naming the
+    bases its `arrivals` lack and the other paths."""
+    arrivals = arrivals_by_item(raw)
+    # `TabularLayout.missing_inputs` reports an LRU without a path itself, unless the arrivals sheet has rows:
+    # it then counts that path as given for every LRU
+    kind = "uncovered_arrival_rate" if raw.arrivals else "missing_input_path"
+    errors = []
+    for i, item in enumerate(raw.items):
+        given = arrivals[item.item_name]
+        if lru_paths(raw, item, given):
+            continue
+        others = [path for name, path in type(item).INPUT_PATHS["arrival_rate"].items() if name != "direct"]
+        ways = ", or ".join(" + ".join(path) for path in others)
+        lacking = ", ".join(base.base_name for base in raw.bases if base.base_name not in given)
+        message = (
+            f"{item.item_name}: give its arrival_rate on the arrivals sheet for every base (it has none for "
+            f"{lacking}), or {ways}"
+        )
+        errors.append(input_error(kind, ("items", i), message, item))
+    return errors
+
+
+def input_error(kind: str, loc: tuple[int | str, ...], message: str, value: Any) -> InitErrorDetails:
+    """A validation error of `kind` at `loc`, a row or cell of a sheet."""
     return {"type": PydanticCustomError(kind, message), "loc": loc, "input": value}
 
 
@@ -303,11 +339,11 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
     added up when each base gives one."""
     to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
     to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
-    arrivals = raw.arrivals_by_item()
+    arrivals = arrivals_by_item(raw)
     items = []
     for item in raw.items:
         name, given = item.item_name, arrivals[item.item_name]
-        path = raw.paths(item, given)[0]
+        path = lru_paths(raw, item, given)[0]
         rates = {base.base_name: arrival_rate_at(item, base, given, path) for base in raw.bases}
         for base_name, rate in rates.items():
             _check_positive(rate, f"{name} at {base_name}: its arrival rate per day, from the {path} path,")

@@ -96,7 +96,11 @@ def item_curves(
 
 
 def total_efficient_curve(
-    curves: Mapping[str, pd.DataFrame], cost_cap: float, number_of_systems: int | None = None
+    curves: Mapping[str, pd.DataFrame],
+    cost_cap: float,
+    number_of_systems: int | None = None,
+    *,
+    allowances: Mapping[str, float] | None = None,
 ) -> pd.DataFrame:
     """Section 3.6: the total efficient curve from each LRU's own, by name.
 
@@ -114,7 +118,13 @@ def total_efficient_curve(
     every LRU and location. It ends where the next step would cost more than
     `cost_cap`, or every curve is at its end. With `number_of_systems`, also
     `availability`, after `expected_backorders`: the Aircraft Availability
-    Model's product over the LRUs (`aircraft_availability`)."""
+    Model's product over the LRUs (`aircraft_availability`).
+
+    A step may take the total past `cost_cap` by Model 3's allowance on its
+    cap, `COST_CAP_TOLERANCE` spares at the segment's price per spare, and
+    by the rounding of the curves' costs. With `allowances`, by curve name,
+    by that curve's allowance instead, and the index is not read: a curve
+    whose index counts no spares, as Model 5's, has no `units_purchased`."""
     if cost_cap <= 0:
         raise ValueError("cost_cap must be positive")
     if not curves:
@@ -140,12 +150,17 @@ def total_efficient_curve(
         value = quotients[best][k]
         if value == used_up:
             break
-        bought = units[best][k + 1] - units[best][k]
         next_cost = [*current_cost]
         next_cost[best] = cost[best][k + 1]
         total_cost = rounded_sum(next_cost)
-        # Model 3's allowance on its cap, in spares, and the rounding of each LRU's cost and of their sum
-        allowance = COST_CAP_TOLERANCE * (cost[best][k + 1] - cost[best][k]) / bought + len(names) * math.ulp(cost_cap)
+        if allowances is None:
+            bought = units[best][k + 1] - units[best][k]
+            # Model 3's allowance on its cap, in spares
+            allowance = COST_CAP_TOLERANCE * (cost[best][k + 1] - cost[best][k]) / bought
+        else:
+            bought, allowance = None, allowances[names[best]]
+        # and the rounding of each LRU's cost and of their sum
+        allowance += len(names) * math.ulp(cost_cap)
         if total_cost - cost_cap > allowance:
             break
         reached[best] = k + 1
@@ -157,6 +172,8 @@ def total_efficient_curve(
     steps = pd.RangeIndex(len(rows), name="step")
     columns = ["item_purchased", "units_purchased", "marginal_value", "cumulative_cost", "expected_backorders"]
     table = pd.DataFrame(rows, columns=columns, index=steps)
+    if allowances is not None:
+        table = table.drop(columns="units_purchased")
     places = np.array(path)
     if number_of_systems is not None:
         by_item = {name: np.array(b)[places[:, j]] for j, (name, b) in enumerate(zip(names, backorders, strict=True))}

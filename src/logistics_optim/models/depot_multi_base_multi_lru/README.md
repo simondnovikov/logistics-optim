@@ -113,7 +113,11 @@ unit per system the same column means a different rate to them.
 
 `path_checks()` records, per LRU, which path gave its rates and their total
 over the bases, and per base a warning for each other complete path that is
-more than 1% away there or cannot be computed.
+more than 1% away there or cannot be computed. It and the refusals above are
+functions of any input with these three sheets, which Model 11 shares:
+`lru_paths` (an LRU's complete paths), `lru_path_checks`, `arrival_errors`
+(the `arrivals` rows refused) and `pathless_errors` (the LRUs without a
+path), with `arrivals_by_item` and `input_error`.
 
 ### `resolve(raw)`
 
@@ -147,7 +151,7 @@ For each LRU in turn, the `LRUItem`, its Model 3 input and Model 3's
 `analytic_efficient_curve` for it. A generator; it refuses an input that
 cannot be computed before it computes the first curve.
 
-### `total_efficient_curve(curves, cost_cap, number_of_systems=None)`
+### `total_efficient_curve(curves, cost_cap, number_of_systems=None, *, allowances=None)`
 
 The core algorithm. It takes the LRUs' curves as tables by name, not the
 schema, so it runs on curves computed any other way: each in the shape of
@@ -159,7 +163,12 @@ takes the steepest of the LRUs' next segments (the largest drop in expected
 backorders per cost); of equally steep ones, that of the LRU given first.
 An LRU's segments are taken in their own order. It stops at the first
 segment that would cost more than `cost_cap` and does not look for a
-cheaper one, so some budget can be left, and at the end of every curve.
+cheaper one, so some budget can be left, and at the end of every curve. A
+segment may pass `cost_cap` by Model 3's allowance, `COST_CAP_TOLERANCE`
+spares at its price per spare, and the rounding of the costs. With
+`allowances`, a cost by curve name, by that curve's instead, and the curves'
+index is not read as a count of spares: there is no `units_purchased`
+(Model 11, whose curves are Model 5's, with stocks that can fall).
 
 One row per step (index `step`, step 0 with no stock), with columns:
 

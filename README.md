@@ -47,7 +47,9 @@ in closed form. Model 5 may compute the first two of its three steps, as its
 `table_rows` does, and only where a bound on them is at most 2,000,000
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
 of the run, which can be most of it); it then raises where `table_rows`
-raises. There (`tests/test_work.py` checks it, with random inputs and
+raises. Model 11 runs Model 5's `work` and `table_rows` for each of its
+families, so its `work` does the same for each (about 0.65 seconds on its
+example, under half the run). There (`tests/test_work.py` checks it, with random inputs and
 inputs built to be slow) runs took up to about 6 microseconds per unit, a
 unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
@@ -71,7 +73,9 @@ precision with many base channels and no spares, on a busy machine: about
 0.45 to 0.55 at 2.5 microseconds a unit), and about 1.5 to 16 times for
 Model 8 (the most with few slots empty on many subtypes at raised
 precision). For Model 10, measured for 0.27.0 on a busy machine with its
-checks included, it is about 1.7 to 2.6 times at 2.5 microseconds a unit.
+checks included, it is about 1.7 to 2.6 times at 2.5 microseconds a unit,
+and for Model 11, measured for 0.28.0 with its checks included, about 2.7
+to 14 times (the most on ten families).
 It is `inf` for an input too
 large to count in a float, never NaN.
 
@@ -84,8 +88,9 @@ inputs of thousands of applications at few stock levels included. It
 counts at raised precision whenever the run is computed there, asked or
 not (`runs_in_decimal`), and there each term's Decimal logarithms (the
 availability is carried in logarithms), up to about 280 microseconds a
-term. Model 10's `work` bounds its checks too, since its `postcheck`
-computes every LRU's curve again. The other models' checks are not counted.
+term. The `work` of Models 10 and 11 bounds their checks too, since their
+`postcheck` computes every LRU's curve again. The other models' checks are
+not counted.
 
 Every model records what it decides and finds, as `logistics_optim.checks.Check`s
 (stage, item, finding, decision, level):
@@ -107,7 +112,8 @@ Whoever shows a table should show the `warning`-level checks with it.
 
 A model that extends another calls the other's functions rather than
 repeating them (Model 3 runs Model 2's allocation over Model 1's tables,
-and Model 10 runs Model 3 for each LRU), and its README says which. What several models need alike, and none owns, is
+Model 10 runs Model 3 for each LRU and Model 11 Model 5 for each LRU with
+its SRUs), and its README says which. What several models need alike, and none owns, is
 in the package itself:
 
 - `logistics_optim.precision` — the decimal arithmetic of raised precision,
@@ -280,14 +286,20 @@ steps of an allocation by total expected backorders, not every stock.
   warning, where an LRU's expected backorders exceed the fleet. With one LRU
   it would not be Model 3's column, which counts the systems down from the
   backorders' distribution. The allocation does not use it, as in Model 2.
+- **Model 11** is Model 10 with each LRU's SRUs, as in Model 5: its
+  availability is the same product, each LRU's expected backorders being
+  those of its bases added up, with its SRUs' backorders in them only
+  through the delay they add at the depot, and N the whole fleet. It is
+  blank, with Model 2's warning, where an LRU's expected backorders exceed
+  the fleet, and with one LRU it would not be Model 5's column.
 - **Model 7** needs `number_of_systems` to compute anything, so its table
   always has the column. It is `1 - expected_backorders / number_of_systems`,
   as in Model 6, and there it is exactly the expected share of systems operating:
   the fleet is finite, so the backorders never exceed the systems.
-- **A `quantity_per_system` above 1** (Models 1 to 7 and 10, on `items`: units of
+- **A `quantity_per_system` above 1** (Models 1 to 7, 10 and 11, on `items`: units of
   the LRU on each system). Their rate columns give the item's removals as
   the repair shop receives them, all installed units together, so the
-  quantity enters no rate. Models 1 to 6 and 10 take the units as one pooled item
+  quantity enters no rate. Models 1 to 6, 10 and 11 take the units as one pooled item
   and keep their formulas above, which take every missing unit of an item to
   hold down a system of its own, so their column is not the share of systems
   with all their units installed; `precompute` warns
@@ -353,10 +365,10 @@ one per sheet (no file I/O — read and write the frames however you like):
 
 A `list` field of the raw input becomes a sheet with one row per element
 (Model 2: `items`; Models 3 and 6: `items`, `bases`; Model 10: `items`,
-`bases`, `arrivals`; Model 4: `items`, `srus`;
+`bases`, `arrivals`; Model 11: `items`, `bases`, `arrivals`, `srus`; Model 4: `items`, `srus`;
 Model 5: `items`, `bases`, `srus`; Model 8: `items`, `subtypes`,
 `applications`; Model 9: `items`, `flying_program`); the remaining fields are the columns of
-a single-row sheet (Models 1 and 7: `items`, Models 2 to 6 and 8 to 10: `settings`). A sheet that lists the same
+a single-row sheet (Models 1 and 7: `items`, Models 2 to 6 and 8 to 11: `settings`). A sheet that lists the same
 kind of thing has the same name in every model, so one set of tables can be
 offered to all of them. Blank cells and missing columns fall back to the
 schema defaults; sheet and column names are matched ignoring case and
