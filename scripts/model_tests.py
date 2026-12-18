@@ -13,11 +13,14 @@ are run whenever a changed file is imported by a model. When only files of model
 model's name parametrizes only those of the changed models and the models built on them are run (`--models`,
 tests/conftest.py).
 
-Every test is run when a changed file is imported by no test and by no model (the lock, an example workbook)."""
+Every test is run when a changed file is imported by no test and by no model (the lock, an example workbook), and
+when the imports cannot be read: a file that does not parse, or a module imported by a name that is put together
+anywhere but in the registry and the files that go over every model."""
 
 import argparse
 import ast
 import functools
+import re
 import subprocess
 import sys
 from fnmatch import fnmatchcase
@@ -31,6 +34,9 @@ MODELS_DIR = "src/logistics_optim/models/"
 REGISTRY = "src/logistics_optim/registry.py"
 # no test reads these
 UNTESTED = ("README.md", "LICENSE", ".gitignore", ".github/*")
+# functions that import the module they are given
+IMPORTERS = ("import_module", "find_spec", "__import__", "importorskip")
+DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+")
 
 
 def _module_files(name: str, root: Path) -> set[str]:
@@ -40,18 +46,39 @@ def _module_files(name: str, root: Path) -> set[str]:
     return {file for stem in stems for file in (f"{stem}.py", f"{stem}/__init__.py") if (root / file).is_file()}
 
 
+@functools.cache
+def _tree(path: str, root: Path) -> ast.Module:
+    return ast.parse((root / path).read_text())
+
+
+def unresolved_imports(path: str, root: Path = ROOT) -> list[int]:
+    """The lines where `path` imports a module by a name that is not written out in full, which `reach()` cannot
+    follow."""
+    lines = []
+    for node in ast.walk(_tree(path, root)):
+        called = node.func if isinstance(node, ast.Call) else None
+        if (called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")) in IMPORTERS:
+            name = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
+            if not isinstance(name, str) or name.startswith("."):
+                lines.append(node.lineno)
+    return lines
+
+
 def imported(path: str, root: Path = ROOT) -> set[str]:
-    """The repository's files that `path` imports itself, anywhere in it."""
+    """The repository's files that `path` imports itself, anywhere in it: by an import statement, or named in a
+    string, whatever it is given to (`import_module("a.b")`, `monkeypatch.setattr("a.b.f", ...)`)."""
     package = path.removesuffix(".py").removesuffix("/__init__").split("/")
     package = package[1:] if path.endswith("/__init__.py") else package[1:-1]
     names: set[str] = set()
-    for node in ast.walk(ast.parse((root / path).read_text())):
+    for node in ast.walk(_tree(path, root)):
         if isinstance(node, ast.Import):
             names |= {alias.name for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             above = package[: len(package) - node.level + 1] if node.level else []
             module = ".".join([*above, *(node.module.split(".") if node.module else [])])
             names |= {module, *(f"{module}.{alias.name}" for alias in node.names)}
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED_NAME.fullmatch(node.value):
+            names.add(node.value)
     return {file for name in names for file in _module_files(name, root)} - {path}
 
 
@@ -97,9 +124,20 @@ def plan(paths: list[str], root: Path = ROOT) -> tuple[list[str], list[str] | No
     paths = [path for path in paths if not any(fnmatchcase(path, pattern) for pattern in UNTESTED)]
     if not paths:
         return [], None
-    packages = {name: reach(f"{MODELS_DIR}{name}/__init__.py", root) for name in models(root)}
-    changed_models = sorted(name for name, reached in packages.items() if any(path in reached for path in paths))
-    hit = {path: [test for test in tests if path in reach(test, root)] for path in paths}
+    try:
+        packages = {name: reach(f"{MODELS_DIR}{name}/__init__.py", root) for name in models(root)}
+        reached = {test: reach(test, root) for test in tests}
+        known = {REGISTRY, *(test for test in tests if goes_over_every_model(test, root))}
+        files_read = set().union(*packages.values(), *reached.values())
+        if any(unresolved_imports(file, root) for file in files_read - known):
+            return tests, None
+    except SyntaxError:
+        return tests, None
+    # a model changed when its package imports a changed file, or holds one
+    changed_models = sorted(
+        name for name, package in packages.items() if any(path in package or model_of(path) == name for path in paths)
+    )
+    hit = {path: [test for test in tests if path in reached[test]] for path in paths}
     if any(not hit[path] and not any(path in reached for reached in packages.values()) for path in paths):
         return tests, None
     files = {test for found in hit.values() for test in found}
