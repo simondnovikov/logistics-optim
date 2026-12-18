@@ -1,0 +1,345 @@
+"""Which tests a change runs (`scripts/model_tests.py`, and `--models` of tests/conftest.py), on a made-up
+repository: what the real models are built on is theirs to change."""
+
+import importlib.util
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from logistics_optim.registry import list_models
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("model_tests", ROOT / "scripts" / "model_tests.py")
+model_tests = importlib.util.module_from_spec(_spec)
+sys.modules["model_tests"] = model_tests
+_spec.loader.exec_module(model_tests)
+
+PACKAGE = "src/logistics_optim/"
+MODELS = model_tests.MODELS_DIR
+FILES = {
+    f"{PACKAGE}__init__.py": "",
+    f"{PACKAGE}registry.py": "import importlib\ndef list_models():\n    return importlib.import_module(f'{__package__}.models')\n"
+    "def get_model(name):\n    return list_models()[name]\n",
+    f"{PACKAGE}tails.py": "",
+    f"{PACKAGE}eligibility.py": "from .registry import list_models\ndef check():\n    return list_models()\n",
+    f"{MODELS}__init__.py": "",
+    f"{MODELS}first/__init__.py": "from logistics_optim.registry import get_model\nfrom .compute import table\n",
+    f"{MODELS}first/compute.py": "from ...tails import tail\n",
+    f"{MODELS}first/README.md": "",
+    f"{MODELS}second/__init__.py": "from .compute import table\n",
+    f"{MODELS}second/compute.py": "from ..first.compute import table\n",
+    f"{MODELS}second/unused.py": "",
+    f"{MODELS}leaf/__init__.py": "from . import compute\n",
+    f"{MODELS}leaf/compute.py": "",
+    "tests/e2e_helpers.py": "",
+    "tests/raw_examples.py": "from logistics_optim.registry import list_models\nRAW_EXAMPLES = list_models()\n",
+    "tests/test_first.py": "from e2e_helpers import write\nfrom logistics_optim.models.first import table\n",
+    # takes its own model from the registry, by its name
+    "tests/test_second.py": "from logistics_optim.registry import get_model\nSPEC = get_model('second')\n",
+    "tests/test_leaf.py": "import logistics_optim.models.leaf\n",
+    "tests/test_registry.py": "from raw_examples import RAW_EXAMPLES\n",
+    "tests/test_eligibility.py": "from logistics_optim.eligibility import check\n",
+    "tests/test_tails.py": "from logistics_optim.tails import tail\n",
+    "examples/first.xlsx": "",
+}
+EVERY = ["eligibility", "first", "leaf", "registry", "second", "tails"]
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content)
+    for cached in (model_tests.reach, model_tests.named, model_tests._tree):
+        cached.cache_clear()
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """`second` is built on `first`, `leaf` on nothing; `first` uses `tails`. The registry's test and the
+    eligibility's go over every model."""
+    _write(tmp_path, FILES)
+    return tmp_path
+
+
+def _short(files: tuple[str, ...]) -> list[str]:
+    return [file.removeprefix("tests/test_").removesuffix(".py") for file in files]
+
+
+def _plan(root: Path, *paths: str) -> tuple[list[str], list[str], list[str]]:
+    """The files run whole, those run with the cases of some models only, and those models."""
+    planned = model_tests.plan(list(paths), root)
+    return _short(planned.whole), _short(planned.narrowed), list(planned.models)
+
+
+def _over(root: Path) -> list[str]:
+    return _short(tuple(file for file in model_tests.test_files(root) if model_tests.goes_over_every_model(file, root)))
+
+
+def test_the_files_that_go_over_every_model_list_the_registry_themselves_or_through_what_they_import(repo: Path) -> None:
+    assert _over(repo) == ["eligibility", "registry"]
+    # `second`'s own file takes its own model from the registry by name, which is an import of that model
+    assert f"{MODELS}second/compute.py" in model_tests.reach("tests/test_second.py", repo)
+
+
+def test_a_models_own_file_that_takes_its_model_by_a_name_in_a_constant_does_not_go_over_every_model(repo: Path) -> None:
+    content = "from logistics_optim import registry\nNAME = 'leaf'\nSPEC = registry.get_model(NAME)\nOTHER = registry.get_model('second')\n"
+    _write(repo, {"tests/test_leaf.py": content})
+
+    assert _over(repo) == ["eligibility", "registry"]
+    assert _plan(repo, f"{MODELS}leaf/compute.py") == (["leaf"], ["eligibility", "registry"], ["leaf"])
+    # the other model it names is an import
+    assert _plan(repo, f"{MODELS}second/compute.py") == (["leaf", "second"], ["eligibility", "registry"], ["second"])
+
+
+def test_a_file_that_goes_over_every_model_and_imports_a_changed_test_file_is_run_whole(repo: Path) -> None:
+    _write(repo, {"tests/test_eligibility.py": FILES["tests/test_eligibility.py"] + "from test_tails import helper\n"})
+
+    assert _plan(repo, "tests/test_tails.py") == (["eligibility", "tails"], [], [])
+    assert _plan(repo, "tests/test_tails.py", f"{MODELS}leaf/compute.py") == (["eligibility", "leaf", "tails"], ["registry"], ["leaf"])
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "from logistics_optim.registry import get_model\ndef spec(name):\n    return get_model(name)\n",
+        # a name that is a constant at the top and something else further down
+        "from logistics_optim.registry import get_model\nNAME = 'leaf'\ndef test(NAME):\n    get_model(NAME)\n",
+        "from logistics_optim.registry import get_model\nNAME = 'leaf'\nfor NAME in ['first']:\n    get_model(NAME)\n",
+        "from logistics_optim.registry import get_model\nNAME = 'leaf'\nSPECS = [get_model(NAME) for NAME in ['first']]\n",
+        "from logistics_optim.registry import get_model\nSPECS = list(map(get_model, ['leaf', 'first']))\n",
+        "from logistics_optim.registry import get_model as take\nSPEC = take('leaf')\n",
+        "from logistics_optim import registry\nSPECS = getattr(registry, 'list_models')()\nregistry.list_models\n",
+        "from logistics_optim.registry import list_models\nSPECS = list_models()\n",
+        "from logistics_optim.registry import list_models as every\nSPECS = every()\n",
+        "from logistics_optim.eligibility import check\n",
+        "import importlib\ndef module(name):\n    return importlib.import_module(f'logistics_optim.models.{name}')\n",
+    ],
+)
+def test_a_models_own_file_that_takes_models_from_the_registry_goes_over_every_model(repo: Path, content: str) -> None:
+    _write(repo, {"tests/test_leaf.py": "import logistics_optim.models.leaf\n" + content})
+
+    assert _over(repo) == ["eligibility", "leaf", "registry"]
+    assert _plan(repo, f"{MODELS}second/compute.py") == (["second"], ["eligibility", "leaf", "registry"], ["second"])
+    assert _plan(repo, f"{MODELS}leaf/compute.py") == ([], ["eligibility", "leaf", "registry"], ["leaf"])
+    # changed itself, it is run whole
+    assert _plan(repo, f"{MODELS}leaf/compute.py", "tests/test_leaf.py") == (["leaf"], ["eligibility", "registry"], ["leaf"])
+
+
+@pytest.mark.parametrize(
+    ("path", "whole", "narrowed", "models"),
+    [
+        # a model nothing is built on: its file, and its cases in the files that go over every model
+        (f"{MODELS}leaf/compute.py", ["leaf"], ["eligibility", "registry"], ["leaf"]),
+        (f"{MODELS}second/compute.py", ["second"], ["eligibility", "registry"], ["second"]),
+        # a model another is built on
+        (f"{MODELS}first/compute.py", ["first", "second"], ["eligibility", "registry"], ["first", "second"]),
+        # a model's README is read through its package
+        (f"{MODELS}first/README.md", ["first", "second"], ["eligibility", "registry"], ["first", "second"]),
+        # a module that models import: they, and the files that go over every model, with every case
+        (f"{PACKAGE}tails.py", ["eligibility", "first", "registry", "second", "tails"], [], []),
+        (f"{PACKAGE}registry.py", ["eligibility", "first", "registry", "second"], [], []),
+        # one that only a test imports
+        (f"{PACKAGE}eligibility.py", ["eligibility"], [], []),
+        ("tests/raw_examples.py", ["registry"], [], []),
+        ("tests/e2e_helpers.py", ["first"], [], []),
+        # a test file
+        ("tests/test_leaf.py", ["leaf"], [], []),
+        ("tests/test_registry.py", ["registry"], [], []),
+        # nothing imports these
+        ("uv.lock", EVERY, [], []),
+        ("examples/first.xlsx", EVERY, [], []),
+        ("tests/conftest.py", EVERY, [], []),
+        (f"{MODELS}second/unused.py", EVERY, [], []),
+        (f"{MODELS}gone/compute.py", EVERY, [], []),
+        # no test reads these
+        ("README.md", [], [], []),
+        (".github/workflows/ci.yml", [], [], []),
+    ],
+)
+def test_what_a_change_runs(repo: Path, path: str, whole: list[str], narrowed: list[str], models: list[str]) -> None:
+    assert _plan(repo, path) == (whole, narrowed, models)
+
+
+def test_several_changes(repo: Path) -> None:
+    assert _plan(repo) == ([], [], [])
+    assert _plan(repo, f"{MODELS}leaf/compute.py", "README.md") == (["leaf"], ["eligibility", "registry"], ["leaf"])
+    assert _plan(repo, f"{MODELS}leaf/compute.py", f"{MODELS}second/compute.py") == (
+        ["leaf", "second"],
+        ["eligibility", "registry"],
+        ["leaf", "second"],
+    )
+    # a model with its own test file, as a model's pull request has them: still only its cases elsewhere
+    assert _plan(repo, f"{MODELS}leaf/compute.py", f"{MODELS}leaf/README.md", "tests/test_leaf.py") == (
+        ["leaf"],
+        ["eligibility", "registry"],
+        ["leaf"],
+    )
+    # a file that goes over every model and changed itself is run whole
+    assert _plan(repo, f"{MODELS}leaf/compute.py", "tests/test_registry.py") == (["leaf", "registry"], ["eligibility"], ["leaf"])
+    # with a module that is no model's, every case
+    assert _plan(repo, f"{MODELS}leaf/compute.py", f"{PACKAGE}eligibility.py") == (["eligibility", "leaf", "registry"], [], [])
+    assert _plan(repo, f"{MODELS}leaf/compute.py", "uv.lock") == (EVERY, [], [])
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["__import__('logistics_optim.models.second.unused')", "import pytest\npytest.importorskip('logistics_optim.models.second.unused')"],
+)
+def test_a_module_given_to_an_importer_by_its_name_is_imported(repo: Path, line: str) -> None:
+    _write(repo, {"tests/test_leaf.py": line + "\n"})
+
+    assert _plan(repo, f"{MODELS}second/unused.py") == (["leaf"], ["eligibility", "registry"], ["second"])
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "def test(monkeypatch):\n    monkeypatch.setattr('logistics_optim.models.second.compute.table', None)",
+        "TARGET = 'logistics_optim.models.second.compute.table'",
+        "from unittest import mock\nmock.patch(target='logistics_optim.models.second.compute.table')",
+    ],
+)
+def test_a_dotted_string_that_names_a_module_runs_the_file_it_is_in(repo: Path, lines: str) -> None:
+    """Whatever the string is for. It is not an import, though: a module that only strings name is imported by
+    nothing, and its change runs everything."""
+    _write(repo, {"tests/test_leaf.py": lines + "\n" + lines.replace("compute.table", "unused.f") + "\n"})
+
+    assert _plan(repo, f"{MODELS}second/compute.py") == (["leaf", "second"], ["eligibility", "registry"], ["second"])
+    assert _plan(repo, f"{MODELS}second/unused.py") == (EVERY, [], [])
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "from importlib import import_module as load\nload(f'logistics_optim.{name}')",
+        "from unittest import mock\nmock.patch('logistics_optim.' + name + '.f')",
+        "import runpy\nrunpy.run_module('logistics_optim.%s' % name)",
+        "import runpy\nrunpy.run_module('logistics_optim.{}'.format(name))",
+        "from importlib import import_module\nimport_module(name)",
+        "from importlib import import_module\nimport_module('.tails', 'logistics_optim')",
+    ],
+)
+def test_a_module_that_is_no_model_named_by_a_string_put_together_runs_everything(repo: Path, lines: str) -> None:
+    _write(repo, {"tests/test_registry.py": FILES["tests/test_registry.py"] + f"name = 'tails'\n{lines}\n"})
+
+    assert model_tests.named("tests/test_registry.py", repo).unread == (4,)
+    assert _plan(repo, f"{MODELS}second/compute.py") == (EVERY, [], [])
+
+
+def test_a_string_put_together_that_names_no_module_of_the_repository_is_nothing(repo: Path) -> None:
+    _write(repo, {"tests/test_tails.py": "name = 'x'\nf'pandas.{name}'\nf'src/logistics_optim/{name}.py'\nf'{name}.logistics_optim'\n"})
+
+    assert model_tests.named("tests/test_tails.py", repo).unread == ()
+
+
+@pytest.mark.parametrize("content", ["def (:\n", b"\xe9 = 1\n"])
+def test_a_file_that_cannot_be_read_runs_everything(repo: Path, content: str | bytes) -> None:
+    file = repo / f"{MODELS}leaf/compute.py"
+    file.write_bytes(content) if isinstance(content, bytes) else file.write_text(content)
+    _write(repo, {})
+
+    assert _plan(repo, f"{MODELS}first/compute.py") == (EVERY, [], [])
+
+
+def test_every_test_file_is_found_in_any_directory(repo: Path) -> None:
+    _write(repo, {"tests/more/test_deeper.py": "", "tests/more/other_test.py": "", "tests/more/helper.py": ""})
+
+    assert model_tests.test_files(repo)[:2] == ["tests/more/other_test.py", "tests/more/test_deeper.py"]
+    assert len(model_tests.plan(["uv.lock"], repo).whole) == len(EVERY) + 2
+
+
+def _git(repo: Path, *args: str) -> None:
+    identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"]
+    subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True)
+
+
+def test_a_change_of_the_version_alone_is_no_change(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = 'name = "numpy"\nversion = "2.0.0"\nsdist = "a"\n\nname = "logistics-optim"\nversion = "0.1.0"\n'
+    _write(repo, {"pyproject.toml": 'name = "logistics-optim"\nversion = "0.1.0"\n', "uv.lock": lock})
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "start")
+    monkeypatch.setattr(model_tests, "BASE", "main")
+    _git(repo, "checkout", "-q", "-b", "branch")
+
+    _write(repo, {"pyproject.toml": 'name = "logistics-optim"\nversion = "0.1.1"\n', "uv.lock": lock.replace("0.1.0", "0.1.1")})
+    (repo / f"{MODELS}leaf/compute.py").write_text("x = 1\n")
+    assert model_tests.changed(repo) == [f"{MODELS}leaf/compute.py"]
+
+    # another package's version line alone
+    _write(repo, {"uv.lock": lock.replace("2.0.0", "2.0.1")})
+    assert "uv.lock" in model_tests.changed(repo)
+
+    # a dependency moved too, or anything else in the file
+    _write(repo, {"uv.lock": lock.replace("0.1.0", "0.1.1").replace("2.0.0", "2.0.1").replace('"a"', '"b"')})
+    _write(repo, {"pyproject.toml": 'name = "logistics-optim"\nversion = "0.1.1"\nrequires = "x"\n'})
+    assert model_tests.changed(repo) == ["pyproject.toml", f"{MODELS}leaf/compute.py", "uv.lock"]
+
+
+CASES = """import pytest
+from logistics_optim.registry import list_models
+
+NAMES = [spec.name for spec in list_models()]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_by_name(name): ...
+
+
+@pytest.mark.parametrize("spec", list_models(), ids=lambda spec: spec.name)
+def test_by_spec(spec): ...
+
+
+@pytest.mark.parametrize(("name", "other"), [(NAMES[0], 1), (NAMES[1], 2)])
+def test_with_another_parameter(name, other): ...
+
+
+@pytest.mark.parametrize("word", ["a", "b"])
+def test_that_names_no_model(word): ...
+
+
+def test_without_parameters(): ...
+"""
+
+
+def _collect(directory: Path, *arguments: str) -> subprocess.CompletedProcess:
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", *arguments]
+    return subprocess.run(command, cwd=directory, check=False, capture_output=True, text=True)
+
+
+def test_models_keeps_the_cases_of_those_models_and_the_cases_that_name_none(tmp_path: Path) -> None:
+    """With the real registry: a case parametrized by a model's name or by its spec is left out for another
+    model, and a case that names no model stays."""
+    shutil.copy(ROOT / "tests" / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_cases.py").write_text(CASES)
+    names = [spec.name for spec in list_models()]
+    asked, another = names[0], names[1]
+
+    every = [line for line in _collect(tmp_path).stdout.splitlines() if "::" in line]
+    kept = [line for line in _collect(tmp_path, f"--models={asked}").stdout.splitlines() if "::" in line]
+
+    assert len(every) == 2 * len(names) + 2 + 2 + 1
+    assert kept == [
+        f"test_cases.py::test_by_name[{asked}]",
+        f"test_cases.py::test_by_spec[{asked}]",
+        f"test_cases.py::test_with_another_parameter[{asked}-1]",
+        "test_cases.py::test_that_names_no_model[a]",
+        "test_cases.py::test_that_names_no_model[b]",
+        "test_cases.py::test_without_parameters",
+    ]
+    both = [line for line in _collect(tmp_path, f"--models={asked},{another}").stdout.splitlines() if "::" in line]
+    assert len(both) == len(kept) + 3
+
+
+@pytest.mark.parametrize("asked", ["", "no_such_model", "Model7"])
+def test_models_refuses_a_name_that_is_no_models(tmp_path: Path, asked: str) -> None:
+    shutil.copy(ROOT / "tests" / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_cases.py").write_text(CASES)
+
+    refused = _collect(tmp_path, f"--models={asked},{list_models()[0].name}" if asked else "--models=")
+
+    assert refused.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "no model is named" in refused.stderr
