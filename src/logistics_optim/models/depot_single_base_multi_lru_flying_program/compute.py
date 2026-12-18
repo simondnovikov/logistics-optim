@@ -29,6 +29,7 @@ from ..depot_multi_base_single_lru.compute import (
     most_relative_excess,
     most_variance_excess,
     negative_binomial_table,
+    variance_below_mean,
 )
 from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_multi_lru.compute import table_rows as _model_2_table_rows
@@ -814,9 +815,10 @@ def _unresolved_steps(params: Params, table: pd.DataFrame) -> pd.Series:
 def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed table shows that its reader has to know:
     expected backorders below zero or going up, availability above 1 or
-    falling by at most `ROUNDING_FALL` at a step (rounding residue),
-    availability below 0 (the source's count of more than NAC systems
-    down), availability falling by more at a step (the shopping list's
+    falling by at most `ROUNDING_FALL` at a step (rounding residue), a
+    depot backorder variance below its mean where the base's pipeline fell
+    back to the Poisson (`_depot_variance_checks`), availability below 0
+    (the source's count of more than NAC systems down), availability falling by more at a step (the shopping list's
     choice), steps where no item's benefit is positive (a warning, or an
     info check where availability is already within `ROUNDING_FALL` of
     1), at raised precision steps whose best benefit is positive but too
@@ -854,6 +856,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 f"bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
             )
             checks += [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
+    checks += _depot_variance_checks(params, table, raised_precision=raised_precision)
     falls = change < -ROUNDING_FALL
     if falls.any():
         checks.append(
@@ -967,6 +970,59 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 "info",
             )
         )
+    return checks
+
+
+def _depot_variance_checks(params: Params, table: pd.DataFrame, *, raised_precision: bool) -> list[Check]:
+    """Under `vari-metric`, a `warning` per item with rows of the shopping
+    list where the item's split holds depot stock and the base's mean is
+    positive, but the depot's backorder variance is below its mean by more
+    than rounding (Model 3's `variance_below_mean`) or below zero, which
+    the source rules out: the base's pipeline was taken as Poisson there
+    (`_base_excess`). Where the two are equal up to rounding, the Poisson
+    is the negative binomial to the arithmetic's resolution, and nothing is
+    recorded."""
+    if params.approximation == "metric":
+        return []
+    if raised_precision:
+        decision = (
+            f"At those depot stocks the depot's backorders lie below what its table's recursions resolve in "
+            f"{DECIMAL_DIGITS}-digit arithmetic, and the item's base backorders and confidences there are "
+            "the Poisson's, not the source's negative binomial's. Computed without raised precision, the depot's "
+            "table is summed from its definitions, which resolve them."
+        )
+    else:
+        decision = (
+            "At those depot stocks the item's base backorders and confidences are the Poisson's, not the "
+            "source's negative binomial's. Raised precision would not remove it: its recursions resolve the "
+            "depot's table less well than doubles at deep depot stock."
+        )
+    hours = ProgramHours(params.flying_program)
+    checks = []
+    with localcontext(decimal_context()):
+        for item in params.items:
+            means = pipeline_means(item, hours, params.evaluation_day)
+            depot = _depot_table(item, means, raised_precision)
+            positive = [_base_moments(means, ebo, ebo)[0] > 0 for ebo in depot["expected_backorders"]]
+            ebo = depot["expected_backorders"].astype(float)
+            vbo = depot["backorder_variance"].astype(float)
+            below = (variance_below_mean(vbo, ebo) | (vbo < 0)).to_numpy()
+            found = (depot.index.to_numpy() > 0) & np.array(positive) & below
+            under = pd.Series(found[table[f"depot_stock_{item.item_name}"].to_numpy()], index=table.index)
+            if under.any():
+                checks.append(
+                    Check(
+                        "postcheck",
+                        item.item_name,
+                        f"The depot's backorder variance of {item.item_name} is below its expected backorders by "
+                        f"more than rounding, or below zero, in {int(under.sum())} of {len(table)} rows where the "
+                        f"item's split holds depot stock, the first at step {under.idxmax()}, although the "
+                        "source's analysis has it above; the base's pipeline was taken as Poisson there, the "
+                        "limit of the negative binomial as its variance approaches its mean.",
+                        decision,
+                        "warning",
+                    )
+                )
     return checks
 
 

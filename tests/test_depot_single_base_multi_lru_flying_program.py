@@ -10,6 +10,9 @@ from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
 from logistics_optim.checks import checks_frame
+from logistics_optim.models.depot_multi_base_single_lru.compute import (
+    VARIANCE_TOLERANCE,
+)
 from logistics_optim.models.depot_single_base_multi_lru_flying_program import (
     EXAMPLE,
     DepotSingleBaseMultiLRUFlyingProgramInput,
@@ -41,6 +44,10 @@ from logistics_optim.models.depot_single_base_multi_lru_flying_program.plots imp
     plot_availability_curve,
     plot_efficient_curve,
     plot_stock_levels_by_item,
+)
+from logistics_optim.models.single_base_single_lru import (
+    SingleBaseSingleLRUInput,
+    backorder_table,
 )
 from logistics_optim.precision import decimal_context
 from logistics_optim.registry import get_model
@@ -513,7 +520,7 @@ def test_at_raised_precision_the_logarithms_stay_decimal_up_to_each_exp():
 def test_marginal_value_is_formed_in_logarithms_where_the_ranked_ratio_is_beyond_a_double():
     """B_j / c_j = 2 e^-100 / 1e-310 is a double although the scaled ratio
     2 / 1e-310, times the normal double e^-100, is not."""
-    params = small()
+    params = small().model_copy(update={"items": small().items[:1]})
     tables = one_item_table([[-100.0, -100.0], [-99.0, -99.0]], unit_cost=1e-310)
     table = shopping_list(tables, 1, 1.0)
 
@@ -528,7 +535,8 @@ def test_a_ratio_of_minus_infinity_is_not_reported_as_beyond_a_double():
     table = shopping_list(one_item_table([[-1.0, -0.5], [-math.inf, -math.inf], [-0.5, -0.2]]), 1, 10.0)
 
     assert table.loc[1, "scaled_marginal_value"] == -math.inf
-    assert not [check for check in postcheck(small(), table) if check.finding.startswith("The best benefit")]
+    params = small().model_copy(update={"items": small().items[:1]})
+    assert not [check for check in postcheck(params, table) if check.finding.startswith("The best benefit")]
 
 
 def test_marginal_value_at_raised_precision_is_its_decimal_logarithm_exponentiated_once():
@@ -652,6 +660,8 @@ def hand_made_list(benefits: list[float], stock_a: list[int], availability: list
             "availability": availability,
             "stock_level_a": stock_a,
             "stock_level_b": [step - (stock - stock_a[0]) for step, stock in zip(steps, stock_a)],
+            "depot_stock_a": 0,
+            "depot_stock_b": 0,
         },
         index=pd.RangeIndex(len(stock_a), name="step"),
     )
@@ -976,6 +986,98 @@ def test_postcheck_finds_no_residue_in_the_example(raised_precision):
     table = analytic_shopping_list(params, raised_precision=raised_precision)
 
     assert [check.level for check in postcheck(params, table, raised_precision=raised_precision)] == ["info"]
+
+
+def depot_only(failures_per_flying_hour: float, max_stock_level: int) -> DepotSingleBaseMultiLRUFlyingProgramInput:
+    """One item every failure of which goes to the depot, with no order and
+    ship time: the base's pipeline is the depot's backorders alone."""
+    item = LRUItem(
+        item_name="a",
+        unit_cost=1.0,
+        failures_per_flying_hour=failures_per_flying_hour,
+        nrts_share=1.0,
+        base_repair_time=1,
+        order_and_ship_time=0,
+        depot_repair_time=20,
+        max_stock_level=max_stock_level,
+    )
+    return DepotSingleBaseMultiLRUFlyingProgramInput(
+        items=[item],
+        flying_program=[FlyingPeriod(from_day=0, flying_hours_per_day=1.0)],
+        evaluation_day=40,
+        number_of_systems=1,
+        cost_cap=1e9,
+    )
+
+
+def test_where_the_depot_variance_equals_its_mean_the_poisson_limit_is_used_and_not_recorded():
+    # a depot pipeline of 2e-17 units: its backorders' variance and mean are equal as doubles
+    params = depot_only(1e-18, 5)
+    item = params.items[0]
+    table = analytic_shopping_list(params)
+    depot = depot_table(params, item)
+    depot_stock = int(table["depot_stock_a"].iloc[-1])
+    ebo, vbo = depot.loc[depot_stock, ["expected_backorders", "backorder_variance"]]
+    assert depot_stock > 0 and ebo > 0 and vbo == ebo
+
+    base = compute.base_table(params, item, depot_stock, ebo, vbo, 3)
+    poisson = SingleBaseSingleLRUInput(arrival_rate=ebo, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=3)
+    pd.testing.assert_series_equal(
+        base["expected_backorders"], backorder_table(poisson)["expected_backorders"], check_names=False
+    )
+    assert [check.level for check in postcheck(params, table)] == ["info"]
+
+
+def test_postcheck_flags_a_depot_variance_below_its_mean_where_the_base_falls_back_to_the_poisson():
+    # at raised precision the depot's recursions leave residue at deep depot stock
+    params = depot_only(1e-7, 10)
+    item = params.items[0]
+    table = analytic_shopping_list(params, raised_precision=True)
+    depot = depot_table(params, item, raised_precision=True)
+    stock = table.loc[7, "depot_stock_a"]
+    ebo, vbo = depot.loc[stock, ["expected_backorders", "backorder_variance"]]
+    assert stock > 0 and 0 < vbo < ebo - Decimal(VARIANCE_TOLERANCE) * ebo
+    assert item_table(params, item, raised_precision=True).loc[7, "pipeline_mean"] > 0
+    assert compute._base_excess(params, stock, ebo, ebo, vbo) == 0
+
+    checks = postcheck(params, table, raised_precision=True)
+
+    (under,) = [check for check in checks if "depot's backorder variance" in check.finding]
+    assert under.item == "a" and under.level == "warning" and not under.suggests_raised_precision
+    assert under.finding.startswith("The depot's backorder variance of a is below its expected backorders")
+    assert "in 1 of 11 rows" in under.finding and "the first at step 7" in under.finding
+    assert "50-digit" in under.decision and "without raised precision" in under.decision
+    assert "full availability" not in under.decision
+    metric = params.model_copy(update={"approximation": "metric"})
+    assert not [check for check in postcheck(metric, table, raised_precision=True) if "depot's" in check.finding]
+    # the decision's remedy: in doubles the same input has no such row
+    doubles = analytic_shopping_list(params)
+    assert not [check for check in postcheck(params, doubles) if "depot's" in check.finding]
+
+
+@pytest.mark.parametrize("variance", [0.5, -0.5])
+def test_in_doubles_a_depot_variance_below_its_mean_or_zero_is_recorded_without_suggesting_raised_precision(
+    monkeypatch, variance
+):
+    params = small()
+    table = analytic_shopping_list(params)
+    stock = int(table["depot_stock_a"].max())
+    assert stock > 0
+    original = compute._depot_table
+
+    def depot_with_residue(item, means, in_decimal):
+        depot = original(item, means, in_decimal)
+        if item.item_name == "a":
+            depot.loc[stock, "backorder_variance"] = variance * abs(depot.loc[stock, "expected_backorders"])
+        return depot
+
+    monkeypatch.setattr(compute, "_depot_table", depot_with_residue)
+
+    (under,) = [check for check in postcheck(params, table) if "depot's backorder variance" in check.finding]
+    rows = int((table["depot_stock_a"] == stock).sum())
+    assert under.item == "a" and f"in {rows} of {len(table)} rows" in under.finding
+    assert under.level == "warning" and not under.suggests_raised_precision
+    assert "Raised precision would not remove it" in under.decision
 
 
 def test_postcheck_reports_residue_in_doubles_with_raised_precision_as_the_remedy():
