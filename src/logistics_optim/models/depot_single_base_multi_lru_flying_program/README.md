@@ -175,7 +175,9 @@ is taken:
   above its mean although it holds stock: equal as doubles, where the
   depot's stock is so deep that both are at or below the smallest doubles, or
   its pipeline is a tiny fraction of a unit (Model 3's README). The
-  backorders that could change are far below any that matter;
+  backorders that could change are far below any that matter. Where it
+  is below its mean by more than rounding, the same fallback is taken,
+  and `postcheck` warns at the rows that hold such a split;
 - as empty (Model 3's `empty_pipeline_table`) where the mean is not
   positive.
 
@@ -341,6 +343,16 @@ Gives a `warning` for each of:
   `availability` above 1, or `availability` going down by at most
   `ROUNDING_FALL` (`1e-12`) at a step: rounding residue, which raised
   precision removes when the table was computed in doubles;
+- under `vari-metric`, per item, rows where the item's split holds depot
+  stock but the depot's backorder variance is below its mean by more than
+  rounding (Model 3's `VARIANCE_TOLERANCE`), which the source rules out:
+  the base's pipeline was taken as Poisson there. The depot tables are
+  computed again for it. In doubles no such row was found (Model 1's
+  depot tables at 400 random means from `1e-300` to `1000`, every stock up
+  to 60 standard deviations above the mean); at raised precision the
+  recursions give them at deep depot stock, as rounding residue. Where the two are equal, the Poisson is the
+  negative binomial to the arithmetic's resolution, and it is not
+  recorded;
 - `availability` below 0, where the source's sum counts more than N
   systems down;
 - `availability` going down by more than `ROUNDING_FALL` at a step: the

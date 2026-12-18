@@ -24,6 +24,7 @@ from ...checks import Check, out_of_range
 from ...precision import DECIMAL_DIGITS, DECIMALS_RESOLVE_UP_TO, decimal_context
 from ...tails import levels_beyond, log_at_most, negative_binomial_backorder_moments
 from ..depot_multi_base_single_lru.compute import (
+    VARIANCE_TOLERANCE,
     empty_pipeline_table,
     least_backorders,
     most_relative_excess,
@@ -814,9 +815,10 @@ def _unresolved_steps(params: Params, table: pd.DataFrame) -> pd.Series:
 def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed table shows that its reader has to know:
     expected backorders below zero or going up, availability above 1 or
-    falling by at most `ROUNDING_FALL` at a step (rounding residue),
-    availability below 0 (the source's count of more than NAC systems
-    down), availability falling by more at a step (the shopping list's
+    falling by at most `ROUNDING_FALL` at a step (rounding residue), a
+    depot backorder variance below its mean where the base's pipeline fell
+    back to the Poisson (`_depot_variance_findings`), availability below 0
+    (the source's count of more than NAC systems down), availability falling by more at a step (the shopping list's
     choice), steps where no item's benefit is positive (a warning, or an
     info check where availability is already within `ROUNDING_FALL` of
     1), at raised precision steps whose best benefit is positive but too
@@ -838,6 +840,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             f"availability goes down by at most {ROUNDING_FALL:g} at {int(rounding.sum())} of {len(table) - 1} "
             f"steps, the first at step {rounding.idxmax()}."
         )
+    findings += _depot_variance_findings(params, table, raised_precision=raised_precision)
     checks = []
     if findings:
         if raised_precision:
@@ -968,6 +971,43 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             )
         )
     return checks
+
+
+def _depot_variance_findings(params: Params, table: pd.DataFrame, *, raised_precision: bool) -> list[str]:
+    """Under `vari-metric`, per item, the rows of the shopping list where
+    the item's split holds depot stock but the depot's backorder variance
+    is below its mean by more than rounding (Model 3's
+    `VARIANCE_TOLERANCE`), which the source rules out: the base's pipeline,
+    of positive mean, was taken as Poisson there (`_base_excess`). Where
+    the two are equal, the Poisson is the negative binomial to the
+    arithmetic's resolution, and nothing is found."""
+    if params.approximation == "metric":
+        return []
+    hours = ProgramHours(params.flying_program)
+    findings = []
+    with localcontext(decimal_context()):
+        for item in params.items:
+            means = pipeline_means(item, hours, params.evaluation_day)
+            depot = _depot_table(item, means, raised_precision)
+            tolerance = Decimal(VARIANCE_TOLERANCE) if raised_precision else VARIANCE_TOLERANCE
+            found = np.array(
+                [
+                    depot_stock > 0 and _base_moments(means, ebo, vbo)[0] > 0 and vbo < ebo - tolerance * abs(ebo)
+                    for depot_stock, (ebo, vbo) in enumerate(
+                        zip(depot["expected_backorders"], depot["backorder_variance"], strict=True)
+                    )
+                ]
+            )
+            under = pd.Series(found[table[f"depot_stock_{item.item_name}"].to_numpy()], index=table.index)
+            if under.any():
+                findings.append(
+                    f"{item.item_name}: the depot's backorder variance is below its expected backorders in "
+                    f"{int(under.sum())} of {len(table)} rows where the item's split holds depot stock, the first at "
+                    f"step {under.idxmax()}, although the source's analysis has it above there; at that depot stock "
+                    "the base's pipeline was taken as Poisson, the limit of the negative binomial as its variance "
+                    "approaches its mean."
+                )
+    return findings
 
 
 def _is_below_zero(check: Check) -> bool:
