@@ -81,9 +81,10 @@ def _pieces(node: ast.AST) -> list[str] | None:
 @dataclass(frozen=True)
 class Named:
     """How a file names modules other than by an import statement. `given`: to an importer (`IMPORTERS`), written
-    out in full, and to the registry's `get_model("...")`: imports. `mentioned`: every other dotted string,
-    whatever it is for (a patch target; a mere mention). `every_model`: it lists the registry's models, takes
-    one by a name that is not written out, or puts a model's module name together. `unread`: the lines where a
+    out in full, and to the registry's `get_model("...")`, there or in a constant of the file: imports.
+    `mentioned`: every other dotted string, whatever it is for (a patch target; a mere mention). `every_model`:
+    it uses the registry's `list_models` or `get_model` in any other way, or puts a model's module name
+    together. `unread`: the lines where a
     module that is no model is named in a way that cannot be read: an importer given anything else, and a string
     put together of which a piece is a module of the repository followed by a dot."""
 
@@ -93,30 +94,50 @@ class Named:
     unread: tuple[int, ...]
 
 
+REGISTRY_FUNCTIONS = ("list_models", "get_model")
+
+
 @functools.cache
 def named(path: str, root: Path = ROOT) -> Named:
+    tree = _tree(path, root)
+    constants = {
+        node.targets[0].id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+    }
     given, mentioned, unread, every_model = set(), set(), set(), False
-    for node in ast.walk(_tree(path, root)):
+    # each use of the registry's two functions, by any name: taken off again where it is `get_model("name")`
+    uses = 0
+    for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED_NAME.fullmatch(node.value.strip(".")):
             mentioned.add(node.value.strip("."))
         pieces = [piece for piece in _pieces(node) or [] if piece.endswith(".") and _module_files(piece.strip("."), root)]
         every_model |= MODELS_PACKAGE in pieces
         if pieces and MODELS_PACKAGE not in pieces:
             unread.add(node.lineno)
+        if isinstance(node, ast.ImportFrom | ast.Import):
+            imported_names = [alias for alias in node.names if alias.name.split(".")[-1] in REGISTRY_FUNCTIONS]
+            # under another name, or all of them: its uses cannot be told
+            every_model |= any(alias.asname or alias.name == "list_models" for alias in imported_names)
+        uses += (isinstance(node, ast.Name) and node.id in REGISTRY_FUNCTIONS) or (
+            isinstance(node, ast.Attribute) and node.attr in REGISTRY_FUNCTIONS
+        )
         if not isinstance(node, ast.Call):
             continue
         called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
         first = node.args[0] if node.args else None
         literal = first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
-        if called == "list_models" or (called == "get_model" and literal is None):
-            every_model = True
-        elif called == "get_model":
+        if called == "get_model" and isinstance(first, ast.Name):
+            literal = constants.get(first.id)
+        if called == "get_model" and literal is not None:
             given.add(MODELS_PACKAGE + literal)
+            uses -= 1
         elif called in IMPORTERS and literal is not None and not literal.startswith("."):
             given.add(literal)
         elif called in IMPORTERS and MODELS_PACKAGE not in (_pieces(first) or []):
             unread.add(node.lineno)
-    return Named(frozenset(given), frozenset(mentioned - given), every_model, tuple(sorted(unread)))
+    return Named(frozenset(given), frozenset(mentioned - given), every_model or uses > 0, tuple(sorted(unread)))
 
 
 def imported(path: str, root: Path = ROOT, *, mentions: bool = True) -> set[str]:
@@ -164,8 +185,8 @@ def model_of(path: str) -> str | None:
 
 
 def goes_over_every_model(test_file: str, root: Path = ROOT) -> bool:
-    """It, or a file it imports, takes models from the registry without writing their names out. The registry's
-    own doing so, which every model's package imports, is not the test's."""
+    """It, or a file it imports, takes models from the registry other than by `get_model("name")`. The
+    registry's own doing so, which every model's package imports, is not the test's."""
     return any(named(file, root).every_model for file in reach(test_file, root) - {REGISTRY})
 
 
@@ -212,7 +233,9 @@ def plan(paths: list[str], root: Path = ROOT) -> Plan:
     # with a module that is no model's changed, a case of any model may run it
     if not all(model_of(path) or path in tests for path in paths):
         return Plan(whole=tuple(sorted(hit)))
-    narrowed = (hit & over) - set(paths)
+    # a file that changed, or that imports a changed test file, is run whole
+    beside_models = [path for path in paths if not model_of(path)]
+    narrowed = {test for test in hit & over if not any(path in reached[test] for path in beside_models)}
     return Plan(tuple(sorted(hit - narrowed)), tuple(sorted(narrowed)), tuple(changed_models) if narrowed else ())
 
 
@@ -221,10 +244,15 @@ def git(*args: str, root: Path = ROOT) -> str:
 
 
 def only_the_version(path: str, base: str, root: Path = ROOT) -> bool:
-    """`path` differs from `base` in one line, the package's version."""
-    lines = [line for line in git("diff", "-U0", base, "--", path, root=root).splitlines() if line[:1] in ("+", "-")]
-    lines = [line for line in lines if not line.startswith(("+++", "---"))]
-    return len(lines) == 2 and all(re.fullmatch(r'[+-]version = "[^"]+"', line) for line in lines)
+    """`path` differs from `base` in one line, the version under this package's name."""
+    lines = git("diff", "-U1", base, "--", path, root=root).splitlines()
+    lines = lines[next((i for i, line in enumerate(lines) if line.startswith("@@")), len(lines)) + 1 :]
+    changed_lines = [line for line in lines if line[:1] in ("+", "-")]
+    return (
+        len(changed_lines) == 2
+        and lines[:1] == [' name = "logistics-optim"']
+        and all(re.fullmatch(r'[+-]version = "[^"]+"', line) for line in changed_lines)
+    )
 
 
 def changed(root: Path = ROOT) -> list[str]:

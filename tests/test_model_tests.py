@@ -84,11 +84,32 @@ def test_the_files_that_go_over_every_model_list_the_registry_themselves_or_thro
     assert f"{MODELS}second/compute.py" in model_tests.reach("tests/test_second.py", repo)
 
 
+def test_a_models_own_file_that_takes_its_model_by_a_name_in_a_constant_does_not_go_over_every_model(repo: Path) -> None:
+    content = "from logistics_optim import registry\nNAME = 'leaf'\nSPEC = registry.get_model(NAME)\nOTHER = registry.get_model('second')\n"
+    _write(repo, {"tests/test_leaf.py": content})
+
+    assert _over(repo) == ["eligibility", "registry"]
+    assert _plan(repo, f"{MODELS}leaf/compute.py") == (["leaf"], ["eligibility", "registry"], ["leaf"])
+    # the other model it names is an import
+    assert _plan(repo, f"{MODELS}second/compute.py") == (["leaf", "second"], ["eligibility", "registry"], ["second"])
+
+
+def test_a_file_that_goes_over_every_model_and_imports_a_changed_test_file_is_run_whole(repo: Path) -> None:
+    _write(repo, {"tests/test_eligibility.py": FILES["tests/test_eligibility.py"] + "from test_tails import helper\n"})
+
+    assert _plan(repo, "tests/test_tails.py") == (["eligibility", "tails"], [], [])
+    assert _plan(repo, "tests/test_tails.py", f"{MODELS}leaf/compute.py") == (["eligibility", "leaf", "tails"], ["registry"], ["leaf"])
+
+
 @pytest.mark.parametrize(
     "content",
     [
-        "from logistics_optim.registry import get_model\nNAME = 'leaf'\nSPEC = get_model(NAME)\n",
+        "from logistics_optim.registry import get_model\ndef spec(name):\n    return get_model(name)\n",
+        "from logistics_optim.registry import get_model\nSPECS = list(map(get_model, ['leaf', 'first']))\n",
+        "from logistics_optim.registry import get_model as take\nSPEC = take('leaf')\n",
+        "from logistics_optim import registry\nSPECS = getattr(registry, 'list_models')()\nregistry.list_models\n",
         "from logistics_optim.registry import list_models\nSPECS = list_models()\n",
+        "from logistics_optim.registry import list_models as every\nSPECS = every()\n",
         "from logistics_optim.eligibility import check\n",
         "import importlib\ndef module(name):\n    return importlib.import_module(f'logistics_optim.models.{name}')\n",
     ],
@@ -243,6 +264,10 @@ def test_a_change_of_the_version_alone_is_no_change(repo: Path, monkeypatch: pyt
     _write(repo, {"pyproject.toml": 'name = "logistics-optim"\nversion = "0.1.1"\n', "uv.lock": lock.replace("0.1.0", "0.1.1")})
     (repo / f"{MODELS}leaf/compute.py").write_text("x = 1\n")
     assert model_tests.changed(repo) == [f"{MODELS}leaf/compute.py"]
+
+    # another package's version line alone
+    _write(repo, {"uv.lock": lock.replace("2.0.0", "2.0.1")})
+    assert "uv.lock" in model_tests.changed(repo)
 
     # a dependency moved too, or anything else in the file
     _write(repo, {"uv.lock": lock.replace("0.1.0", "0.1.1").replace("2.0.0", "2.0.1").replace('"a"', '"b"')})
