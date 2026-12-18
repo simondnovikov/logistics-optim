@@ -1,0 +1,148 @@
+"""Run the tests that the changes since `origin/main` can reach, and no others:
+
+    uv run python scripts/model_tests.py           # sync, lint, and run them
+    uv run python scripts/model_tests.py --list    # only say which
+    uv run python scripts/model_tests.py --all     # every test
+
+A test file is run when it changed or imports a changed file, directly or through other files of the
+repository (`reach()`). A model built on another imports it, so a change to a model runs its tests and those of
+the models built on it.
+
+Some test files go over every registered model: they import the registry and are not named after a model. They
+are run whenever a changed file is imported by a model. When only files of models changed, of their cases that a
+model's name parametrizes only those of the changed models and the models built on them are run (`--models`,
+tests/conftest.py).
+
+Every test is run when a changed file is imported by no test and by no model (the lock, an example workbook)."""
+
+import argparse
+import ast
+import functools
+import subprocess
+import sys
+from fnmatch import fnmatchcase
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE = "origin/main"
+# where an imported module's file is looked for
+IMPORT_ROOTS = ("src/", "tests/")
+MODELS_DIR = "src/logistics_optim/models/"
+REGISTRY = "src/logistics_optim/registry.py"
+# no test reads these
+UNTESTED = ("README.md", "LICENSE", ".gitignore", ".github/*")
+
+
+def _module_files(name: str, root: Path) -> set[str]:
+    """What importing the module `name` runs of the repository: its file, and the `__init__.py` of its packages."""
+    parts = name.split(".")
+    stems = [base + "/".join(parts[: depth + 1]) for base in IMPORT_ROOTS for depth in range(len(parts))]
+    return {file for stem in stems for file in (f"{stem}.py", f"{stem}/__init__.py") if (root / file).is_file()}
+
+
+def imported(path: str, root: Path = ROOT) -> set[str]:
+    """The repository's files that `path` imports itself, anywhere in it."""
+    package = path.removesuffix(".py").removesuffix("/__init__").split("/")
+    package = package[1:] if path.endswith("/__init__.py") else package[1:-1]
+    names: set[str] = set()
+    for node in ast.walk(ast.parse((root / path).read_text())):
+        if isinstance(node, ast.Import):
+            names |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            above = package[: len(package) - node.level + 1] if node.level else []
+            module = ".".join([*above, *(node.module.split(".") if node.module else [])])
+            names |= {module, *(f"{module}.{alias.name}" for alias in node.names)}
+    return {file for name in names for file in _module_files(name, root)} - {path}
+
+
+@functools.cache
+def reach(path: str, root: Path = ROOT) -> frozenset[str]:
+    """`path` and every file of the repository that running it imports, directly or through other files."""
+    reached, new = {path}, [path]
+    while new:
+        found = imported(new.pop(), root) - reached
+        reached |= found
+        new += found
+    return frozenset(reached)
+
+
+def models(root: Path = ROOT) -> list[str]:
+    return sorted(path.parent.name for path in (root / MODELS_DIR).glob("*/__init__.py"))
+
+
+def test_files(root: Path = ROOT) -> list[str]:
+    return sorted(path.relative_to(root).as_posix() for path in (root / "tests").glob("test_*.py"))
+
+
+def model_of(path: str) -> str | None:
+    """The model whose package `path` is in."""
+    parts = path.removeprefix(MODELS_DIR).split("/")
+    return parts[0] if path.startswith(MODELS_DIR) and len(parts) > 1 else None
+
+
+def goes_over_every_model(test_file: str, root: Path = ROOT) -> bool:
+    """It takes the models from the registry, and is no model's own file (which takes its own model from it)."""
+    own = Path(test_file).stem.removeprefix("test_") in models(root)
+    return not own and REGISTRY in reach(test_file, root)
+
+
+def plan(paths: list[str], root: Path = ROOT) -> tuple[list[str], list[str] | None]:
+    """The test files that a change to `paths` needs run, and the models to keep the cases of in the files that
+    go over every model (None: every case)."""
+    tests = test_files(root)
+    # a model's README is read through its package
+    paths = sorted(
+        {f"{MODELS_DIR}{model_of(path)}/__init__.py" if model_of(path) and not path.endswith(".py") else path for path in paths}
+    )
+    paths = [path for path in paths if not any(fnmatchcase(path, pattern) for pattern in UNTESTED)]
+    if not paths:
+        return [], None
+    packages = {name: reach(f"{MODELS_DIR}{name}/__init__.py", root) for name in models(root)}
+    changed_models = sorted(name for name, reached in packages.items() if any(path in reached for path in paths))
+    hit = {path: [test for test in tests if path in reach(test, root)] for path in paths}
+    if any(not hit[path] and not any(path in reached for reached in packages.values()) for path in paths):
+        return tests, None
+    files = {test for found in hit.values() for test in found}
+    if changed_models:
+        files |= {test for test in tests if goes_over_every_model(test, root)}
+    return sorted(files), changed_models if all(model_of(path) for path in paths) else None
+
+
+def git(*args: str, root: Path = ROOT) -> str:
+    return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+
+
+def changed(root: Path = ROOT) -> list[str]:
+    """What differs from the commit this branch left `origin/main` at, committed or not."""
+    base = git("merge-base", BASE, "HEAD", root=root).strip()
+    tracked = git("diff", "--name-only", "--no-renames", "-z", base, root=root).split("\0")
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z", root=root).split("\0")
+    return sorted({path for path in [*tracked, *untracked] if path})
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--list", action="store_true", help="say what would be run, and run nothing")
+    parser.add_argument("--all", action="store_true", help="run every test, whatever changed")
+    args = parser.parse_args()
+
+    files, kept = (test_files(), None) if args.all else plan(changed())
+    every = len(test_files())
+    cases = f", the cases of {', '.join(kept)}" if kept is not None else ""
+    print(f"{len(files)} of {every} test files{cases}:" if files else "no test to run")
+    for file in files:
+        print(f"  {file}")
+    if args.list:
+        return 0
+    commands = [["uv", "sync", "--locked", "-q"], ["uv", "run", "--locked", "ruff", "check", "."]]
+    if files:
+        commands.append(["uv", "run", "--locked", "pytest", "-q", *files, *([f"--models={','.join(kept)}"] if kept is not None else [])])
+    for command in commands:
+        if subprocess.run(command, cwd=ROOT, check=False).returncode:
+            print(f"FAILED: {' '.join(command[:5])}")
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
