@@ -105,6 +105,10 @@ def test_a_file_that_goes_over_every_model_and_imports_a_changed_test_file_is_ru
     "content",
     [
         "from logistics_optim.registry import get_model\ndef spec(name):\n    return get_model(name)\n",
+        # a name that is a constant at the top and something else further down
+        "from logistics_optim.registry import get_model\nNAME = 'leaf'\ndef test(NAME):\n    get_model(NAME)\n",
+        "from logistics_optim.registry import get_model\nNAME = 'leaf'\nfor NAME in ['first']:\n    get_model(NAME)\n",
+        "from logistics_optim.registry import get_model\nNAME = 'leaf'\nSPECS = [get_model(NAME) for NAME in ['first']]\n",
         "from logistics_optim.registry import get_model\nSPECS = list(map(get_model, ['leaf', 'first']))\n",
         "from logistics_optim.registry import get_model as take\nSPEC = take('leaf')\n",
         "from logistics_optim import registry\nSPECS = getattr(registry, 'list_models')()\nregistry.list_models\n",

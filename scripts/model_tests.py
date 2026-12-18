@@ -100,11 +100,14 @@ REGISTRY_FUNCTIONS = ("list_models", "get_model")
 @functools.cache
 def named(path: str, root: Path = ROOT) -> Named:
     tree = _tree(path, root)
+    # a name is a constant when the file binds it once, at its top, to a string
+    bound = [node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)]
+    bound += [node.arg for node in ast.walk(tree) if isinstance(node, ast.arg)]
     constants = {
         node.targets[0].id: node.value.value
         for node in tree.body
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str) and bound.count(node.targets[0].id) == 1
     }
     given, mentioned, unread, every_model = set(), set(), set(), False
     # each use of the registry's two functions, by any name: taken off again where it is `get_model("name")`
