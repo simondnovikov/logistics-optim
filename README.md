@@ -444,7 +444,10 @@ that its changes since `origin/main` can reach: the test files that changed
 or that import a changed file, directly or through other files. A model
 built on another imports it, so a change to a model runs its tests and
 those of the models built on it. The test files that go over every
-registered model (`tests/test_registry.py`, `tests/test_work.py`, ...) then
-run only the cases of those models, which is what
-`pytest --models=<name>,<name>` does. `--list` says what would be run, and
-`--all` runs everything.
+registered model (`tests/test_registry.py`, `tests/test_work.py`, ...) are
+run too; when nothing changed but files of models and test files, they run
+only the cases of those models, which is what
+`pytest --models=<name>,<name>` does. A change of nothing but the version
+runs nothing by itself, and a change the script cannot place (a dependency
+in the lock, an example workbook) runs everything. `--list` says what would
+be run, and `--all` runs everything.

@@ -19,6 +19,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         return
     kept = set(asked.split(","))
     names = {spec.name for spec in list_models()}
+    if not kept <= names:
+        raise pytest.UsageError(f"--models: no model is named {', '.join(sorted(kept - names)) or 'nothing'}")
     left_out = [item for item in items if (named := _models_named(item, names)) and not named & kept]
     if left_out:
         config.hook.pytest_deselected(items=left_out)

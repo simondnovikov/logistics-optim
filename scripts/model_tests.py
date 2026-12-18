@@ -8,14 +8,17 @@ A test file is run when it changed or imports a changed file, directly or throug
 repository (`reach()`). A model built on another imports it, so a change to a model runs its tests and those of
 the models built on it.
 
-Some test files go over every registered model: they import the registry and are not named after a model. They
-are run whenever a changed file is imported by a model. When only files of models changed, of their cases that a
-model's name parametrizes only those of the changed models and the models built on them are run (`--models`,
-tests/conftest.py).
+Some test files go over every registered model (`goes_over_every_model()`): they list the registry's models, or
+take from it a model whose name they do not write out. They are run whenever a changed file is imported by a
+model. When nothing changed but files of models and test files, they are run with `--models` (tests/conftest.py),
+which leaves out their cases that the name of another model parametrizes: only the cases of the changed models
+and of the models built on them are run. A test file that changed itself is run whole.
 
-Every test is run when a changed file is imported by no test and by no model (the lock, an example workbook), and
-when the imports cannot be read: a file that does not parse, or a module named by a string that is put together
-anywhere but in the registry and the files that go over every model."""
+A change of nothing but the version, in `pyproject.toml` and the lock, runs nothing by itself.
+
+Every test is run when a changed file is imported by no test and by no model (a dependency in the lock, an
+example workbook), and when the imports cannot be read: a file that does not parse, or a module named by a
+string that is put together, other than a model's."""
 
 import argparse
 import ast
@@ -23,6 +26,7 @@ import functools
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -31,9 +35,12 @@ BASE = "origin/main"
 # where an imported module's file is looked for
 IMPORT_ROOTS = ("src/", "tests/")
 MODELS_DIR = "src/logistics_optim/models/"
+MODELS_PACKAGE = "logistics_optim.models."
 REGISTRY = "src/logistics_optim/registry.py"
 # no test reads these
 UNTESTED = ("README.md", "LICENSE", ".gitignore", ".github/*")
+# where a release's number is written, and nothing else of the change counts
+VERSIONED = ("pyproject.toml", "uv.lock")
 # functions that import the module they are given
 IMPORTERS = ("import_module", "find_spec", "__import__", "importorskip")
 DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+")
@@ -48,55 +55,76 @@ def _module_files(name: str, root: Path) -> set[str]:
 
 @functools.cache
 def _tree(path: str, root: Path) -> ast.Module:
-    return ast.parse((root / path).read_text())
+    try:
+        return ast.parse((root / path).read_text(), filename=path)
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path} is not text: {error}") from error
 
 
-def _literal_start(node: ast.AST) -> str | None:
-    """The text a string that is put together starts with: an f-string, `"a." + b`, `"a.%s" % b`, `"a.{}".format(b)`."""
+def _pieces(node: ast.AST) -> list[str] | None:
+    """The written-out pieces of a string that is put together: an f-string, `"a." + b`, `"a.%s" % b`,
+    `"a.{}".format(b)`. None for anything else."""
     if isinstance(node, ast.JoinedStr):
-        node = node.values[0] if node.values else None
+        parts = node.values
     elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mod):
-        while isinstance(node, ast.BinOp):
-            node = node.left
+        parts = [node.left, node.right]
+        while isinstance(parts[0], ast.BinOp):
+            parts[:1] = [parts[0].left, parts[0].right]
     elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
-        node = node.func.value
+        parts = [node.func.value]
     else:
         return None
-    return re.split("[{%]", node.value)[0] if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+    texts = [part.value for part in parts if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+    return [piece for text in texts for piece in re.split("[{%]", text)[:1]]
 
 
-def _named(path: str, root: Path) -> tuple[set[str], list[int]]:
-    """The modules that `path` names in a string it hands to a call (`import_module("a.b")`,
-    `monkeypatch.setattr("a.b.f", ...)`), and the lines where it names one in a way that cannot be read: an
-    importer (`IMPORTERS`) given anything but a name written out in full, and a string put together that starts
-    with a module of the repository, whatever it is given to."""
-    names, unread = set(), []
+@dataclass(frozen=True)
+class Named:
+    """How a file names modules other than by an import statement. `given`: to an importer (`IMPORTERS`), written
+    out in full, and to the registry's `get_model("...")`: imports. `mentioned`: every other dotted string,
+    whatever it is for (a patch target; a mere mention). `every_model`: it lists the registry's models, takes
+    one by a name that is not written out, or puts a model's module name together. `unread`: the lines where a
+    module that is no model is named in a way that cannot be read: an importer given anything else, and a string
+    put together of which a piece is a module of the repository followed by a dot."""
+
+    given: frozenset[str]
+    mentioned: frozenset[str]
+    every_model: bool
+    unread: tuple[int, ...]
+
+
+@functools.cache
+def named(path: str, root: Path = ROOT) -> Named:
+    given, mentioned, unread, every_model = set(), set(), set(), False
     for node in ast.walk(_tree(path, root)):
-        start = _literal_start(node)
-        if start is not None and DOTTED_NAME.fullmatch(start + "x") and _module_files(start.rstrip("."), root):
-            unread.append(node.lineno)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED_NAME.fullmatch(node.value.strip(".")):
+            mentioned.add(node.value.strip("."))
+        pieces = [piece for piece in _pieces(node) or [] if piece.endswith(".") and _module_files(piece.strip("."), root)]
+        every_model |= MODELS_PACKAGE in pieces
+        if pieces and MODELS_PACKAGE not in pieces:
+            unread.add(node.lineno)
         if not isinstance(node, ast.Call):
             continue
         called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-        first = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
-        if isinstance(first, str) and not first.startswith(".") and (called in IMPORTERS or DOTTED_NAME.fullmatch(first)):
-            names.add(first)
-        elif called in IMPORTERS:
-            unread.append(node.lineno)
-    return names, sorted(set(unread))
+        first = node.args[0] if node.args else None
+        literal = first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
+        if called == "list_models" or (called == "get_model" and literal is None):
+            every_model = True
+        elif called == "get_model":
+            given.add(MODELS_PACKAGE + literal)
+        elif called in IMPORTERS and literal is not None and not literal.startswith("."):
+            given.add(literal)
+        elif called in IMPORTERS and MODELS_PACKAGE not in (_pieces(first) or []):
+            unread.add(node.lineno)
+    return Named(frozenset(given), frozenset(mentioned - given), every_model, tuple(sorted(unread)))
 
 
-def unresolved_imports(path: str, root: Path = ROOT) -> list[int]:
-    """The lines where `path` names a module in a way `reach()` cannot follow."""
-    return _named(path, root)[1]
-
-
-def imported(path: str, root: Path = ROOT) -> set[str]:
-    """The repository's files that `path` imports itself, anywhere in it: by an import statement, or named in a
-    string that a call is given first."""
+def imported(path: str, root: Path = ROOT, *, mentions: bool = True) -> set[str]:
+    """The repository's files that `path` imports itself, anywhere in it: by an import statement, or by a name
+    given to an importer or to `get_model()`; with `mentions`, also every module a dotted string of it names."""
     package = path.removesuffix(".py").removesuffix("/__init__").split("/")
     package = package[1:] if path.endswith("/__init__.py") else package[1:-1]
-    names = set(_named(path, root)[0])
+    names = set(named(path, root).given | (named(path, root).mentioned if mentions else set()))
     for node in ast.walk(_tree(path, root)):
         if isinstance(node, ast.Import):
             names |= {alias.name for alias in node.names}
@@ -108,11 +136,12 @@ def imported(path: str, root: Path = ROOT) -> set[str]:
 
 
 @functools.cache
-def reach(path: str, root: Path = ROOT) -> frozenset[str]:
-    """`path` and every file of the repository that running it imports, directly or through other files."""
+def reach(path: str, root: Path = ROOT, *, mentions: bool = True) -> frozenset[str]:
+    """`path` and every file of the repository that running it imports, directly or through other files; with
+    `mentions`, also what their dotted strings name."""
     reached, new = {path}, [path]
     while new:
-        found = imported(new.pop(), root) - reached
+        found = imported(new.pop(), root, mentions=mentions) - reached
         reached |= found
         new += found
     return frozenset(reached)
@@ -123,7 +152,9 @@ def models(root: Path = ROOT) -> list[str]:
 
 
 def test_files(root: Path = ROOT) -> list[str]:
-    return sorted(path.relative_to(root).as_posix() for path in (root / "tests").glob("test_*.py"))
+    """Every file pytest collects, in any directory of `tests/`."""
+    found = {path for pattern in ("test_*.py", "*_test.py") for path in (root / "tests").rglob(pattern)}
+    return sorted(path.relative_to(root).as_posix() for path in found)
 
 
 def model_of(path: str) -> str | None:
@@ -133,54 +164,76 @@ def model_of(path: str) -> str | None:
 
 
 def goes_over_every_model(test_file: str, root: Path = ROOT) -> bool:
-    """It takes the models from the registry, and is no model's own file (which takes its own model from it)."""
-    own = Path(test_file).stem.removeprefix("test_") in models(root)
-    return not own and REGISTRY in reach(test_file, root)
+    """It, or a file it imports, takes models from the registry without writing their names out. The registry's
+    own doing so, which every model's package imports, is not the test's."""
+    return any(named(file, root).every_model for file in reach(test_file, root) - {REGISTRY})
 
 
-def plan(paths: list[str], root: Path = ROOT) -> tuple[list[str], list[str] | None]:
-    """The test files that a change to `paths` needs run, and the models to keep the cases of in the files that
-    go over every model (None: every case)."""
+@dataclass(frozen=True)
+class Plan:
+    """`whole`: the test files to run with every case. `narrowed`: those to run with the cases of `models` only,
+    of the cases that a model's name parametrizes."""
+
+    whole: tuple[str, ...] = ()
+    narrowed: tuple[str, ...] = ()
+    models: tuple[str, ...] = ()
+
+
+def plan(paths: list[str], root: Path = ROOT) -> Plan:
+    """What a change to `paths` needs run."""
     tests = test_files(root)
+    everything = Plan(whole=tuple(tests))
     # a model's README is read through its package
     paths = sorted(
         {f"{MODELS_DIR}{model_of(path)}/__init__.py" if model_of(path) and not path.endswith(".py") else path for path in paths}
     )
     paths = [path for path in paths if not any(fnmatchcase(path, pattern) for pattern in UNTESTED)]
     if not paths:
-        return [], None
+        return Plan()
     try:
         packages = {name: reach(f"{MODELS_DIR}{name}/__init__.py", root) for name in models(root)}
         reached = {test: reach(test, root) for test in tests}
-        known = {REGISTRY, *(test for test in tests if goes_over_every_model(test, root))}
-        files_read = set().union(*packages.values(), *reached.values())
-        if any(unresolved_imports(file, root) for file in files_read - known):
-            return tests, None
+        if any(named(file, root).unread for file in set().union(*packages.values(), *reached.values()) - {REGISTRY}):
+            return everything
+        imports = [reach(start, root, mentions=False) for start in [*tests, *(f"{MODELS_DIR}{name}/__init__.py" for name in packages)]]
+        over = {test for test in tests if goes_over_every_model(test, root)}
     except (SyntaxError, ValueError):
-        return tests, None
+        return everything
+    # a string that names a file is not enough: something has to import it
+    if any(not any(path in found for found in imports) for path in paths):
+        return everything
     # a model changed when its package imports a changed file, or holds one
     changed_models = sorted(
         name for name, package in packages.items() if any(path in package or model_of(path) == name for path in paths)
     )
-    hit = {path: [test for test in tests if path in reached[test]] for path in paths}
-    if any(not hit[path] and not any(path in reached for reached in packages.values()) for path in paths):
-        return tests, None
-    files = {test for found in hit.values() for test in found}
+    hit = {test for test in tests if any(path in reached[test] for path in paths)}
     if changed_models:
-        files |= {test for test in tests if goes_over_every_model(test, root)}
-    return sorted(files), changed_models if all(model_of(path) for path in paths) else None
+        hit |= over
+    # with a module that is no model's changed, a case of any model may run it
+    if not all(model_of(path) or path in tests for path in paths):
+        return Plan(whole=tuple(sorted(hit)))
+    narrowed = (hit & over) - set(paths)
+    return Plan(tuple(sorted(hit - narrowed)), tuple(sorted(narrowed)), tuple(changed_models) if narrowed else ())
 
 
 def git(*args: str, root: Path = ROOT) -> str:
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
 
 
+def only_the_version(path: str, base: str, root: Path = ROOT) -> bool:
+    """`path` differs from `base` in one line, the package's version."""
+    lines = [line for line in git("diff", "-U0", base, "--", path, root=root).splitlines() if line[:1] in ("+", "-")]
+    lines = [line for line in lines if not line.startswith(("+++", "---"))]
+    return len(lines) == 2 and all(re.fullmatch(r'[+-]version = "[^"]+"', line) for line in lines)
+
+
 def changed(root: Path = ROOT) -> list[str]:
-    """What differs from the commit this branch left `origin/main` at, committed or not."""
+    """What differs from the commit this branch left `origin/main` at, committed or not, but for a file of which
+    only the package's version changed."""
     base = git("merge-base", BASE, "HEAD", root=root).strip()
     tracked = git("diff", "--name-only", "--no-renames", "-z", base, root=root).split("\0")
     untracked = git("ls-files", "--others", "--exclude-standard", "-z", root=root).split("\0")
-    return sorted({path for path in [*tracked, *untracked] if path})
+    return sorted({path for path in [*tracked, *untracked] if path and not (path in VERSIONED and only_the_version(path, base, root))})
 
 
 def main() -> int:
@@ -189,20 +242,25 @@ def main() -> int:
     parser.add_argument("--all", action="store_true", help="run every test, whatever changed")
     args = parser.parse_args()
 
-    files, kept = (test_files(), None) if args.all else plan(changed())
+    planned = Plan(whole=tuple(test_files())) if args.all else plan(changed())
     every = len(test_files())
-    cases = f", the cases of {', '.join(kept)}" if kept is not None else ""
-    print(f"{len(files)} of {every} test files{cases}:" if files else "no test to run")
-    for file in files:
-        print(f"  {file}")
+    if not planned.whole and not planned.narrowed:
+        print("no test to run")
+    if planned.whole:
+        print(f"{len(planned.whole)} of {every} test files, every case:")
+        print("\n".join(f"  {file}" for file in planned.whole))
+    if planned.narrowed:
+        print(f"{len(planned.narrowed)} of {every} test files, the cases of {', '.join(planned.models)}:")
+        print("\n".join(f"  {file}" for file in planned.narrowed))
     if args.list:
         return 0
+    pytest = ["uv", "run", "--locked", "pytest", "-q"]
     commands = [["uv", "sync", "--locked", "-q"], ["uv", "run", "--locked", "ruff", "check", "."]]
-    if files:
-        commands.append(["uv", "run", "--locked", "pytest", "-q", *files, *([f"--models={','.join(kept)}"] if kept is not None else [])])
+    commands += [[*pytest, *planned.whole]] if planned.whole else []
+    commands += [[*pytest, f"--models={','.join(planned.models)}", *planned.narrowed]] if planned.narrowed else []
     for command in commands:
         if subprocess.run(command, cwd=ROOT, check=False).returncode:
-            print(f"FAILED: {' '.join(command[:5])}")
+            print(f"FAILED: {' '.join(command[:6])}")
             return 1
     return 0
 
