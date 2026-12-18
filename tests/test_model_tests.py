@@ -132,6 +132,35 @@ def test_a_module_named_in_a_string_is_reached(repo: Path, line: str) -> None:
     assert _plan(repo, f"{MODELS}second/unused.py") == (["eligibility", "leaf", "registry"], ["second"])
 
 
+def test_a_string_that_only_mentions_a_module_is_no_import(repo: Path) -> None:
+    _write(repo, {"tests/test_leaf.py": "MENTIONED = ['logistics_optim.models.second.unused']\n"})
+
+    assert _plan(repo, f"{MODELS}second/unused.py") == (EVERY, None)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "from importlib import import_module as load\nload(f'logistics_optim.models.{name}')",
+        "from unittest import mock\nmock.patch('logistics_optim.models.' + name + '.f')",
+        "import runpy\nrunpy.run_module('logistics_optim.%s' % name)",
+        "import runpy\nrunpy.run_module('logistics_optim.{}'.format(name))",
+        "from importlib import import_module\nimport_module(name)",
+    ],
+)
+def test_a_module_named_by_a_string_put_together_runs_everything(repo: Path, lines: str) -> None:
+    _write(repo, {"tests/test_tails.py": f"name = 'leaf'\n{lines}\n"})
+
+    assert model_tests.unresolved_imports("tests/test_tails.py", repo) == [3]
+    assert _plan(repo, f"{MODELS}second/compute.py") == (EVERY, None)
+
+
+def test_a_string_put_together_that_names_no_module_of_the_repository_is_nothing(repo: Path) -> None:
+    _write(repo, {"tests/test_tails.py": "name = 'x'\nf'pandas.{name}'\nf'src/logistics_optim/{name}.py'\nf'{name}.logistics_optim'\n"})
+
+    assert model_tests.unresolved_imports("tests/test_tails.py", repo) == []
+
+
 def test_an_import_that_cannot_be_read_runs_everything(repo: Path) -> None:
     put_together = "import importlib\ndef late(name):\n    return importlib.import_module(f'logistics_optim.{name}')\n"
     # in a file that goes over every model, as in the registry, it is expected
@@ -146,8 +175,12 @@ def test_an_import_that_cannot_be_read_runs_everything(repo: Path) -> None:
     assert _plan(repo, f"{MODELS}leaf/compute.py") == (EVERY, None)
 
 
-def test_a_file_that_does_not_parse_runs_everything(repo: Path) -> None:
-    _write(repo, {f"{MODELS}leaf/compute.py": "def (:\n"})
+@pytest.mark.parametrize("content", ["def (:\n", b"\xe9 = 1\n"])
+def test_a_file_that_cannot_be_read_runs_everything(repo: Path, content: str | bytes) -> None:
+    file = repo / f"{MODELS}leaf/compute.py"
+    file.write_bytes(content) if isinstance(content, bytes) else file.write_text(content)
+    model_tests.reach.cache_clear()
+    model_tests._tree.cache_clear()
 
     assert _plan(repo, f"{MODELS}first/compute.py") == (EVERY, None)
 

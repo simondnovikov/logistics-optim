@@ -14,7 +14,7 @@ model's name parametrizes only those of the changed models and the models built 
 tests/conftest.py).
 
 Every test is run when a changed file is imported by no test and by no model (the lock, an example workbook), and
-when the imports cannot be read: a file that does not parse, or a module imported by a name that is put together
+when the imports cannot be read: a file that does not parse, or a module named by a string that is put together
 anywhere but in the registry and the files that go over every model."""
 
 import argparse
@@ -51,25 +51,52 @@ def _tree(path: str, root: Path) -> ast.Module:
     return ast.parse((root / path).read_text())
 
 
-def unresolved_imports(path: str, root: Path = ROOT) -> list[int]:
-    """The lines where `path` imports a module by a name that is not written out in full, which `reach()` cannot
-    follow."""
-    lines = []
+def _literal_start(node: ast.AST) -> str | None:
+    """The text a string that is put together starts with: an f-string, `"a." + b`, `"a.%s" % b`, `"a.{}".format(b)`."""
+    if isinstance(node, ast.JoinedStr):
+        node = node.values[0] if node.values else None
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mod):
+        while isinstance(node, ast.BinOp):
+            node = node.left
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        node = node.func.value
+    else:
+        return None
+    return re.split("[{%]", node.value)[0] if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _named(path: str, root: Path) -> tuple[set[str], list[int]]:
+    """The modules that `path` names in a string it hands to a call (`import_module("a.b")`,
+    `monkeypatch.setattr("a.b.f", ...)`), and the lines where it names one in a way that cannot be read: an
+    importer (`IMPORTERS`) given anything but a name written out in full, and a string put together that starts
+    with a module of the repository, whatever it is given to."""
+    names, unread = set(), []
     for node in ast.walk(_tree(path, root)):
-        called = node.func if isinstance(node, ast.Call) else None
-        if (called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")) in IMPORTERS:
-            name = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
-            if not isinstance(name, str) or name.startswith("."):
-                lines.append(node.lineno)
-    return lines
+        start = _literal_start(node)
+        if start is not None and DOTTED_NAME.fullmatch(start + "x") and _module_files(start.rstrip("."), root):
+            unread.append(node.lineno)
+        if not isinstance(node, ast.Call):
+            continue
+        called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        first = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
+        if isinstance(first, str) and not first.startswith(".") and (called in IMPORTERS or DOTTED_NAME.fullmatch(first)):
+            names.add(first)
+        elif called in IMPORTERS:
+            unread.append(node.lineno)
+    return names, sorted(set(unread))
+
+
+def unresolved_imports(path: str, root: Path = ROOT) -> list[int]:
+    """The lines where `path` names a module in a way `reach()` cannot follow."""
+    return _named(path, root)[1]
 
 
 def imported(path: str, root: Path = ROOT) -> set[str]:
     """The repository's files that `path` imports itself, anywhere in it: by an import statement, or named in a
-    string, whatever it is given to (`import_module("a.b")`, `monkeypatch.setattr("a.b.f", ...)`)."""
+    string that a call is given first."""
     package = path.removesuffix(".py").removesuffix("/__init__").split("/")
     package = package[1:] if path.endswith("/__init__.py") else package[1:-1]
-    names: set[str] = set()
+    names = set(_named(path, root)[0])
     for node in ast.walk(_tree(path, root)):
         if isinstance(node, ast.Import):
             names |= {alias.name for alias in node.names}
@@ -77,8 +104,6 @@ def imported(path: str, root: Path = ROOT) -> set[str]:
             above = package[: len(package) - node.level + 1] if node.level else []
             module = ".".join([*above, *(node.module.split(".") if node.module else [])])
             names |= {module, *(f"{module}.{alias.name}" for alias in node.names)}
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED_NAME.fullmatch(node.value):
-            names.add(node.value)
     return {file for name in names for file in _module_files(name, root)} - {path}
 
 
@@ -131,7 +156,7 @@ def plan(paths: list[str], root: Path = ROOT) -> tuple[list[str], list[str] | No
         files_read = set().union(*packages.values(), *reached.values())
         if any(unresolved_imports(file, root) for file in files_read - known):
             return tests, None
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         return tests, None
     # a model changed when its package imports a changed file, or holds one
     changed_models = sorted(
