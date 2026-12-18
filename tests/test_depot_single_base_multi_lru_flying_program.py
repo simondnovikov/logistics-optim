@@ -10,6 +10,9 @@ from e2e_helpers import write_end_to_end_outputs
 from pydantic import ValidationError
 
 from logistics_optim.checks import checks_frame
+from logistics_optim.models.depot_multi_base_single_lru.compute import (
+    VARIANCE_TOLERANCE,
+)
 from logistics_optim.models.depot_single_base_multi_lru_flying_program import (
     EXAMPLE,
     DepotSingleBaseMultiLRUFlyingProgramInput,
@@ -1028,21 +1031,53 @@ def test_where_the_depot_variance_equals_its_mean_the_poisson_limit_is_used_and_
 def test_postcheck_flags_a_depot_variance_below_its_mean_where_the_base_falls_back_to_the_poisson():
     # at raised precision the depot's recursions leave residue at deep depot stock
     params = depot_only(1e-7, 10)
+    item = params.items[0]
     table = analytic_shopping_list(params, raised_precision=True)
-    depot = depot_table(params, params.items[0], raised_precision=True)
+    depot = depot_table(params, item, raised_precision=True)
     stock = table.loc[7, "depot_stock_a"]
-    assert stock > 0 and 0 < depot.loc[stock, "backorder_variance"] < depot.loc[stock, "expected_backorders"]
+    ebo, vbo = depot.loc[stock, ["expected_backorders", "backorder_variance"]]
+    assert stock > 0 and 0 < vbo < ebo - Decimal(VARIANCE_TOLERANCE) * ebo
+    assert item_table(params, item, raised_precision=True).loc[7, "pipeline_mean"] > 0
+    assert compute._base_excess(params, stock, ebo, ebo, vbo) == 0
 
     checks = postcheck(params, table, raised_precision=True)
 
     (under,) = [check for check in checks if "depot's backorder variance" in check.finding]
-    assert under.finding.startswith("a: the depot's backorder variance is below its expected backorders in 1 of 11 rows")
-    assert "the first at step 7" in under.finding
-    assert under.level == "warning" and not under.suggests_raised_precision
+    assert under.item == "a" and under.level == "warning" and not under.suggests_raised_precision
+    assert under.finding.startswith("The depot's backorder variance of a is below its expected backorders")
+    assert "in 1 of 11 rows" in under.finding and "the first at step 7" in under.finding
+    assert "50-digit" in under.decision and "without raised precision" in under.decision
+    assert "full availability" not in under.decision
     metric = params.model_copy(update={"approximation": "metric"})
     assert not [check for check in postcheck(metric, table, raised_precision=True) if "depot's" in check.finding]
+    # the decision's remedy: in doubles the same input has no such row
     doubles = analytic_shopping_list(params)
     assert not [check for check in postcheck(params, doubles) if "depot's" in check.finding]
+
+
+@pytest.mark.parametrize("variance", [0.5, -0.5])
+def test_in_doubles_a_depot_variance_below_its_mean_or_zero_is_recorded_without_suggesting_raised_precision(
+    monkeypatch, variance
+):
+    params = small()
+    table = analytic_shopping_list(params)
+    stock = int(table["depot_stock_a"].max())
+    assert stock > 0
+    original = compute._depot_table
+
+    def depot_with_residue(item, means, in_decimal):
+        depot = original(item, means, in_decimal)
+        if item.item_name == "a":
+            depot.loc[stock, "backorder_variance"] = variance * abs(depot.loc[stock, "expected_backorders"])
+        return depot
+
+    monkeypatch.setattr(compute, "_depot_table", depot_with_residue)
+
+    (under,) = [check for check in postcheck(params, table) if "depot's backorder variance" in check.finding]
+    rows = int((table["depot_stock_a"] == stock).sum())
+    assert under.item == "a" and f"in {rows} of {len(table)} rows" in under.finding
+    assert under.level == "warning" and not under.suggests_raised_precision
+    assert "Raised precision would not remove it" in under.decision
 
 
 def test_postcheck_reports_residue_in_doubles_with_raised_precision_as_the_remedy():
