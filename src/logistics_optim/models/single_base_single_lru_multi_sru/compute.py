@@ -12,6 +12,7 @@ from collections.abc import Iterable, Iterator
 from decimal import localcontext
 from fractions import Fraction
 
+import numpy as np
 import pandas as pd
 
 from ...availability import (
@@ -357,20 +358,22 @@ def sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.Dat
     sequence and is dropped), with (4.1)'s and (4.2)'s sums in the
     tables' arithmetic (an `object` column at raised precision)."""
     steps = efficient_solutions(tables, params.cost_cap)
-    stock = steps[[f"stock_level_{name}" for name in tables]]
-    costs = [math.fsum(sru.unit_cost * level for sru, level in zip(params.srus, row, strict=True)) for row in stock.itertuples(index=False)]
-    steps = steps.assign(cumulative_cost=costs)
-    steps = steps[[lru_spares_within(params, cost) >= 0 for cost in costs]]
+    stock = steps[[f"stock_level_{name}" for name in tables]].to_numpy()
+    costs = [math.fsum(sru.unit_cost * level for sru, level in zip(params.srus, row, strict=True)) for row in stock.tolist()]
+    within = np.array([lru_spares_within(params, cost) >= 0 for cost in costs])
+    steps, stock = steps.assign(cumulative_cost=costs)[within], stock[within]
+
+    def added_up(column: str) -> pd.Series:
+        values = [table[column].to_numpy()[stock[:, i]] for i, table in enumerate(tables.values())]
+        return pd.Series(list(sum(values)), index=steps.index, dtype=object)
+
     with localcontext(decimal_context()):
-        ebo, vbo = [], []
-        for row in steps[stock.columns].itertuples(index=False):
-            levels = dict(zip(tables, row, strict=True))
-            ebo.append(sum(tables[name].loc[level, "expected_backorders"] for name, level in levels.items()))
-            vbo.append(sum(tables[name].loc[level, "backorder_variance"] for name, level in levels.items()))
-    return steps.rename(columns={"item_purchased": "sru_purchased"}).assign(
-        expected_backorders=pd.Series(ebo, index=steps.index, dtype=object),
-        backorder_variance=pd.Series(vbo, index=steps.index, dtype=object),
-    ).rename_axis("sru_step")
+        ebo, vbo = added_up("expected_backorders"), added_up("backorder_variance")
+    return (
+        steps.rename(columns={"item_purchased": "sru_purchased"})
+        .assign(expected_backorders=ebo, backorder_variance=vbo)
+        .rename_axis("sru_step")
+    )
 
 
 def sru_solutions(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -522,7 +525,12 @@ def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
     tables = list(restricted)
     if not tables:
         raise ValueError("restricted must hold at least one table")
-    points = pd.concat(tables, ignore_index=True)
+    return efficient_points(pd.concat(tables, ignore_index=True))
+
+
+def efficient_points(points: pd.DataFrame) -> pd.DataFrame:
+    """`efficient_curve` of the restricted curves' points in one table, the
+    curves one after another."""
     points = points.sort_values(["cumulative_cost", "expected_backorders"], kind="stable", ignore_index=True)
     points.index.name = "solution"
     points["efficient"] = southwest_boundary(

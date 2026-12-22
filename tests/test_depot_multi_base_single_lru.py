@@ -518,7 +518,7 @@ def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precis
     def computed(*args, **kwargs):
         raise AssertionError("a table was computed")
 
-    monkeypatch.setattr(compute, "backorder_table", computed)
+    monkeypatch.setattr(compute, "backorder_columns", computed)
     with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, .* compute it without raised"):
         function(params, raised_precision=True)
     infinite = params.model_copy(update={"mean_repair_time": 1e300})
@@ -532,16 +532,65 @@ def test_bases_with_the_same_arrival_rate_share_a_table_computed_once(monkeypatc
     )
     depot = depot_table(params).loc[2]
     computed = []
-    original = compute.negative_binomial_table
+    original = compute.negative_binomial_columns
     monkeypatch.setattr(
-        compute, "negative_binomial_table", lambda name, *values: (computed.append(name), original(name, *values))[1]
+        compute, "negative_binomial_columns", lambda mean, *values: (computed.append(mean), original(mean, *values))[1]
     )
 
     tables = base_tables(params, 2, depot["expected_backorders"], depot["backorder_variance"])
 
-    assert computed == ["a", "b"]
+    moments = pipeline_moments(params, depot["expected_backorders"], depot["backorder_variance"])
+    assert computed == moments.loc[["a", "b"], "mean"].tolist()
     pd.testing.assert_frame_equal(tables["c"].drop(columns="item"), tables["a"].drop(columns="item"))
     assert (tables["c"]["item"] == "c").all() and (tables["a"]["item"] == "a").all()
+
+
+def test_efficient_curve_takes_tables_computed_any_other_way():
+    # whole numbers first, stocks the first table lacks, a tie, and a column the function does not read
+    def restricted(depot_stock, first, backorders, **columns):
+        stock = [first + k for k in range(len(backorders))]
+        return pd.DataFrame(
+            {
+                "stock_level_depot": depot_stock,
+                "stock_level_a": [total - depot_stock for total in stock],
+                "cumulative_cost": [2.0 * total for total in stock],
+                "expected_backorders": backorders,
+                **columns,
+                "source": f"run {depot_stock}",
+            },
+            index=pd.Index(stock, name="total_stock"),
+        )
+
+    tables = [
+        restricted(1, 1, [5, 4, 3], base_purchased=[None, "a", "a"], marginal_value=[math.nan, 1.0, 1.0]),
+        restricted(0, 0, [9.0, 5.0, 3.5]),
+        restricted(3, 3, [2.5, 2.25]),
+    ]
+    given = [table.copy() for table in tables]
+
+    curve = efficient_curve(iter(tables))
+
+    assert curve.index.tolist() == [0, 1, 2, 3, 4] and curve.index.name == "total_stock"
+    assert curve["expected_backorders"].tolist() == [9.0, 5.0, 3.5, 2.5, 2.25]
+    assert curve["stock_level_depot"].tolist() == [0, 1, 0, 3, 3]
+    assert curve["source"].tolist() == ["run 0", "run 1", "run 0", "run 3", "run 3"]
+    assert list(curve.columns) == [*given[1].columns, "efficient"]
+    for table, before in zip(tables, given, strict=True):
+        pd.testing.assert_frame_equal(table, before)
+
+
+@pytest.mark.parametrize("position", [0, 1])
+@pytest.mark.parametrize(
+    "change",
+    [lambda table: table.iloc[:0], lambda table: table.drop(columns="note"), lambda table: table.assign(other=1.0)],
+    ids=["no rows", "a column less", "a column more"],
+)
+def test_efficient_curve_refuses_tables_that_do_not_match(change, position):
+    tables = [table.assign(note="x") for table in restricted_curves(small())]
+    tables[position] = change(tables[position])
+
+    with pytest.raises(ValueError, match="must have a row, and the same columns as the first"):
+        efficient_curve(tables)
 
 
 def test_backorders_far_down_the_curve_keep_their_relative_precision():

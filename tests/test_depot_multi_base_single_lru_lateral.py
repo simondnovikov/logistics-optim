@@ -238,7 +238,7 @@ def test_no_order_and_ship_time_is_refused_before_anything_is_computed(monkeypat
         raise AssertionError("a table was computed")
 
     monkeypatch.setattr(compute, "backorder_table", computed)
-    monkeypatch.setattr(model_3.compute, "backorder_table", computed)
+    monkeypatch.setattr(model_3.compute, "backorder_columns", computed)
 
     with pytest.raises(ValueError, match="interpolation is not defined at an order and ship time"):
         function(small().model_copy(update={"transport_time_depot_to_base": 0.0}))

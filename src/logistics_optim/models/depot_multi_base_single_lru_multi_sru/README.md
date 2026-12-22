@@ -266,8 +266,8 @@ Model 1's `backorder_table`, or Model 3's `empty_pipeline_table` where the
 pipeline time is not positive as a double: only with no transport time from
 the depot and the depot's backorders at or below zero in the arithmetic
 used (`postcheck` reports it). Bases with the same arrival rate and stock
-range share one table, each with its own name and price (Model 1's
-`backorder_tables`).
+range share one table, each with its own name and price (as in
+Model 1's `backorder_tables`).
 
 ### `base_distribution(params, base, depot_ebo, number=float)`
 
@@ -406,10 +406,12 @@ depot or of any SRU.
   the work grows with the number of Step 2's efficient solutions times
   the LRU spares left for each, and with the number of bases, each of
   which gets its own table for each of those solutions: the example's
-  1,566 rows take about 0.7 seconds (0.5 of it without the availability,
-  and 0.7 of 2 s at raised precision), while 150 bases at a `table_rows` of
-  about 15,000 took 51 seconds. The default `cost_cap` (when the raw input leaves it blank) can
-  allow far more when the SRUs are much cheaper than the LRU, the usual
+  1,566 rows take about 0.35 seconds in version 0.28.2 (0.16 of it without
+  the availability, and 0.4 of 1.6 s at raised precision), while 150 bases
+  at a `table_rows` of about 15,000 take 47 seconds (the example with each
+  of its three bases replaced by fifty, each at a fiftieth of its arrival
+  rate and an eighth of its price). The default
+  `cost_cap` (when the raw input leaves it blank) can allow far more when the SRUs are much cheaper than the LRU, the usual
   case: on the example's input Model 4's bound on Step 2 alone is then
   about 156,000, and `table_rows` about 23 million. A caller with a bound
   on the rows should give `cost_cap`, and can check `table_rows` first.
@@ -472,9 +474,9 @@ at most one row per SRU solution and cost, and Step 3 gives each of Step
 of the cap buys at the cheapest base.
 
 - When Model 4's `table_rows` on `workshop_input`, a bound on Step 2's
-  points, is at most `STEP_2_ROWS_COMPUTED` (20,000, about a second of
-  Step 2), and `steps_1_2_work` at most `STEPS_1_2_WORK_COMPUTED`
-  (see `work`), `table_rows` computes Steps 1 and 2, at the precision
+  points, is at most `STEP_2_ROWS_COMPUTED` (20,000, about 0.1 seconds of
+  Step 2 in version 0.28.2), and `steps_1_2_work` at most
+  `STEPS_1_2_WORK_COMPUTED` (see `work`), `table_rows` computes Steps 1 and 2, at the precision
   given, and counts those curves. Which of Step 2's points are
   efficient can differ between doubles and decimals within rounding,
   so pass the precision the table will be computed in. Computing Step
@@ -509,10 +511,9 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   so that sum is quadratic in B, and `sum_over_states` bounds it over
   the SRU solutions. As only some of Step 2's points are efficient,
   this is far above the run. On the two inputs of `tests/test_work.py`
-  it applies to, both with the example's fleet of 36, it was about 210 (the
-  one whose steps run far past the SRUs' pipelines) and 470 times (`Step 2
-  not computed`); without the fleet 190 and 250, the availability's cost
-  being counted at every point Step 3 could reach.
+  it applies to, both with the example's fleet of 36, it is about 810 (the
+  one whose steps run far past the SRUs' pipelines) and 820 times (`Step 2
+  not computed`) in version 0.28.2; without the fleet about 1,000 and 600.
 - Steps 1 and 2 are computed, at the precision given, only where
   `table_rows` computes them too (Model 4's bound on Step 2's points
   at most `STEP_2_ROWS_COMPUTED`, and `steps_1_2_work` at most
@@ -536,18 +537,19 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   `logistics_optim.availability.fleet_systems_down_work`, up to N x N
   products for each base after the first: at raised precision, where
   each is a `Decimal`'s, the largest term with a large fleet (the
-  example with a fleet of 300: 0.7 s in doubles, 43 s at raised
-  precision, `work` 8.5e7).
-- The bound is then about 3.6 to 14 times the run on the inputs of
-  `tests/test_work.py`, all with a fleet of 36 to 300 (6.6 on the
-  example, 7.4 just below `STEP_2_ROWS_COMPUTED`, 14 with a fleet of
-  300), on a machine where a unit took about 1 to 1.5 microseconds.
-  Outside the test, 3 to 150 bases far cheaper than the depot ran at no
-  more than 1 microsecond per unit there.
-- Evaluating it takes about as long as Steps 1 and 2 of the run: 5%
-  to 22% of the run on the inputs of `tests/test_work.py` (21%
-  on the example), and up to about as long as the run where Step 2 is
-  most of it and the bound without it is still over 10 times looser
+  example with a fleet of 300, in version 0.28.2: 0.6 s in doubles, 43 s
+  at raised precision, `work` 8.5e7).
+- The bound, at 2.5 microseconds a unit, is then about 5 to 19 times the
+  run in version 0.28.2 on the inputs of `tests/test_work.py`, all with a
+  fleet of 36 to 300 (12 on the example, 13 just below
+  `STEP_2_ROWS_COMPUTED`, 16 with a fleet of 300). Outside the test, bases
+  far cheaper than the depot ran at no more than 0.4 microseconds per unit
+  (those 150, and the example's three, or thirty made of them the same way,
+  at a twentieth of the price).
+- Evaluating it takes about as long as Steps 1 and 2 of the run: 4%
+  to 37% of the run in version 0.28.2 on the inputs of
+  `tests/test_work.py` (17% on the example), and up to about as long as
+  the run where Step 2 is most of it and the bound without it is still over 10 times looser
   (many SRU solutions, few of them efficient); `STEPS_1_2_WORK_COMPUTED`
   keeps that to a few seconds.
 

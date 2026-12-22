@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from decimal import Decimal, localcontext
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ...availability import (
     availability_findings,
     expected_backorders_beyond,
     in_range_check,
-    insert_availability,
     pooled_units_checks,
     share_up_availability,
     systems_down_from_backorders,
@@ -253,6 +253,26 @@ def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) ->
     return finite_or_inf(table + continued + rows * AVAILABILITY_ROW_WORK[in_decimal])
 
 
+# the columns of a backorder table that its pipeline decides, by name, one
+# value per stock level: what a model computes with inside its loops, and a
+# table is made of (`columns_table`)
+Columns = dict[str, np.ndarray]
+
+
+def columns_table(columns: Columns, name: str, unit_cost: float) -> pd.DataFrame:
+    """The backorder table of the item `name` at `unit_cost` with these columns."""
+    rows = len(columns["p"])
+    return pd.DataFrame(
+        {
+            "item": name,
+            **columns,
+            "unit_cost": unit_cost,
+            "cumulative_cost": unit_cost * np.arange(rows, dtype=float),
+        },
+        index=pd.RangeIndex(rows, name="stock_level"),
+    )
+
+
 def backorder_table(
     params: SingleBaseSingleLRUInput, *, raised_precision: bool = False, decimal_values: bool = False
 ) -> pd.DataFrame:
@@ -282,29 +302,41 @@ def backorder_table(
     `ValueError` if the product is not finite, or with `raised_precision`
     above `DECIMALS_RESOLVE_UP_TO` (`check_computable`).
     """
+    columns = backorder_columns(params, raised_precision=raised_precision, decimal_values=decimal_values)
+    return columns_table(columns, params.item_name, params.unit_cost)
+
+
+def backorder_columns(
+    params: SingleBaseSingleLRUInput, *, raised_precision: bool = False, decimal_values: bool = False
+) -> Columns:
+    """`backorder_table`'s computation: its columns as arrays, of `Decimal`s
+    with `decimal_values`."""
     check_computable(params, raised_precision=raised_precision)
     lam_t = params.arrival_rate * params.mean_repair_time
     fleet = params.number_of_systems
     s_max = params.max_stock_level
 
     if not raised_precision_needed(params, raised_precision=raised_precision):
-        return _table(params, *_double_columns(lam_t, s_max, fleet))
+        return _double_columns(lam_t, s_max, fleet)
     with localcontext(decimal_context()):
         lam_t = Decimal(lam_t)
         log_p = log_probabilities(lam_t, s_max)
         p = [value.exp() for value in log_p]
         r, ebo, vbo = _recursion(lam_t, p)
-        no_shortage = [1 - x for x in r]
-        columns = [p, r, no_shortage, ebo, vbo]
+        columns = {
+            "p": p,
+            "shortage_prob": r,
+            "no_shortage_prob": [1 - x for x in r],
+            "expected_backorders": ebo,
+        }
         if fleet:
             # (1.5) continued past the table from its logarithms, for EBO(s + N)
             probabilities = poisson_probabilities_beyond(lam_t, log_p[-1], s_max, fleet)
             beyond = expected_backorders_beyond(probabilities, r[-1], ebo[-1], s_max, fleet)
             down = systems_down_from_backorders(ebo, beyond, fleet)
-            columns.append(list(share_up_availability(pd.Series(down), fleet)))
-    if not decimal_values:
-        columns = [[float(value) for value in column] for column in columns]
-    return _table(params, *columns)
+            columns["availability"] = share_up_availability(pd.Series(down), fleet)
+        columns["backorder_variance"] = vbo
+    return {name: np.array(column, dtype=object if decimal_values else float) for name, column in columns.items()}
 
 
 def pipeline_key(params: SingleBaseSingleLRUInput) -> tuple:
@@ -319,23 +351,26 @@ def backorder_tables(
 ) -> list[pd.DataFrame]:
     """`backorder_table` of each input, in order, each distinct pipeline
     (`pipeline_key`) computed once: an input whose key came before gets a
-    copy of that table with its own `item`, `unit_cost` and
+    table of the same values with its own `item`, `unit_cost` and
     `cumulative_cost`. Many items of a fleet share a pipeline."""
-    computed: dict[tuple, pd.DataFrame] = {}
-    tables = []
+    inputs = list(inputs)
+    columns = shared_backorder_columns(inputs, raised_precision=raised_precision, decimal_values=decimal_values)
+    return [
+        columns_table(own, params.item_name, params.unit_cost) for params, own in zip(inputs, columns, strict=True)
+    ]
+
+
+def shared_backorder_columns(
+    inputs: Sequence[SingleBaseSingleLRUInput], *, raised_precision: bool = False, decimal_values: bool = False
+) -> list[Columns]:
+    """`backorder_columns` of each input, in order; inputs with the same
+    `pipeline_key` share one computation, and its arrays."""
+    computed: dict[tuple, Columns] = {}
     for params in inputs:
         key = pipeline_key(params)
-        if key in computed:
-            table = computed[key].copy()
-            table["item"] = params.item_name
-            table["unit_cost"] = params.unit_cost
-            table["cumulative_cost"] = params.unit_cost * table.index.to_numpy(dtype=float)
-        else:
-            table = computed[key] = backorder_table(
-                params, raised_precision=raised_precision, decimal_values=decimal_values
-            )
-        tables.append(table)
-    return tables
+        if key not in computed:
+            computed[key] = backorder_columns(params, raised_precision=raised_precision, decimal_values=decimal_values)
+    return [computed[pipeline_key(params)] for params in inputs]
 
 
 def tables_work(inputs: Iterable[SingleBaseSingleLRUInput], *, raised_precision: bool = False) -> float:
@@ -354,41 +389,23 @@ def tables_work(inputs: Iterable[SingleBaseSingleLRUInput], *, raised_precision:
     return finite_or_inf(tables + copies)
 
 
-def _double_columns(lam_t: float, s_max: int, fleet: int | None) -> list:
+def _double_columns(lam_t: float, s_max: int, fleet: int | None) -> Columns:
     """The table's columns in doubles: P(X = s) from its logarithm
     (`log_poisson`), R, EBO and VBO from their definitions
     (`logistics_optim.tails`), and with a
     fleet of N, EBO at the levels past the table that the availability
     reads, from the same definitions."""
     moments = poisson_backorder_moments(lam_t, 0, s_max + 1)
-    columns = [moments.p, moments.r, moments.at_most, moments.ebo, moments.vbo]
+    columns = {
+        "p": moments.p,
+        "shortage_prob": moments.r,
+        "no_shortage_prob": moments.at_most,
+        "expected_backorders": moments.ebo,
+    }
     if fleet:
         beyond = poisson_backorder_moments(lam_t, max(s_max + 1, fleet), s_max + fleet + 1)
-        columns.append(share_up(moments, beyond, fleet))
-    return columns
-
-
-def _table(
-    params: SingleBaseSingleLRUInput, p: list, r: list, no_shortage: list, ebo: list, vbo: list, availability: list | None = None
-) -> pd.DataFrame:
-    s_max = params.max_stock_level
-    stock_level = pd.RangeIndex(s_max + 1, name="stock_level")
-    table = pd.DataFrame(
-        {
-            "item": params.item_name,
-            "p": p,
-            "shortage_prob": r,
-            "no_shortage_prob": no_shortage,
-            "expected_backorders": ebo,
-            "backorder_variance": vbo,
-            "unit_cost": params.unit_cost,
-            "cumulative_cost": [params.unit_cost * s for s in stock_level],
-        },
-        index=stock_level,
-    )
-    if availability is None:
-        return table
-    return insert_availability(table, pd.Series(availability, index=stock_level, name="availability"))
+        columns["availability"] = share_up(moments, beyond, fleet)
+    return columns | {"backorder_variance": moments.vbo}
 
 
 def optimal_stock_level(table: pd.DataFrame, backorder_cost: float) -> int:

@@ -601,7 +601,7 @@ def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precis
     def computed(*args, **kwargs):
         raise AssertionError("a table was computed")
 
-    monkeypatch.setattr(compute, "backorder_table", computed)
+    monkeypatch.setattr(compute, "backorder_columns", computed)
     monkeypatch.setattr(compute, "sru_tables", computed)
     with pytest.raises(ValueError, match=f"{name}: the mean number of units in its pipeline, .* compute it without raised"):
         function(params, raised_precision=True)
