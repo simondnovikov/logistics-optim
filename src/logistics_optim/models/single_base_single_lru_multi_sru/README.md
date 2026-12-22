@@ -310,7 +310,7 @@ each SRU's.
   anything is computed.
 - The table has a row per SRU solution and LRU stock, so its size grows
   with the square of `cost_cap`: the example's 802 rows take about 0.2
-  seconds.
+  seconds in version 0.28.2.
 - The default `cost_cap` (when the raw input leaves it blank) can give
   tens of thousands of rows when the SRUs are much cheaper than the LRU,
   the usual case: on the example's input it gives about 20,000. A caller

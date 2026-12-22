@@ -93,9 +93,8 @@ def systems_down_from_backorders(expected_backorders: Sequence, beyond: Sequence
 Distribution = tuple[Any, Any]
 
 
-def _largest_stock(stock: pd.DataFrame, names: Iterable[str]) -> tuple[np.ndarray, list[int]]:
-    levels = stock[[f"stock_level_{name}" for name in names]].to_numpy(dtype=int)
-    return levels, levels.max(axis=0).tolist()
+def _stock_levels(stock: pd.DataFrame, names: Iterable[str]) -> np.ndarray:
+    return stock[[f"stock_level_{name}" for name in names]].to_numpy(dtype=int)
 
 
 def fleet_systems(
@@ -118,10 +117,19 @@ def fleet_systems(
     sum_k (1 - k / N) P(B = k): every term is a probability from its own
     definition and none is subtracted, so that the smaller of the two
     keeps its relative precision."""
-    levels, tops = _largest_stock(stock, distributions)
+    levels = _stock_levels(stock, distributions)
+    return fleet_systems_at(list(distributions.values()), levels, number_of_systems)
+
+
+def fleet_systems_at(
+    distributions: Sequence[Distribution], levels: np.ndarray, number_of_systems: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """`fleet_systems` on an array: `levels` has a row per row of `stock`
+    and a column per site, in the order of `distributions`."""
+    tops = levels.max(axis=0).tolist()
     fleet = number_of_systems
     if len(distributions) == 1:
-        ((mean, excess),) = distributions.values()
+        ((mean, excess),) = distributions
         table = negative_binomial_backorder_moments(mean, excess, 0, tops[0] + 1)
         beyond = negative_binomial_backorder_moments(mean, excess, max(tops[0] + 1, fleet), tops[0] + 1 + fleet)
         up = share_up(table, beyond, fleet)
@@ -130,13 +138,13 @@ def fleet_systems(
         return down[levels[:, 0]], up[levels[:, 0]]
     # a distribution several sites have is tabulated once, up to the largest of their stocks
     largest: dict[Distribution, int] = {}
-    for distribution, top in zip(distributions.values(), tops, strict=True):
+    for distribution, top in zip(distributions, tops, strict=True):
         largest[distribution] = max(largest.get(distribution, 0), top)
     moments = {
         (mean, excess): negative_binomial_backorder_moments(mean, excess, 0, top + fleet)
         for (mean, excess), top in largest.items()
     }
-    sites = [moments[distribution] for distribution in distributions.values()]
+    sites = [moments[distribution] for distribution in distributions]
     downs, ups = [], []
     for row in levels.tolist():
         total, at_least = np.ones(1), 0.0
@@ -208,22 +216,32 @@ def decimal_fleet_systems_down(
     no table rows. The probabilities are carried as logarithms up to the
     convolution, which multiplies them: each is exponentiated once, not once
     per product, which takes many times as long for the same digits."""
-    levels, tops = _largest_stock(stock, tables)
+    return decimal_fleet_systems_down_at(tables, _stock_levels(stock, tables), number_of_systems, distributions)
+
+
+def decimal_fleet_systems_down_at(
+    tables: Mapping[str, Mapping[str, np.ndarray] | pd.DataFrame],
+    levels: np.ndarray,
+    number_of_systems: int,
+    distributions: Mapping[str, Distribution],
+) -> list[Decimal]:
+    """`decimal_fleet_systems_down` on arrays: each site's table may be a
+    mapping of its columns, and `levels` has a row per row of `stock` and a
+    column per site, in the order of `tables`."""
+    tops = levels.max(axis=0).tolist()
 
     def beyond(name: str, count: int) -> Iterable[Decimal]:
         if count == 0:
             return iter(())
         # the logarithm the last row's p was exponentiated from, not the logarithm of p
-        rows = len(tables[name])
+        rows = len(tables[name]["p"])
         log_last = decimal_log_negative_binomial(*distributions[name], rows)[-1]
         return decimal_probabilities_beyond(*distributions[name], log_last, rows - 1, count)
 
     if len(tables) == 1:
         ((name, table),) = tables.items()
-        ebo, r = table["expected_backorders"].tolist(), table["shortage_prob"].iloc[-1]
-        past = expected_backorders_beyond(
-            beyond(name, number_of_systems), r, ebo[-1], len(table) - 1, number_of_systems
-        )
+        ebo, r = table["expected_backorders"].tolist(), table["shortage_prob"].tolist()[-1]
+        past = expected_backorders_beyond(beyond(name, number_of_systems), r, ebo[-1], len(ebo) - 1, number_of_systems)
         down = systems_down_from_backorders(ebo, past, number_of_systems)
         return [down[level] for level in levels[:, 0].tolist()]
     columns = []

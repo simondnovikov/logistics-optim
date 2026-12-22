@@ -130,11 +130,12 @@ out. Its range and precision, and `raised_precision` and
 `backorder_table` of each input, in order, each distinct pipeline computed
 once: inputs with the same `pipeline_key`, the product `arrival_rate *
 mean_repair_time`, `max_stock_level` and `number_of_systems`, have the same
-numbers, and an input whose key came before gets a copy of that table with
+numbers, and an input whose key came before gets a table of those numbers with
 its own `item`, `unit_cost` and `cumulative_cost`. Models 2 and 8 build
 their item tables with it; a fleet's items often share their pipelines
-(2,000 items over 14 pipelines: 0.28 seconds for their tables, where
-computing each took 0.67 on the version before). `tables_work(inputs, *,
+(2,000 items over 14 pipelines, 0.23 seconds for their tables in version
+0.28.2, where computing each takes 0.74: `max_stock_level` 60, no fleet,
+`mean_repair_time` 10 and an `arrival_rate` of 1, 2, ..., 14 in turn). `tables_work(inputs, *,
 raised_precision=False)` is its `work`: each distinct pipeline's once, and
 `TABLE_COPY_WORK` (100) plus `COPY_ROW_WORK` (0.1) a row for each copy.
 
@@ -214,10 +215,9 @@ recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
   incomplete gamma function, tried for `R`, was no better up to a product
   of about 2e5 and wrong beyond it from about 4.5 standard deviations above
   the mean (by 7.5e-6 at 1e6, 36% at 1e8).
-- A row of the table takes about a third of a row of the recursion: a
-  product of 10,000 tabulates in 3 milliseconds, 100,000 in 25, and
-  1,000,000 (a million rows) in a quarter of a second; a fleet of 20,000 at
-  10,000 adds little (4.7 milliseconds). Besides its rows, a table
+- In version 0.28.2 a product of 10,000 tabulates in 1.3 milliseconds,
+  100,000 in 6, and 1,000,000 (a million rows) in 56; a fleet of 20,000 at
+  10,000 adds little (1.5 milliseconds in all). Besides its rows, a table
   evaluates the probabilities from about 39 standard deviations below the
   mean, where the left sums start, and a few levels past its last row, at
   most up to where they are zero in doubles, about as far above

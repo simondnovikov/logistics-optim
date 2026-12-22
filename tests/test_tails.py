@@ -226,9 +226,9 @@ def test_items_of_one_pipeline_share_a_table_computed_once(monkeypatch, raised, 
     ]
     expected = [backorder_table(params, raised_precision=raised, decimal_values=kept) for params in inputs]
     computed = []
-    original = model_1_compute.backorder_table
+    original = model_1_compute.backorder_columns
     monkeypatch.setattr(
-        model_1_compute, "backorder_table", lambda params, **keywords: (computed.append(params.item_name), original(params, **keywords))[1]
+        model_1_compute, "backorder_columns", lambda params, **keywords: (computed.append(params.item_name), original(params, **keywords))[1]
     )
 
     tables = backorder_tables(inputs, raised_precision=raised, decimal_values=kept)

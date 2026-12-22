@@ -201,7 +201,9 @@ they are not all held at once).
 ### `efficient_curve(restricted)`
 
 The core algorithm. It takes the restricted curves, not the schema, so it
-runs on tables computed any other way. At each total stock it keeps the
+runs on tables computed any other way; each needs a row, and all of them the
+same columns (`base_purchased` and `marginal_value` may be missing), or it
+raises a `ValueError`. At each total stock it keeps the
 row with the fewest expected backorders (of equal ones, the first given,
 which is the least depot stock) and drops `base_purchased` and
 `marginal_value`, since consecutive rows may come from different depot
@@ -316,12 +318,12 @@ no stock at the depot.
   `check_computable` raises `ValueError` naming the depot or the base,
   before anything is computed.
 - Time and memory grow with the square of `max_total_stock` times the
-  number of bases (one allocation over the bases per depot stock): about
-  half a second for the example's 88 rows and three bases, and a second at
-  raised precision. The availability adds
-  about 0.1 s to that with the example's 36 systems (0.3 s at raised
-  precision), 0.2 s with 400 systems in doubles, and 6 s with 400 systems
-  at raised precision, where every product of the convolutions is a
+  number of bases (one allocation over the bases per depot stock): in
+  version 0.28.2 about 0.12 s for the example's 88 rows and three bases,
+  and 0.6 s at raised precision. The availability adds about 0.06 s to
+  that with the example's 36 systems (0.3 s at raised precision), 0.09 s
+  with 400 systems in doubles, and 6 s with 400 systems at raised
+  precision, where every product of the convolutions is a
   `Decimal`'s.
 
 ### `raised_precision_needed(params, *, raised_precision=False)`

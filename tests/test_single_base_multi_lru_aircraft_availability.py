@@ -734,15 +734,15 @@ def test_postcheck_finds_one_items_negative_backorders_when_the_total_stays_posi
     params = one_subtype(items, 400, cost_cap=1e6)
     table = analytic_shopping_list(params)
     assert table["expected_backorders"].min() > 0 and table["stock_level_a"].iloc[-1] == 148
-    computed = model_1_compute.backorder_table
+    computed = model_1_compute.backorder_columns
 
     def with_residue(item, **keywords):
         result = computed(item, **keywords)
         if item.item_name == "a" and not keywords.get("raised_precision"):
-            result.loc[result.index[-1], "expected_backorders"] = -1e-17
+            result["expected_backorders"][-1] = -1e-17
         return result
 
-    monkeypatch.setattr(model_1_compute, "backorder_table", with_residue)
+    monkeypatch.setattr(model_1_compute, "backorder_columns", with_residue)
     warnings = [c for c in postcheck(params, table) if c.level == "warning"]
 
     assert [c.item for c in warnings] == ["a"]

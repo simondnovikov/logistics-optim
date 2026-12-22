@@ -7,8 +7,11 @@ equations (2.1)-(2.11), Steps 0-2 of the Marginal Allocation Algorithm.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from decimal import Decimal, localcontext
+from typing import NamedTuple
 
+import numpy as np
 import pandas as pd
 
 from ...availability import (
@@ -281,10 +284,22 @@ def efficient_solutions(
         raise ValueError("cost_cap must be positive")
     if not item_tables:
         raise ValueError("item_tables must not be empty")
-    with localcontext(decimal_context()):
-        table = _marginal_allocation(item_tables, cost_cap)
-    for column in ("marginal_value", "expected_backorders"):
-        table[column] = table[column].astype(float)
+    allocation = marginal_allocation(
+        [float(table["unit_cost"].iloc[0]) for table in item_tables.values()],
+        [table["shortage_prob"].to_numpy() for table in item_tables.values()],
+        [table["expected_backorders"].to_numpy() for table in item_tables.values()],
+        cost_cap,
+    )
+    table = pd.DataFrame(
+        {
+            "item_purchased": allocation.purchased_names(list(item_tables)),
+            "marginal_value": allocation.marginal_value,
+            "cumulative_cost": allocation.cumulative_cost,
+            "expected_backorders": allocation.expected_backorders,
+            **{f"stock_level_{name}": allocation.stock[:, j] for j, name in enumerate(item_tables)},
+        },
+        index=pd.Index(np.arange(len(allocation.stock)), name="step"),
+    )
     if number_of_systems is None:
         return table
     return insert_availability(table, step_availability(item_tables, table, number_of_systems))
@@ -306,36 +321,68 @@ def step_availability(item_tables: dict[str, pd.DataFrame], table: pd.DataFrame,
     return aircraft_availability(backorders, number_of_systems)
 
 
-def _marginal_allocation(item_tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
-    names = list(item_tables)
-    unit_cost = [float(table["unit_cost"].iloc[0]) for table in item_tables.values()]
-    shortage_prob = [table["shortage_prob"].tolist() for table in item_tables.values()]
-    expected_backorders = [table["expected_backorders"].tolist() for table in item_tables.values()]
+class Allocation(NamedTuple):
+    """`marginal_allocation`'s steps, from no stock: the position of the
+    item bought (-1 at step 0), its quotient, the cost, the expected
+    backorders and, a row per step, every item's stock."""
+
+    purchased: np.ndarray
+    marginal_value: np.ndarray
+    cumulative_cost: np.ndarray
+    expected_backorders: np.ndarray
+    stock: np.ndarray
+
+    def purchased_names(self, names: Sequence[str]) -> np.ndarray:
+        """The name of the item bought at each step, None at step 0."""
+        return np.array([*names, None], dtype=object)[self.purchased]
+
+
+def marginal_allocation(
+    unit_cost: Sequence[float],
+    shortage_prob: Sequence[np.ndarray],
+    expected_backorders: Sequence[np.ndarray],
+    cost_cap: float,
+) -> Allocation:
+    """`efficient_solutions`' algorithm on arrays: each item's price, R_j
+    and EBO_j by stock level."""
+    shortage_prob = [r.tolist() for r in shortage_prob]
+    expected_backorders = [ebo.tolist() for ebo in expected_backorders]
+    items = range(len(unit_cost))
     # the quotients and the total are formed in the arithmetic of the tables' values
     in_decimal = isinstance(shortage_prob[0][0], Decimal)
     divisor = [Decimal(cost) if in_decimal else cost for cost in unit_cost]
-    stock = [0] * len(names)
+    level = [0] * len(items)
     # each item's quotient R_j(s_j) / c_j at its stock, below any other once its table is at its end
     used_up = -math.inf
-    quotients = [r[0] / d if len(r) > 1 else used_up for r, d in zip(shortage_prob, divisor, strict=True)]
-    current = [ebo[0] for ebo in expected_backorders]
-
-    total_cost = 0.0
-    rows = [(0, None, math.nan, total_cost, rounded_sum(current), *stock)]
-    while total_cost < cost_cap:
-        best = max(range(len(names)), key=quotients.__getitem__)
-        value = quotients[best]
-        if value == used_up:
-            break
-        stock[best] += 1
-        level = stock[best]
-        total_cost += unit_cost[best]
-        current[best] = expected_backorders[best][level]
-        quotients[best] = shortage_prob[best][level] / divisor[best] if level < len(shortage_prob[best]) - 1 else used_up
-        rows.append((len(rows), names[best], value, total_cost, rounded_sum(current), *stock))
-
-    columns = ["step", "item_purchased", "marginal_value", "cumulative_cost", "expected_backorders"]
-    return pd.DataFrame(rows, columns=columns + [f"stock_level_{name}" for name in names]).set_index("step")
+    with localcontext(decimal_context()):
+        quotients = [r[0] / d if len(r) > 1 else used_up for r, d in zip(shortage_prob, divisor, strict=True)]
+        current = [ebo[0] for ebo in expected_backorders]
+        total_cost = 0.0
+        purchased, values, costs, backorders = [-1], [math.nan], [total_cost], [rounded_sum(current)]
+        while total_cost < cost_cap:
+            best = max(items, key=quotients.__getitem__)
+            value = quotients[best]
+            if value == used_up:
+                break
+            level[best] += 1
+            at = level[best]
+            total_cost += unit_cost[best]
+            current[best] = expected_backorders[best][at]
+            quotients[best] = shortage_prob[best][at] / divisor[best] if at < len(shortage_prob[best]) - 1 else used_up
+            purchased.append(best)
+            values.append(value)
+            costs.append(total_cost)
+            backorders.append(rounded_sum(current))
+    bought = np.array(purchased)
+    stock = np.zeros((len(bought), len(items)), dtype=int)
+    stock[np.arange(1, len(bought)), bought[1:]] = 1
+    return Allocation(
+        bought,
+        np.array(values, dtype=float),
+        np.array(costs),
+        np.array(backorders, dtype=float),
+        np.cumsum(stock, axis=0, out=stock),
+    )
 
 
 def analytic_efficient_solutions(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:

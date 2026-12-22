@@ -48,34 +48,34 @@ in closed form. Model 5 may compute the first two of its three steps, as its
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
 of the run, which can be most of it); it then raises where `table_rows`
 raises. Model 11 runs Model 5's `work` and `table_rows` for each of its
-families, so its `work` does the same for each (about 0.65 seconds on its
-example, under half the run). There (`tests/test_work.py` checks it, with random inputs and
+families, so its `work` does the same for each (about 0.2 seconds on its
+example in version 0.28.2, under half the run). There (`tests/test_work.py` checks it, with random inputs and
 inputs built to be slow) runs took up to about 6 microseconds per unit, a
 unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model. Measured for version 0.26.0, on a machine
-where a unit took about 1 to 1.5 microseconds (so these ratios are about
-twice what they would be at 2.5 microseconds a unit), it is about 1.4 to 31
-times for Model 1 (the most for tables in doubles, counted at half a unit a
-stock level whatever it costs: rows far past the mean, which are zeros, a
-fleet that reaches a huge mean; about 1.4 to 2 in decimals), about 1 to
-11 times for Model 2, about 2.6 to 7 times for Model 3, about 5 to 10
-times for Model 4, and 65 on an input whose steps run far past the SRUs'
-pipelines, where the bound counts a step for every spare the cap buys;
-about 2 to 12 times for Model 9, and for Model 5 about 3.6 to
-14 times on its timing inputs, where its `work` computes those two steps
-(usually taking under a third of the run), and
-200 and 480 times on the two timing inputs where it does not (the
-availability's cost is counted at every point Step 3 could reach). It is
-about 2 to 4 times for
-Model 6, about 2.3 to 6.2 times for Model 7 (measured again for 0.26.3 at raised
-precision with many base channels and no spares, on a busy machine: about
-0.45 to 0.55 at 2.5 microseconds a unit), and about 1.5 to 16 times for
-Model 8 (the most with few slots empty on many subtypes at raised
-precision). For Model 10, measured for 0.27.0 on a busy machine with its
-checks included, it is about 1.7 to 2.6 times at 2.5 microseconds a unit,
-and for Model 11, measured for 0.28.0 with its checks included, about 2.7
-to 14 times (the most on ten families).
+bound is depends on the model. Measured for version 0.28.2 on the timing
+inputs of `tests/test_work.py`, the bound at 2.5 microseconds a unit over
+the run (which took at most about that a unit on the machine used), it is about
+1.3 to 120 times for Model 1 (the most for tables in doubles, counted at
+half a unit a stock level whatever it costs: rows far past the mean, which
+are zeros, a fleet that reaches a huge mean; about 1.3 to 2 in decimals),
+about 1 to 13 times for Model 2, about 3.5 to 31 times for Model 3 (the
+most with many bases), about 4 to 9 times for Model 4, and 54 on an input
+whose steps run far past the SRUs' pipelines, where the bound counts a step
+for every spare the cap buys; for Model 5 about 5 to 19 times where its
+`work` computes those two steps (4% to 37% of the run), and about 800
+times on the two inputs where it does not (it then counts every
+point Step 2 could reach, of which few are efficient); about 3 to 30 times for Model 6
+(the most with many bases), and, their checks included, about 5.5 to 10
+times for Model 10 and 6.5 to 39 times for Model 11 (the most on ten
+families). Measured for version 0.26.0, on a machine where a unit took
+about 1 to 1.5 microseconds (so these ratios are about twice what they
+would be at 2.5 microseconds a unit), it is about 2.3 to 6.2 times for
+Model 7 (measured again for 0.26.3 at raised precision with many base
+channels and no spares, on a busy machine: about 0.45 to 0.55 at 2.5
+microseconds a unit), about 1.5 to 16 times for Model 8 (the most with few
+slots empty on many subtypes at raised precision) and about 2 to 12 times
+for Model 9.
 It is `inf` for an input too
 large to count in a float, never NaN.
 

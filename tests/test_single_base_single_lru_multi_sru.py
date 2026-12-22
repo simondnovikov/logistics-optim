@@ -479,10 +479,10 @@ def test_identical_srus_share_a_table_computed_once(monkeypatch):
         }
     )
     computed = []
-    original = model_1_compute.backorder_table
+    original = model_1_compute.backorder_columns
     monkeypatch.setattr(
         model_1_compute,
-        "backorder_table",
+        "backorder_columns",
         lambda given, **keywords: (computed.append(given.item_name), original(given, **keywords))[1],
     )
 

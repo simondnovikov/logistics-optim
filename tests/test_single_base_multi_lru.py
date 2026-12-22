@@ -666,7 +666,7 @@ def test_item_beyond_raised_precision_is_refused_by_name_before_any_table_is_com
     def computed(params, **_):
         raise AssertionError(f"{params.item_name} was tabulated")
 
-    monkeypatch.setattr(model_1_compute, "backorder_table", computed)
+    monkeypatch.setattr(model_1_compute, "backorder_columns", computed)
     with pytest.raises(ValueError, match="rotor: .* is above 1e\\+49"):
         function(with_rotor(1e50, 5))
 
