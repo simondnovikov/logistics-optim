@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import math
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
@@ -111,12 +112,15 @@ def fleet_systems(
     stocks and the N above them, so memory does not grow with N. With
     several, P(B = k) for k below N is the convolution of the sites'
     P(B_j = k) (P(X_j <= s_j) at 0, P(X_j = s_j + k) above), cut at N - 1
-    after each site, which leaves those entries exact, and P(B >= N) adds
-    up with them, sum_k P(A = k) P(B_j >= N - k) for the sites A before.
+    after each join, which leaves those entries exact, and P(B >= N) adds
+    up with them: for the backorders A and C of the two halves of a join,
+    P(A >= N) + sum_k P(A = k) P(C >= N - k).
     Then E[min(B, N)] = sum_k k P(B = k) + N P(B >= N), and the share up is
     sum_k (1 - k / N) P(B = k): every term is a probability from its own
     definition and none is subtracted, so that the smaller of the two
-    keeps its relative precision."""
+    keeps its relative precision. The sites are joined in pairs, the pairs
+    in pairs, and so on, and a row takes the joins it has alike with the
+    row before it from there (`_joined_rows`)."""
     levels = _stock_levels(stock, distributions)
     return fleet_systems_at(list(distributions.values()), levels, number_of_systems)
 
@@ -144,28 +148,95 @@ def fleet_systems_at(
         (mean, excess): negative_binomial_backorder_moments(mean, excess, 0, top + fleet)
         for (mean, excess), top in largest.items()
     }
-    sites = [moments[distribution] for distribution in distributions]
+
+    def site(distribution: Distribution, level: int) -> _Total:
+        values = moments[distribution]
+        own = np.concatenate([values.at_most[level : level + 1], values.p[level + 1 : level + fleet]])
+        # P(B_j >= N - k) for k = 0, 1, ... is P(X_j > s_j + N - 1 - k)
+        reaching = values.r[level : level + fleet][::-1]
+        return _Total(_trimmed(own), float(reaching[0]), reaching)
+
+    def join(first: _Total, second: _Total) -> _Total:
+        if second.reaching is None:
+            second.reaching = _reaching(second, fleet)
+        all_down = first.all_down + float(np.dot(first.p, second.reaching[: len(first.p)]))
+        return _Total(np.convolve(first.p, second.p)[:fleet], all_down)
+
+    k = np.arange(fleet, dtype=float)
     downs, ups = [], []
-    for row in levels.tolist():
-        total, at_least = np.ones(1), 0.0
-        for site, level in zip(sites, row, strict=True):
-            # P(B_j >= N - k) for k = 0, 1, ... is P(X_j > s_j + N - 1 - k)
-            reaching = site.r[level : level + fleet][::-1]
-            at_least += float(np.dot(total, reaching[: len(total)]))
-            own = np.concatenate([site.at_most[level : level + 1], site.p[level + 1 : level + fleet]])
-            total = np.convolve(total, _trimmed(own))[:fleet]
-        k = np.arange(len(total))
-        down = float(np.dot(k, total)) + fleet * at_least
-        up = float(np.dot(fleet - k, total))
+    for total in _joined_rows(distributions, levels, site, join):
+        count = len(total.p)
+        down = float(np.dot(k[:count], total.p)) + fleet * total.all_down
+        up = float(np.dot(fleet - k[:count], total.p))
         downs.append(down)
         ups.append(1 - down / fleet if down < up else up / fleet)
     return np.array(downs), np.array(ups)
 
 
+@dataclass(eq=False, slots=True)
+class _Total:
+    """The backorders B of some sites added up, in doubles: P(B = k) for k
+    = 0..N-1, or fewer, the rest zero (`p`), P(B >= N) (`all_down`), and,
+    once a join has read them, P(B >= N - k) for k = 0..N-1 (`reaching`)."""
+
+    p: np.ndarray
+    all_down: float
+    reaching: np.ndarray | None = None
+
+
+def _reaching(total: _Total, number_of_systems: int) -> np.ndarray:
+    """P(B >= N), P(B >= N - 1), ..., P(B >= 1), each the one before it and
+    one more of `total`'s probabilities."""
+    added = np.zeros(number_of_systems)
+    added[0] = total.all_down
+    added[number_of_systems - len(total.p) + 1 :] = total.p[:0:-1]
+    return np.cumsum(added)
+
+
+def _joined_rows(
+    distributions: Sequence[Distribution],
+    levels: np.ndarray,
+    site: Callable[[Distribution, int], _Total],
+    join: Callable[[_Total, _Total], _Total],
+) -> Iterator[_Total]:
+    """For each row of `levels` its sites' `site(distribution, level)` joined
+    into one: in pairs, the pairs in pairs, and so on, in an order that the
+    number of sites alone sets, so that a row's result does not depend on
+    the other rows. What the row before had alike, at the same sites or at
+    others of the same distributions, is taken from it: a row that differs
+    from it at one site takes at most the tree's depth of joins, log2(sites)
+    rounded up. Nothing older is kept, so memory does not grow with the
+    rows."""
+    before: dict[tuple, _Total] = {}
+    for row in levels.tolist():
+        kept: dict[tuple, _Total] = {}
+        nodes = [
+            _kept(("site", distribution, level), kept, before, site, distribution, level)
+            for distribution, level in zip(distributions, row, strict=True)
+        ]
+        while len(nodes) > 1:
+            paired = len(nodes) // 2 * 2
+            # an id names one object for as long as `before` and `kept` hold it
+            nodes = [
+                _kept((id(first), id(second)), kept, before, join, first, second)
+                for first, second in zip(nodes[:paired:2], nodes[1::2], strict=True)
+            ] + nodes[paired:]
+        yield nodes[0]
+        before = kept
+
+
+def _kept(key: tuple, kept: dict, before: dict, make: Callable[[Any, Any], _Total], *values: Any) -> _Total:
+    """`kept[key]`, first taken from `before` or made of `values` where it is not there."""
+    if key not in kept:
+        kept[key] = before[key] if key in before else make(*values)
+    return kept[key]
+
+
 def _trimmed(values: np.ndarray) -> np.ndarray:
     """`values` without the zeros at its end (entries below the double
     range), which change no sum; at least one entry."""
-    return np.trim_zeros(values, "b") if values.any() else values[:1]
+    nonzero = np.flatnonzero(values)
+    return values[: nonzero[-1] + 1] if len(nonzero) else values[:1]
 
 
 def backorder_distribution(p: Sequence, shortage_prob: Sequence, stock: int, number_of_systems: int) -> np.ndarray:
@@ -213,9 +284,10 @@ def decimal_fleet_systems_down(
     keeping only the values read (`expected_backorders_beyond`), so memory
     does not grow with N. With several, each site's P(X = k) is continued
     to its largest stock + N - 1 for the convolution, a value per level and
-    no table rows. The probabilities are carried as logarithms up to the
-    convolution, which multiplies them: each is exponentiated once, not once
-    per product, which takes many times as long for the same digits."""
+    no table rows; every row joins the sites one after another. The
+    probabilities are carried as logarithms up to the convolution, which
+    multiplies them: each is exponentiated once, not once per product, which
+    takes many times as long for the same digits."""
     return decimal_fleet_systems_down_at(tables, _stock_levels(stock, tables), number_of_systems, distributions)
 
 
@@ -279,10 +351,11 @@ CONVOLUTION_PAIR_WORK = {False: 0.001, True: 0.2}
 
 
 def fleet_systems_down_work(sites: int, number_of_systems: int, *, in_decimal: bool) -> float:
-    """An upper bound on the work of `fleet_systems` for one row: each
-    site's distribution of N entries, and the convolution of each after
-    the first with the total so far, at most N x N pairs. Infinite, never
-    an `OverflowError`, for an N beyond the range of a float."""
+    """An upper bound on the work of `fleet_systems` for one row, also one
+    that has nothing alike with the row before it: each site's distribution
+    of N entries, and their joins, one fewer than the sites, each a
+    convolution of at most N x N pairs. Infinite, never an `OverflowError`,
+    for an N beyond the range of a float."""
     fleet = float(number_of_systems) if number_of_systems <= sys.float_info.max else math.inf
     work = FLEET_ROW_WORK[in_decimal] + sites * (FLEET_SITE_WORK[in_decimal] + fleet * FLEET_ENTRY_WORK[in_decimal])
     if sites > 1:

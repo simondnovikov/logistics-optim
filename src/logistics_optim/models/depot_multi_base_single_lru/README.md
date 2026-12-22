@@ -245,9 +245,13 @@ stock there (`logistics_optim.availability.fleet_systems`). With one base
 that is EBO(s) - EBO(s + N), as in Models 1 and 4, and in doubles neither
 time nor memory grows with N. With several it convolves the bases'
 backorder distributions at the row's base stock, whichever distribution
-the approximation took (Poisson, negative binomial or empty). At raised
-precision `decimal_fleet_systems_down` does the same from `base_tables`,
-continued past their last rows by their pipelines' recursions. The approximation gives only each base's own
+the approximation took (Poisson, negative binomial or empty): the bases in
+pairs, the pairs in pairs, and so on, each row taking from the row before
+it at the same depot stock the joins the two have alike, so that a row that
+differs from it at one base takes about log2 of the number of bases. At raised
+precision `decimal_fleet_systems_down` convolves them from `base_tables`,
+continued past their last rows by their pipelines' recursions, one base
+after another for every row. The approximation gives only each base's own
 distribution; taking the bases as independent is this package's
 assumption, made because the share of systems up needs their joint
 distribution and the source does not define it. The bases' backorders
@@ -319,9 +323,9 @@ no stock at the depot.
   before anything is computed.
 - Time and memory grow with the square of `max_total_stock` times the
   number of bases (one allocation over the bases per depot stock): in
-  version 0.28.2 about 0.12 s for the example's 88 rows and three bases,
-  and 0.6 s at raised precision. The availability adds about 0.06 s to
-  that with the example's 36 systems (0.3 s at raised precision), 0.09 s
+  version 0.28.3 about 0.13 s for the example's 88 rows and three bases,
+  and 0.6 s at raised precision. The availability adds about 0.05 s to
+  that with the example's 36 systems (0.3 s at raised precision), 0.08 s
   with 400 systems in doubles, and 6 s with 400 systems at raised
   precision, where every product of the convolutions is a
   `Decimal`'s.
@@ -399,8 +403,9 @@ s^max times the number of bases. Each depot stock also costs `CURVE_WORK`
 tables again for each depot stock and N levels further, and for
 each of the s^max + 1 rows
 `logistics_optim.availability.fleet_systems_down_work` (up to N x N
-products for each base after the first: the term that dominates at raised
-precision with a large fleet).
+products for each base after the first, as for a row that has nothing alike
+with the row before it: the term that dominates at raised precision with a
+large fleet).
 
 ## Plots, example, registry
 

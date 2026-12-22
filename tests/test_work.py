@@ -2,15 +2,25 @@ import math
 import random
 import time
 from collections.abc import Callable
+from decimal import Decimal, localcontext
 
+import numpy as np
 import pytest
 from pydantic import BaseModel
 
+from logistics_optim.availability import (
+    decimal_fleet_systems_down_at,
+    fleet_systems_at,
+    fleet_systems_down_work,
+)
 from logistics_optim.models.depot_multi_base_multi_lru.schema import (
     LRUItem as Model10Item,
 )
 from logistics_optim.models.depot_multi_base_multi_lru_multi_sru.schema import (
     LRUItem as Model11Item,
+)
+from logistics_optim.models.depot_multi_base_single_lru.compute import (
+    negative_binomial_columns,
 )
 from logistics_optim.models.depot_multi_base_single_lru.schema import Base
 from logistics_optim.models.depot_multi_base_single_lru_multi_sru.schema import (
@@ -26,6 +36,7 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability.schema i
     Subtype,
 )
 from logistics_optim.models.single_base_single_lru_multi_sru.schema import SRU
+from logistics_optim.precision import decimal_context
 from logistics_optim.registry import get_model, list_models
 
 # `work` is an upper bound: a run takes at most C_MAX seconds per unit of it on
@@ -1084,3 +1095,40 @@ def test_raised_precision_adds_work(name):
     params = spec.resolve(spec.example)
 
     assert spec.work(params, raised_precision=True) > spec.work(params)
+
+
+FLEET_ROWS = [
+    # few sites and few systems, where a row is all fixed cost; many sites; and many systems, where it is convolutions
+    *[(sites, fleet, 200, False) for sites, fleet in [(2, 5), (3, 36), (30, 36), (150, 36), (30, 300)]],
+    (2, 5, 60, True),
+    (3, 36, 30, True),
+    (30, 36, 6, True),
+]
+
+
+@pytest.mark.parametrize(("sites", "fleet", "rows", "raised"), FLEET_ROWS)
+def test_fleet_work_bounds_rows_that_share_nothing(sites, fleet, rows, raised):
+    number, top = Decimal if raised else float, 12
+    distributions = {f"s{j}": (number(0.5 + 7 * j / sites), number(0.1 * (1 + j % 3))) for j in range(sites)}
+    levels = np.random.default_rng(sites).integers(0, top + 1, (rows, sites))
+
+    def seconds() -> float:
+        timings = []
+        for _ in range(3):
+            start = time.perf_counter()
+            if raised:
+                decimal_fleet_systems_down_at(tables, levels, fleet, distributions)
+            else:
+                fleet_systems_at([*distributions.values()], levels, fleet)
+            timings.append(time.perf_counter() - start)
+        return min(timings)
+
+    work = rows * fleet_systems_down_work(sites, fleet, in_decimal=raised)
+    with localcontext(decimal_context() if raised else None):
+        tables = {name: negative_binomial_columns(*values, top) for name, values in distributions.items()} if raised else {}
+        took = seconds()
+        if took > C_MAX * work:
+            # once more, in case another process held the machine for all three runs
+            took = min(took, seconds())
+    print(f"{sites} sites, {fleet} systems, {'raised precision' if raised else 'doubles'}: {took / work:.2g} s a unit")
+    assert took <= C_MAX * work
