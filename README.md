@@ -53,18 +53,21 @@ example in version 0.28.2, under half the run). There (`tests/test_work.py` chec
 inputs built to be slow) runs took up to about 6 microseconds per unit, a
 unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model. Measured for version 0.28.2 on the timing
+bound is depends on the model. Measured for version 0.28.2 (Models 3 and 5
+for 0.28.3) on the timing
 inputs of `tests/test_work.py`, the bound at 2.5 microseconds a unit over
 the run (which took at most about that a unit on the machine used), it is about
 1.3 to 120 times for Model 1 (the most for tables in doubles, counted at
 half a unit a stock level whatever it costs: rows far past the mean, which
 are zeros, a fleet that reaches a huge mean; about 1.3 to 2 in decimals),
-about 1 to 13 times for Model 2, about 3.5 to 31 times for Model 3 (the
+about 1 to 13 times for Model 2, about 3 to 31 times for Model 3 (the
 most with many bases), about 4 to 9 times for Model 4, and 54 on an input
 whose steps run far past the SRUs' pipelines, where the bound counts a step
-for every spare the cap buys; for Model 5 about 5 to 19 times where its
-`work` computes those two steps (4% to 37% of the run), and about 800
-times on the two inputs where it does not (it then counts every
+for every spare the cap buys; for Model 5 about 4 to 47 times (the most
+with many bases, whose rows share most of the availability's joins, where
+the bound counts every row's in full) where its
+`work` computes those two steps (4% to 37% of the run), and about 700 to
+1,100 times on the two inputs where it does not (it then counts every
 point Step 2 could reach, of which few are efficient); about 3 to 30 times for Model 6
 (the most with many bases), and, their checks included, about 5.5 to 10
 times for Model 10 and 6.5 to 39 times for Model 11 (the most on ten
@@ -219,12 +222,19 @@ steps of an allocation by total expected backorders, not every stock.
     row, keeping values, not table rows. With one base this is `EBO(s) -
     EBO(s + N)`, as in Models 1 and 4, and nothing grows with N in doubles
     (Model 3 with one base and a fleet of 4 million: 0.3 s). With several, each base's probabilities are kept for k up to
-    its largest stock + N - 1 for the convolution, a value per level, and the cost
-    is up to N x N products for each base after the first and each row of
-    the result, which bound N through `work` long before the values held
-    matter; at raised precision every product is a `Decimal`'s, which is
+    its largest stock + N - 1 for the convolution, a value per level, and
+    each join of two bases, or groups of them, is up to N x N products. In
+    doubles the bases are joined in pairs, the pairs in pairs, and so on,
+    and a row of the result takes from the row before it, at the same depot
+    stock (in Model 5 the same expected backorders at the depot), every join
+    the two have alike: a row that differs from it at one base takes about
+    log2 of the number of bases, and one that differs at every base one join
+    fewer than the bases, which is what `work` counts for each row and what
+    each row takes at raised precision. The products bound N through `work`
+    long before the values held matter (no more than two rows' joins are
+    held at once); at raised precision every product is a `Decimal`'s, which is
     much slower than in doubles (Model 3's example with a fleet of 400:
-    0.7 s in doubles, 7 s at raised precision).
+    0.2 s in doubles, 7 s at raised precision).
   - A backorder at one base may hold down a system based elsewhere in this
     count: the bases' own fleet sizes are not kept after `resolve()`. With
     a fleet per base the systems down would be the bases' own

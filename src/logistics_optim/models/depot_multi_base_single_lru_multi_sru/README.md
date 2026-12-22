@@ -338,7 +338,9 @@ its largest stock there and, as Model 3's `systems_down` does, takes EBO(s)
 N) or convolves the bases' backorder distributions at the row's stock with
 several (`logistics_optim.availability.fleet_systems`; at raised precision
 `decimal_fleet_systems_down`, from `base_tables` continued past their last
-rows). METRIC gives
+rows). In doubles they are joined in pairs, the pairs in pairs, and so on,
+each row taking from the row before it in the same solution the joins the
+two have alike; at raised precision one after another for every row. METRIC gives
 only each base's own distribution; taking the bases as independent is this
 package's assumption, made because the share of systems up needs their
 joint distribution and the source does not define it. The bases' backorders
@@ -406,9 +408,9 @@ depot or of any SRU.
   the work grows with the number of Step 2's efficient solutions times
   the LRU spares left for each, and with the number of bases, each of
   which gets its own table for each of those solutions: the example's
-  1,566 rows take about 0.35 seconds in version 0.28.2 (0.16 of it without
+  1,566 rows take about 0.27 seconds in version 0.28.3 (0.17 of it without
   the availability, and 0.4 of 1.6 s at raised precision), while 150 bases
-  at a `table_rows` of about 15,000 take 47 seconds (the example with each
+  at a `table_rows` of about 15,000 take 3 seconds (the example with each
   of its three bases replaced by fifty, each at a fiftieth of its arrival
   rate and an eighth of its price). The default
   `cost_cap` (when the raw input leaves it blank) can allow far more when the SRUs are much cheaper than the LRU, the usual
@@ -511,9 +513,9 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   so that sum is quadratic in B, and `sum_over_states` bounds it over
   the SRU solutions. As only some of Step 2's points are efficient,
   this is far above the run. On the two inputs of `tests/test_work.py`
-  it applies to, both with the example's fleet of 36, it is about 810 (the
-  one whose steps run far past the SRUs' pipelines) and 820 times (`Step 2
-  not computed`) in version 0.28.2; without the fleet about 1,000 and 600.
+  it applies to, both with the example's fleet of 36, it is about 760 (the
+  one whose steps run far past the SRUs' pipelines) and 1,060 times (`Step 2
+  not computed`) in version 0.28.3; without the fleet about 900 and 600.
 - Steps 1 and 2 are computed, at the precision given, only where
   `table_rows` computes them too (Model 4's bound on Step 2's points
   at most `STEP_2_ROWS_COMPUTED`, and `steps_1_2_work` at most
@@ -535,20 +537,22 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   tables computed twice, the second time up to N levels further,
   and each point
   `logistics_optim.availability.fleet_systems_down_work`, up to N x N
-  products for each base after the first: at raised precision, where
+  products for each base after the first, as for a point that has nothing
+  alike with the one before it: at raised precision, where
   each is a `Decimal`'s, the largest term with a large fleet (the
-  example with a fleet of 300, in version 0.28.2: 0.6 s in doubles, 43 s
-  at raised precision, `work` 8.5e7).
-- The bound, at 2.5 microseconds a unit, is then about 5 to 19 times the
-  run in version 0.28.2 on the inputs of `tests/test_work.py`, all with a
-  fleet of 36 to 300 (12 on the example, 13 just below
-  `STEP_2_ROWS_COMPUTED`, 16 with a fleet of 300). Outside the test, bases
-  far cheaper than the depot ran at no more than 0.4 microseconds per unit
+  example with a fleet of 300, in version 0.28.3: 0.5 s in doubles, 43
+  to 50 s at raised precision, `work` 8.5e7).
+- The bound, at 2.5 microseconds a unit, is then about 4 to 47 times the
+  run in version 0.28.3 on the inputs of `tests/test_work.py`, all with a
+  fleet of 36 to 300 (16 on the example and just below
+  `STEP_2_ROWS_COMPUTED`, 20 with a fleet of 300, and the most with 30
+  bases, whose rows share most of the joins the bound counts in full). Outside the test, bases
+  far cheaper than the depot ran at no more than 0.15 microseconds per unit
   (those 150, and the example's three, or thirty made of them the same way,
   at a twentieth of the price).
 - Evaluating it takes about as long as Steps 1 and 2 of the run: 4%
-  to 37% of the run in version 0.28.2 on the inputs of
-  `tests/test_work.py` (17% on the example), and up to about as long as
+  to 37% of the run in version 0.28.3 on the inputs of
+  `tests/test_work.py` (22% on the example), and up to about as long as
   the run where Step 2 is most of it and the bound without it is still over 10 times looser
   (many SRU solutions, few of them efficient); `STEPS_1_2_WORK_COMPUTED`
   keeps that to a few seconds.
