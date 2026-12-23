@@ -78,7 +78,7 @@ def _stirlerr(n: np.ndarray) -> np.ndarray:
     return np.where(small, _STIRLING_ERRORS[np.minimum(n, 15).astype(int)], series)
 
 
-def _bd0(x: np.ndarray, mean: float) -> np.ndarray:
+def _bd0(x: np.ndarray, mean: float | np.ndarray) -> np.ndarray:
     """x log(x / mean) + mean - x, the deviance term, for x >= 1 and a
     positive mean: within a factor of 3 of the mean as the series
     (x - mean) v + 2x (v^3/3 + v^5/5 + ...) of v = (x - mean) / (x + mean),
@@ -112,6 +112,13 @@ def log_poisson(mean: float, start: int, stop: int) -> np.ndarray:
     k = np.arange(start, stop, dtype=float)
     if mean == 0:
         return np.where(k == 0, 0.0, -np.inf)
+    return log_poissons(mean, k)
+
+
+def log_poissons(mean: float | np.ndarray, k: np.ndarray) -> np.ndarray:
+    """`log_poisson` at the whole numbers `k` for a mean above 0, or for a
+    column of them, a row each, whose values do not depend on the other
+    rows."""
     positive = np.maximum(k, 1.0)
     log = -np.log(positive) / 2 - _HALF_LOG_TWO_PI - _stirlerr(positive) - _bd0(positive, mean)
     return np.where(k == 0, -mean, log)

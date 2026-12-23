@@ -69,8 +69,9 @@ RUN_WORK = 1000.0
 def allocation_work(steps: float, items: int, *, in_decimal: bool = False) -> float:
     """The work of `efficient_solutions` taking `steps` steps over `items`
     item tables (of `Decimal`s if `in_decimal`): every step compares the
-    quotients of the items, adds up their expected backorders and writes
-    every item's stock."""
+    quotients of the items (or, in doubles, sorts them once,
+    within the same bound), adds up their expected backorders and writes every
+    item's stock."""
     return steps * (STEP_WORK + (DECIMAL_QUOTIENT_WORK if in_decimal else QUOTIENT_WORK) * items)
 
 
@@ -337,6 +338,21 @@ class Allocation(NamedTuple):
         return np.array([*names, None], dtype=object)[self.purchased]
 
 
+# a sort finds the purchases sooner than a search at every step from about this many comparisons on, a step's being
+# its items and what it takes whatever they are, as much as `STEP_COMPARISONS` items (measured on one machine, up to
+# 160 items and 400 steps)
+SORTED_FROM = 1500
+STEP_COMPARISONS = 30
+
+
+def _most_purchases(unit_cost: Sequence[float], cost_cap: float) -> float:
+    """No fewer than the steps `cost_cap` allows: the units of the cheapest
+    item in it, with room for the rounding of their cost."""
+    return cost_cap / min(unit_cost) * (1 + 1e-6) + 2
+
+
+# a quotient, a cost or a total beyond the range of a double is infinite
+@np.errstate(over="ignore")
 def marginal_allocation(
     unit_cost: Sequence[float],
     shortage_prob: Sequence[np.ndarray],
@@ -344,45 +360,97 @@ def marginal_allocation(
     cost_cap: float,
 ) -> Allocation:
     """`efficient_solutions`' algorithm on arrays: each item's price, R_j
-    and EBO_j by stock level."""
-    shortage_prob = [r.tolist() for r in shortage_prob]
-    expected_backorders = [ebo.tolist() for ebo in expected_backorders]
-    items = range(len(unit_cost))
-    # the quotients and the total are formed in the arithmetic of the tables' values
+    and EBO_j by stock level, in the arithmetic of the tables' values. The
+    purchases are found one by one (`_purchases_in_turn`) from `Decimal`s
+    and where there are few quotients to compare, and else by a sort
+    (`_sorted_purchases`), which finds the same ones."""
     in_decimal = isinstance(shortage_prob[0][0], Decimal)
-    divisor = [Decimal(cost) if in_decimal else cost for cost in unit_cost]
+    most = min(_most_purchases(unit_cost, cost_cap), sum(map(len, shortage_prob)))
+    in_turn = in_decimal or most * (len(unit_cost) + STEP_COMPARISONS) < SORTED_FROM
+    bought, level, values, costs = (_purchases_in_turn if in_turn else _sorted_purchases)(unit_cost, shortage_prob, cost_cap)
+    current = [ebo[0] for ebo in expected_backorders]
+    with localcontext(decimal_context()):
+        backorders = [rounded_sum(current)]
+        for item, stock in zip(bought.tolist(), level.tolist(), strict=True):
+            current[item] = expected_backorders[item][stock]
+            backorders.append(rounded_sum(current))
+    stocks = np.zeros((len(bought) + 1, len(unit_cost)), dtype=int)
+    stocks[np.arange(1, len(stocks)), bought] = 1
+    return Allocation(
+        np.concatenate([[-1], bought]),
+        np.concatenate([[math.nan], values]),
+        costs,
+        np.array(backorders, dtype=float),
+        np.cumsum(stocks, axis=0, out=stocks),
+    )
+
+
+def _sorted_purchases(
+    unit_cost: Sequence[float], shortage_prob: Sequence[np.ndarray], cost_cap: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The item bought at each step, its stock then, its quotient, and the
+    cost from step 0 on, as `_purchases_in_turn` finds them, in doubles.
+
+    An item's quotients R_j(s) / c_j fall with its stock, so buying the
+    largest at every step is taking all of them in descending order, of
+    equal ones the first item's first. Where one rises, it is larger than
+    the one before it, which was the largest of all when it was bought: it
+    is bought right after it, so it is sorted as equal to it, by the least
+    of its item's quotients so far."""
+    rows = np.array([len(r) for r in shortage_prob])
+    ends = rows.cumsum()
+    item = np.arange(len(rows)).repeat(rows)
+    price = np.array(unit_cost, dtype=float)[item]
+    quotients = np.concatenate(shortage_prob) / price
+    keys = quotients.copy()
+    # nothing is bought at the last row of a table
+    keys[ends - 1] = -math.inf
+    rises = (keys[1:] > keys[:-1]) & (item[1:] == item[:-1])
+    if rises.any():
+        for own in np.split(keys, ends[:-1]):
+            np.minimum.accumulate(own, out=own)
+    most = _most_purchases(unit_cost, cost_cap)
+    if most < len(keys):
+        candidates = np.flatnonzero(keys >= -np.partition(-keys, int(most))[int(most)])
+        order = candidates[(-keys[candidates]).argsort(kind="stable")]
+    else:
+        order = (-keys).argsort(kind="stable")
+    order = order[keys[order] > -math.inf]
+    costs = np.concatenate([[0.0], price[order]]).cumsum()
+    # up to the step that reaches the cap
+    order = order[: costs.searchsorted(cost_cap)]
+    bought = item[order]
+    return bought, order - (ends - rows)[bought] + 1, quotients[order], costs[: len(order) + 1]
+
+
+def _purchases_in_turn(
+    unit_cost: Sequence[float], shortage_prob: Sequence[np.ndarray], cost_cap: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The item bought at each step, the one with the largest quotient at
+    its stock, its stock then, that quotient, and the cost from step 0 on."""
+    items = range(len(unit_cost))
+    number = Decimal if isinstance(shortage_prob[0][0], Decimal) else float
+    divisor = [number(cost) for cost in unit_cost]
+    shortage_prob = [r.tolist() for r in shortage_prob]
     level = [0] * len(items)
     # each item's quotient R_j(s_j) / c_j at its stock, below any other once its table is at its end
     used_up = -math.inf
     with localcontext(decimal_context()):
         quotients = [r[0] / d if len(r) > 1 else used_up for r, d in zip(shortage_prob, divisor, strict=True)]
-        current = [ebo[0] for ebo in expected_backorders]
-        total_cost = 0.0
-        purchased, values, costs, backorders = [-1], [math.nan], [total_cost], [rounded_sum(current)]
-        while total_cost < cost_cap:
+        bought, levels, values, costs = [], [], [], [0.0]
+        while costs[-1] < cost_cap:
             best = max(items, key=quotients.__getitem__)
             value = quotients[best]
             if value == used_up:
                 break
             level[best] += 1
             at = level[best]
-            total_cost += unit_cost[best]
-            current[best] = expected_backorders[best][at]
             quotients[best] = shortage_prob[best][at] / divisor[best] if at < len(shortage_prob[best]) - 1 else used_up
-            purchased.append(best)
+            bought.append(best)
+            levels.append(at)
             values.append(value)
-            costs.append(total_cost)
-            backorders.append(rounded_sum(current))
-    bought = np.array(purchased)
-    stock = np.zeros((len(bought), len(items)), dtype=int)
-    stock[np.arange(1, len(bought)), bought[1:]] = 1
-    return Allocation(
-        bought,
-        np.array(values, dtype=float),
-        np.array(costs),
-        np.array(backorders, dtype=float),
-        np.cumsum(stock, axis=0, out=stock),
-    )
+            costs.append(costs[-1] + unit_cost[best])
+    return np.array(bought, dtype=int), np.array(levels, dtype=int), np.array(values, dtype=float), np.array(costs)
 
 
 def analytic_efficient_solutions(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:

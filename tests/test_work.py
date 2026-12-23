@@ -134,10 +134,13 @@ def model_3(p: BaseModel) -> list[Variant]:
     def bases(count: int) -> list[Base]:
         return [Base(base_name=f"b{i}", arrival_rate=p.bases[i % 3].arrival_rate) for i in range(count)]
 
+    apart = [Base(base_name=f"b{i}", arrival_rate=p.bases[0].arrival_rate * share) for i, share in enumerate([5.0, 0.1, 0.005])]
     return [
         ("example", p, False),
         ("12 bases, metric", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap / 3, "approximation": "metric"}), False),
         ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap / 5}), False),
+        # pipelines of very different reach, whose tables are computed together
+        ("rates 1,000 times apart", p.model_copy(update={"bases": apart}), False),
         ("raised precision", p.model_copy(update={"cost_cap": p.cost_cap / 2}), True),
         # the bases' tables again, N rows longer, and N x N pairs convolved a base and row
         ("fleet of 400", p.model_copy(update={"number_of_systems": 400}), False),
@@ -227,6 +230,19 @@ def model_5(p: BaseModel) -> list[Variant]:
         # where Steps 1-2 are computed, and just above it (20,040), where they are not
         ("Step 2 computed", p.model_copy(update={"cost_cap": 3.03e6}), False),
         ("Step 2 not computed", p.model_copy(update={"cost_cap": 3.04e6}), False),
+        # pipelines of very different reach, whose tables are computed together
+        (
+            "rates 1,000 times apart",
+            p.model_copy(
+                update={
+                    "bases": [
+                        base.model_copy(update={"arrival_rate": p.bases[0].arrival_rate * share})
+                        for base, share in zip(p.bases, [2.0, 0.05, 0.002], strict=True)
+                    ]
+                }
+            ),
+            False,
+        ),
         # the bases' tables again, N rows longer, and N x N pairs convolved a base and row
         ("fleet of 300", p.model_copy(update={"number_of_systems": 300}), False),
         ("12 bases, fleet of 100", variant(7e5, 12, 3, 1.0).model_copy(update={"number_of_systems": 100}), False),

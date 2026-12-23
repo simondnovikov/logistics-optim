@@ -40,6 +40,11 @@ The probabilities are taken `CHUNK` stock levels at a time, each sum
 carried from one chunk to the next, so that memory grows with the rows
 asked for and not with how far the sums reach.
 
+A model of several bases needs a table per base at every depot stock, most of
+them short. `pipeline_backorders` computes the R and EBO of many pipelines
+together, by the same sums in the same order, so that each pipeline's values
+are, bit for bit, those it has alone.
+
 With a fleet of N systems, the expected share of systems up is 1 - (EBO(s)
 - EBO(s + N)) / N (`share_up`), which below the mean subtracts two values
 of about mean - s; there it is the same sum from the left, (A(s + N) -
@@ -49,16 +54,21 @@ A(s)) / N, the mean of F over the N levels, and never negative.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import NamedTuple
 
 import numpy as np
 
-from .negative_binomial import log_negative_binomial
-from .poisson import log_poisson
+from .negative_binomial import log_negative_binomial, log_negative_binomials
+from .poisson import log_poisson, log_poissons
 
 # stock levels whose probabilities are held at once
 CHUNK = 1 << 16
+# and in one block of `pipeline_backorders`, its pipelines times its stock levels: few enough that a
+# block's arrays stay in the processor's cache
+BLOCK = 1 << 14
+# rows of the tables `grouped_backorders` holds at once
+GROUPED_ROWS = 1 << 16
 
 
 class Moments(NamedTuple):
@@ -110,11 +120,8 @@ def poisson_backorder_moments(mean: float, start: int, stop: int) -> Moments:
         mean,
         start,
         stop,
-        lowest=max(0, math.floor(mean) - _poisson_reach(mean)),
-        zero_from=_poisson_zero_from(mean),
-        right_from=_poisson_right_from(mean),
-        # P(X = k + 1) / P(X = k) = mean / (k + 1), falling with k
-        ratio_from=lambda k: mean / (k + 1),
+        **_limits(mean, 0.0)._asdict(),
+        ratio_from=lambda k: _ratio_from(mean, 0.0, k),
     )
 
 
@@ -127,20 +134,44 @@ def negative_binomial_backorder_moments(mean: float, excess: float, start: int, 
         return poisson_backorder_moments(mean, start, stop)
     mean, excess = float(mean), float(excess)
     ratio = 1 + excess
-    # P(X = k + 1) / P(X = k) = (mean + (V - 1) k) / (V (k + 1)) approaches (V - 1) / V from one side
-    limit = excess / ratio
     return backorder_moments(
         lambda first, end: log_negative_binomial(mean, excess, first, end),
         mean,
         mean * ratio,
         start,
         stop,
-        lowest=max(0, math.floor(mean) - _negative_binomial_reach(mean, ratio)),
-        zero_from=_negative_binomial_zero_from(mean, ratio, _LOG_ZERO),
+        **_limits(mean, excess)._asdict(),
         settled_from=_negative_binomial_settled_from(mean, ratio, stop),
-        right_from=_negative_binomial_right_from(mean, ratio),
-        ratio_from=lambda k: np.maximum((mean + excess * k) / (ratio * (k + 1)), limit),
+        ratio_from=lambda k: _ratio_from(mean, excess, k),
     )
+
+
+class _Limits(NamedTuple):
+    """`backorder_moments`' levels of a pipeline that do not depend on the rows."""
+
+    lowest: int
+    zero_from: int
+    right_from: int
+
+
+def _limits(mean: float, excess: float) -> _Limits:
+    """The levels of a negative binomial pipeline, or at an excess of 0 of a Poisson one."""
+    if excess == 0:
+        lowest = max(0, math.floor(mean) - _poisson_reach(mean))
+        return _Limits(lowest, _poisson_zero_from(mean), _poisson_right_from(mean))
+    ratio = 1 + excess
+    return _Limits(
+        max(0, math.floor(mean) - _negative_binomial_reach(mean, ratio)),
+        _negative_binomial_zero_from(mean, ratio, _LOG_ZERO),
+        _negative_binomial_right_from(mean, ratio),
+    )
+
+
+def _ratio_from(mean: float | np.ndarray, excess: float | np.ndarray, k: np.ndarray) -> np.ndarray:
+    """At least P(X = j + 1) / P(X = j) for every j >= k. That ratio at k is (mean + (V - 1) k) / (V (k + 1)),
+    which approaches (V - 1) / V from one side; for a Poisson X, V = 1, it is mean / (k + 1), falling with k."""
+    ratio = 1 + excess
+    return np.maximum((mean + excess * k) / (ratio * (k + 1)), excess / ratio)
 
 
 def _negative_binomial_reach(mean: float, ratio: float) -> int:
@@ -267,6 +298,198 @@ def backorder_moments(
         # variance, exactly, as the sums from the left give them, and the right ones to rounding
         moments.ebo[0], moments.vbo[0] = mean, variance
     return moments
+
+
+class Backorders(NamedTuple):
+    """R(s) and EBO(s) for the stock levels s = 0, 1, ... of one pipeline."""
+
+    r: np.ndarray
+    ebo: np.ndarray
+
+
+class _Row(NamedTuple):
+    """One pipeline of `pipeline_backorders`: which it is, its distribution (an excess of 0 for a Poisson
+    one), its rows 0..stop-1 of which those from `split` on are summed from the right, and the levels
+    `low`..`high`-1 its sums read."""
+
+    index: int
+    mean: float
+    excess: float
+    stop: int
+    split: int
+    zero_from: int
+    low: int
+    high: int
+
+
+def pipeline_backorders(means: Sequence[float], excesses: Sequence[float], stops: Sequence[int]) -> list[Backorders]:
+    """R(s) and EBO(s) for s = 0..stop-1 of each pipeline, given by its
+    finite, non-negative mean, its excess (at most 0 for a Poisson one) and
+    its own `stop`, at least 1: what `negative_binomial_backorder_moments`
+    gives for it alone, bit for bit, whatever the other pipelines are.
+
+    Pipelines that read about as many levels are held together, a row each,
+    in blocks of at most `BLOCK` levels; one that reads more is computed by
+    itself, `CHUNK` levels at a time."""
+    results: list[Backorders | None] = [None] * len(stops)
+    rows = []
+    for index, (mean, excess, stop) in enumerate(zip(means, excesses, stops, strict=True)):
+        row = _row(index, float(mean), max(float(excess), 0.0), stop)
+        if row.mean == 0 or row.high - row.low > BLOCK:
+            results[index] = _alone(row)
+        else:
+            rows.append(row)
+    for block in _blocks(rows):
+        for row, backorders in zip(block, _together(block), strict=True):
+            results[row.index] = backorders
+    return results
+
+
+def grouped_backorders(groups: Iterable[Sequence[tuple[float, float, int]]]) -> Iterator[list[Backorders]]:
+    """`pipeline_backorders` of each group of pipelines (mean, excess, stop)
+    in turn, as many groups together as `GROUPED_ROWS` rows hold, so that a
+    model's loop need not hold every table of its run."""
+    together: list[Sequence[tuple[float, float, int]]] = []
+    held = 0
+    for group in groups:
+        together.append(group)
+        held += sum(stop for *_, stop in group)
+        if held >= GROUPED_ROWS:
+            yield from _each_group(together)
+            together, held = [], 0
+    if together:
+        yield from _each_group(together)
+
+
+def _each_group(groups: list[Sequence[tuple[float, float, int]]]) -> Iterator[list[Backorders]]:
+    # a pipeline given more than once is computed once, and its arrays shared
+    distinct = dict.fromkeys(pipeline for group in groups for pipeline in group)
+    tables = dict(zip(distinct, pipeline_backorders(*zip(*distinct, strict=True)), strict=True))
+    for group in groups:
+        yield [tables[pipeline] for pipeline in group]
+
+
+def _alone(row: _Row) -> Backorders:
+    moments = negative_binomial_backorder_moments(row.mean, row.excess, 0, row.stop)
+    return Backorders(moments.r, moments.ebo)
+
+
+def _row(index: int, mean: float, excess: float, stop: int) -> _Row:
+    lowest, zero_from, right_from = _limits(mean, excess)
+    split = min(right_from, stop)
+    low = min(lowest, split)
+    high = split if split == stop else min(zero_from, stop + _levels_to_settle(mean, excess, split, stop))
+    return _Row(index, mean, excess, stop, split, zero_from, low, max(high, low + 1))
+
+
+def _levels_to_settle(mean: float, excess: float, split: int, stop: int) -> int:
+    """About how far past row `stop` the tail adds nothing to the rows from
+    `split` on any more (`_right_end`), at most `BLOCK` + 1, only an
+    estimate, which `_together` checks: the lesser of what the probabilities take to fall that far at the
+    ratio they have at `stop`, and of a tail bound around the mean."""
+    ratio, rows = 1 + excess, stop - split
+    deviation = math.sqrt(mean) * math.sqrt(ratio)
+    fall = 66 * math.log(2)
+    reach = math.inf
+    rho = float(_ratio_from(mean, excess, stop))
+    if 0 < rho < 1:
+        needed = fall - 3 * math.log1p(-rho)
+        reach = needed / -math.log(rho)
+        for _ in range(2):
+            reach = (needed + 2 * math.log(rows + reach + 1)) / -math.log(rho)
+    # sub-gamma as in `_negative_binomial_zero_from`, but with the scale of the far tail itself, which
+    # falls by log(V / (V - 1)) a level, or a Poisson's 1/3
+    scale = max(1 / 3, 0.5 / math.log1p(1 / excess)) if excess > 0 else 1 / 3
+    needed = fall + 4 + 2 * math.log(rows + 10 * deviation + 1) + 4 * math.log(ratio + deviation)
+    around = needed * scale + math.hypot(needed * scale, math.sqrt(2 * needed) * deviation) + max(mean - stop, 0.0)
+    return math.ceil(min(reach, around, BLOCK - 1)) + 2
+
+
+def _blocks(rows: list[_Row]) -> Iterator[list[_Row]]:
+    """The rows in blocks of one kind of distribution, each of at most `BLOCK`
+    levels held and at most twice the levels its rows read, so that a long
+    row does not make short ones long."""
+    block: list[_Row] = []
+    low = read = 0
+    for row in sorted(rows, key=lambda row: (row.excess > 0, row.high, row.low)):
+        lowest = min(low, row.low) if block else row.low
+        held = (len(block) + 1) * (row.high - lowest)
+        if block and (held > min(BLOCK, 2 * (read + row.high - row.low)) or (row.excess > 0) != (block[0].excess > 0)):
+            yield block
+            block, read, lowest = [], 0, row.low
+        block.append(row)
+        low = lowest
+        read += row.high - row.low
+    if block:
+        yield block
+
+
+def _together(block: list[_Row]) -> Iterator[Backorders]:
+    """`_alone` of every row of the block, as one array with a row each. A
+    level below a row's `low` has a probability of zero in doubles, and one
+    from the row's own right end on is taken as zero, so what the other
+    rows need adds nothing to its sums."""
+    low, high = min(row.low for row in block), max(row.high for row in block)
+    mean, excess = (np.array(column)[:, None] for column in ([row.mean for row in block], [row.excess for row in block]))
+    split, stop, zero_from = (
+        np.array(column, dtype=float)[:, None]
+        for column in ([row.split for row in block], [row.stop for row in block], [row.zero_from for row in block])
+    )
+    k = np.arange(low, high, dtype=float)
+    if block[0].excess > 0:
+        log = log_negative_binomials([row.mean for row in block], [row.excess for row in block], k)
+    else:
+        log = log_poissons(mean, k)
+    p = np.exp(log)
+    r, ebo = np.zeros(p.shape), np.zeros(p.shape)
+    settled = np.zeros(len(block), dtype=bool)
+    if (split < stop).any():
+        end = np.where(split < stop, _right_ends(log, mean, excess, split, stop, k), low)
+        end = np.minimum(end, zero_from)
+        settled = end[:, 0] <= high
+        # `_from_right`'s sums: R(s) of the probabilities above s, EBO(s) of the R from s on
+        at_least = np.cumsum(np.where(k < end, p, 0.0)[:, ::-1], axis=1)[:, ::-1]
+        r[:, :-1] = at_least[:, 1:]
+        ebo = np.cumsum(r[:, ::-1], axis=1)[:, ::-1]
+    if (split > low).any():
+        # `_from_left`'s
+        at_most = np.cumsum(p, axis=1)
+        below = np.zeros(p.shape)
+        np.cumsum(at_most[:, :-1], axis=1, out=below[:, 1:])
+        left = k < split
+        r = np.where(left, 1 - at_most, r)
+        ebo = np.where(left, mean - k + below, ebo)
+    for i, row in enumerate(block):
+        if row.split < row.stop and not settled[i]:
+            yield _alone(row)
+            continue
+        own_r, own_ebo = np.zeros(row.stop), np.zeros(row.stop)
+        far, held = min(low, row.stop), slice(0, max(min(row.stop, high) - low, 0))
+        own_r[:far], own_ebo[:far] = 1.0, row.mean - np.arange(far)
+        own_r[low : low + held.stop], own_ebo[low : low + held.stop] = r[i, held], ebo[i, held]
+        own_ebo[0] = row.mean
+        yield Backorders(own_r, own_ebo)
+
+
+def _right_ends(
+    log: np.ndarray, mean: np.ndarray, excess: np.ndarray, split: np.ndarray, stop: np.ndarray, k: np.ndarray
+) -> np.ndarray:
+    """`_right_end` of every row, as a column, for the rows from `split` on,
+    from the logarithms of the probabilities at the levels `k`; infinite
+    where it is not among them."""
+    ends = np.full((len(log), 1), math.inf)
+    row, column = np.nonzero((k >= stop) & (split < stop))
+    if not len(row):
+        return ends
+    level, first = k[column], np.searchsorted(k, stop[:, 0])
+    log_stop = log[np.arange(len(log)), np.minimum(first, len(k) - 1)]
+    rho = np.minimum(_ratio_from(mean[row, 0], excess[row, 0], level), 1.0)
+    with np.errstate(divide="ignore"):
+        bound = log[row, column] + 2 * np.log(level - split[row, 0] + 1) - 3 * np.log1p(-rho)
+    enough = np.flatnonzero((rho < 1) & (bound <= log_stop[row] - 66 * math.log(2)))[::-1]
+    # the last value written to a row is its first level
+    ends[row[enough], 0] = level[enough]
+    return ends
 
 
 def _exclusive_cumsum(values: np.ndarray) -> np.ndarray:

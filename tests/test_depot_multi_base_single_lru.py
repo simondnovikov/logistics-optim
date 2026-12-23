@@ -7,6 +7,7 @@ from decimal import Decimal
 from fractions import Fraction
 from functools import partial
 
+import numpy as np
 import pandas as pd
 import pytest
 from e2e_helpers import write_end_to_end_outputs
@@ -524,6 +525,18 @@ def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precis
     infinite = params.model_copy(update={"mean_repair_time": 1e300})
     with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, inf, is not a finite number"):
         function(infinite)
+
+
+def test_a_base_whose_mean_is_beyond_a_double_is_refused_by_name_where_only_its_table_shows_it():
+    params = small("metric").model_copy(
+        update={"bases": [Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=5.0)], "transport_time_depot_to_base": 1e308}
+    )
+    refusal = "^b: arrival_rate \\* mean_repair_time = inf is not a finite number"
+
+    with pytest.raises(ValueError, match=refusal):
+        base_tables(params, 0, 1.0, 1.0)
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match=refusal):
+        list(compute._base_backorders(params, (np.ones(8), np.ones(8)), [0], raised_precision=False))
 
 
 def test_bases_with_the_same_arrival_rate_share_a_table_computed_once(monkeypatch):

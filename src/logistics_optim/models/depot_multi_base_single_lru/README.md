@@ -196,7 +196,10 @@ The allocation over the bases with the depot's stock held fixed: Model 2's
 ### `restricted_curves(params, *, raised_precision=False)`
 
 Those tables for every depot stock from 0 up, one at a time (a generator:
-they are not all held at once).
+they are not all held at once). In doubles the bases' shortage
+probabilities and expected backorders are computed for many depot stocks
+together (`logistics_optim.tails.grouped_backorders`), with the values
+`base_tables` has.
 
 ### `efficient_curve(restricted)`
 
@@ -323,10 +326,10 @@ no stock at the depot.
   before anything is computed.
 - Time and memory grow with the square of `max_total_stock` times the
   number of bases (one allocation over the bases per depot stock): in
-  version 0.28.3 about 0.13 s for the example's 88 rows and three bases,
-  and 0.6 s at raised precision. The availability adds about 0.05 s to
-  that with the example's 36 systems (0.3 s at raised precision), 0.08 s
-  with 400 systems in doubles, and 6 s with 400 systems at raised
+  version 0.28.4 about 0.02 s for the example's 88 rows and three bases,
+  and 0.5 s at raised precision. The availability adds about 0.05 s to
+  that with the example's 36 systems (0.25 s at raised precision), 0.07 s
+  with 400 systems in doubles, and 5 s with 400 systems at raised
   precision, where every product of the convolutions is a
   `Decimal`'s.
 

@@ -607,6 +607,17 @@ def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precis
         function(params, raised_precision=True)
 
 
+def test_a_base_whose_mean_is_beyond_a_double_is_refused_by_name_where_only_its_table_shows_it():
+    params = small()
+    solution = depot_solutions(params).iloc[0]
+    params = params.model_copy(
+        update={"bases": [params.bases[0], params.bases[1].model_copy(update={"arrival_rate": 5.0})], "transport_time_depot_to_base": 1e308}
+    )
+
+    with pytest.raises(ValueError, match="^s: arrival_rate \\* mean_repair_time = inf is not a finite number"):
+        base_curve(params, solution)
+
+
 def test_postcheck_flags_a_negative_value_and_suggests_raised_precision():
     params = small()
     table = analytic_efficient_curve(params)
