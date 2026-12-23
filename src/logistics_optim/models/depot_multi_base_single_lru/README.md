@@ -101,6 +101,16 @@ sum.
 
 ## Computation (`compute.py`)
 
+### Least stocks
+
+`fixed_depot_solutions`, `restricted_curves`, `analytic_efficient_curve`,
+`work` and `availability_work` take `least_stocks`, a stock by place, `depot`
+or a base's name (0 where it is left out), which Model 10 sets to the stock
+on hand. This model's own input has no such column. The curve then starts at
+those stocks at a cost of 0, no row holds less anywhere, and
+`cumulative_cost`, `cost_cap` and `max_total_stock` count what is above them;
+`total_stock` and the `stock_level_*` columns are the whole stock.
+
 ### `max_total_stock(params)`
 
 The largest number of spares, depot and bases together, costing at most
@@ -181,7 +191,7 @@ table, computed once, each with its own name:
   no transport time from the depot, and the depot's expected backorders at
   or below zero in the arithmetic used (`postcheck` reports it).
 
-### `fixed_depot_solutions(params, depot_stock, *, raised_precision=False)`
+### `fixed_depot_solutions(params, depot_stock, *, raised_precision=False, least_stocks=None)`
 
 The allocation over the bases with the depot's stock held fixed: Model 2's
 `efficient_solutions` on `base_tables`. One row per total stock (index
@@ -193,9 +203,9 @@ The allocation over the bases with the depot's stock held fixed: Model 2's
 - `cumulative_cost` and `expected_backorders`, the bases' added up;
 - `depot_expected_backorders` and `depot_backorder_variance`.
 
-### `restricted_curves(params, *, raised_precision=False)`
+### `restricted_curves(params, *, raised_precision=False, least_stocks=None)`
 
-Those tables for every depot stock from 0 up, one at a time (a generator:
+Those tables for every depot stock from 0, or its least, up, one at a time (a generator:
 they are not all held at once). In doubles the bases' shortage
 probabilities and expected backorders are computed for many depot stocks
 together (`logistics_optim.tails.grouped_backorders`), with the values
@@ -224,7 +234,7 @@ lying on the edge over it within `COLLINEAR_TOLERANCE` of that edge's drop
 efficient or all not; nothing past the first point with the fewest
 expected backorders is. Models 4 and 5 use it too.
 
-### `analytic_efficient_curve(params, *, raised_precision=False)`
+### `analytic_efficient_curve(params, *, raised_precision=False, least_stocks=None)`
 
 `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
 It has a row for every total stock, not only the efficient ones: a row
@@ -385,7 +395,7 @@ reading the bases' expected backorders from the column `backorders`;
 
 One more than `max_total_stock`, computed without the table.
 
-### `work(params, *, raised_precision=False)`
+### `work(params, *, raised_precision=False, least_stocks=None)`
 
 An upper bound on the elementary steps `analytic_efficient_curve` takes at
 that precision, in Model 1's unit, known without running it. Each depot
@@ -408,7 +418,7 @@ each of the s^max + 1 rows
 `logistics_optim.availability.fleet_systems_down_work` (up to N x N
 products for each base after the first, as for a row that has nothing alike
 with the row before it: the term that dominates at raised precision with a
-large fleet).
+large fleet). From `least_stocks` every table also has the rows below them.
 
 ## Plots, example, registry
 

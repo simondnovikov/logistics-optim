@@ -66,9 +66,13 @@ def check_pipelines_computable(means: Mapping[str, float], *, raised_precision: 
             )
 
 
-def pipeline_precision_checks(means: Mapping[str, float], *, raised_precision: bool, computed: str) -> list[Check]:
+def pipeline_precision_checks(
+    means: Mapping[str, float], *, raised_precision: bool, computed: str, stock_on_hand: bool = False
+) -> list[Check]:
     """The precompute's record of the arithmetic, one `info` check.
-    `computed` names what is computed in decimals at raised precision."""
+    `computed` names what is computed in decimals at raised precision;
+    `stock_on_hand` says that the table starts from some, so that the
+    pipelines may never be as long as `means` has them, with no stock."""
     if raised_precision:
         return [
             Check(
@@ -85,7 +89,8 @@ def pipeline_precision_checks(means: Mapping[str, float], *, raised_precision: b
         Check(
             "precompute",
             "all",
-            f"The largest mean number of units in a pipeline is {means[largest]:g}, {largest}'s. Every stock level's "
+            f"The largest mean number of units in a pipeline{', were nothing on hand,' if stock_on_hand else ''} is "
+            f"{means[largest]:g}, {largest}'s. Every stock level's "
             "shortage probability and expected backorders are computed from their definitions, which double "
             "precision resolves at any mean.",
             "The computation is run in double precision.",
@@ -95,14 +100,21 @@ def pipeline_precision_checks(means: Mapping[str, float], *, raised_precision: b
 
 
 def rounding_checks(
-    findings: list[str], table: pd.DataFrame, *, in_decimal: bool, empty: list[str] | None = None
+    findings: list[str],
+    table: pd.DataFrame,
+    *,
+    in_decimal: bool,
+    empty: list[str] | None = None,
+    stock_on_hand: bool = False,
 ) -> list[Check]:
     """The postcheck's `findings` on an efficient-curve `table` as `warning`s
     of rounding residue, suggesting raised precision when the table was
     computed in doubles; `in_range_check` when there are none. `empty` says
     which pipelines were taken as empty although they hold something: in
     doubles a mean below the smallest double, recorded as `info`, and in
-    decimals one whose recursion lost it, a finding like the others."""
+    decimals one whose recursion lost it, a finding like the others.
+    `stock_on_hand` says that the table starts from some, which a lower
+    cost_cap leaves where it is."""
     empty = empty or []
     if in_decimal:
         findings, empty = findings + empty, []
@@ -123,7 +135,7 @@ def rounding_checks(
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic. Computed "
             "without raised precision, every stock level's values are summed from their definitions, which resolve "
-            "them; or read their values as zero, or lower cost_cap."
+            f"them; or read their values as zero{'' if stock_on_hand else ', or lower cost_cap'}."
         )
     else:
         decision = (

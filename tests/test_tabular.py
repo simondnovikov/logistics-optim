@@ -27,6 +27,40 @@ def test_raw_to_frames_and_back_is_the_identity(spec):
     }
 
 
+# the columns of the stock on hand, by sheet, after which the example's rows are filled
+STOCK_ON_HAND = {
+    "single_base_multi_lru": {"items": "stock_on_hand"},
+    "depot_multi_base_multi_lru": {"items": "depot_stock_on_hand"},
+    "depot_multi_base_multi_lru_multi_sru": {"items": "depot_stock_on_hand", "srus": "stock_on_hand"},
+}
+
+
+@pytest.mark.parametrize("name", STOCK_ON_HAND)
+def test_the_stock_on_hand_goes_to_frames_and_back(name):
+    spec = get_model(name)
+    frames = spec.tabular.to_frames(RAW_EXAMPLES[name])
+    for sheet, column in STOCK_ON_HAND[name].items():
+        assert (frames[sheet][column] == 0).all()
+        frames[sheet][column] = range(1, len(frames[sheet]) + 1)
+    if "base_stocks" in frames:
+        assert frames["base_stocks"].empty
+        pairs = [(item, base) for item in frames["items"]["item_name"] for base in frames["bases"]["base_name"]]
+        frames["base_stocks"] = pd.DataFrame(
+            [{"item_name": item, "base_name": base, "stock_on_hand": k} for k, (item, base) in enumerate(pairs)]
+        )
+
+    raw = spec.tabular.from_frames(frames)
+
+    assert spec.tabular.from_frames(spec.tabular.to_frames(raw)) == raw
+    for sheet, frame in spec.tabular.to_frames(raw).items():
+        assert frame.astype(object).equals(frames[sheet].astype(object)), sheet
+    # a blank cell is none
+    for sheet, column in STOCK_ON_HAND[name].items():
+        frames[sheet] = frames[sheet].astype({column: object})
+        frames[sheet].loc[0, column] = None
+        assert getattr(getattr(spec.tabular.from_frames(frames), sheet)[0], column) == 0
+
+
 def test_sheets_are_one_row_per_list_element_plus_one_row_of_scalars():
     frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
     assert list(frames) == ["items", "settings"]

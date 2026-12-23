@@ -910,6 +910,115 @@ def test_tabular_round_trip_sheets_and_another_models_approximation():
     assert [str(problem) for problem in caught.value.problems] == ["settings, column approximation: unknown column"]
 
 
+# --- least stocks ---
+
+
+def bought_above(stock: Stock, least: Stock) -> Stock:
+    (srus, depot, bases), (own_srus, own_depot, own_bases) = stock, least
+    less = [tuple(s - held for s, held in zip(*pair, strict=True)) for pair in ((srus, own_srus), (bases, own_bases))]
+    return less[0], depot - own_depot, less[1]
+
+
+# n and s share a pipeline and a price here, and not their least stock
+@pytest.mark.parametrize("raised_precision", [False, True])
+@pytest.mark.parametrize("least", [((0, 2), 1, (2, 0)), ((3, 0), 4, (0, 0)), ((0, 0), 0, (1, 3))])
+def test_from_least_stocks_every_row_is_at_least_them_and_pays_for_what_is_above(least, raised_precision):
+    params = small(cost_cap=6.0)
+    params = params.model_copy(update={"bases": [base.model_copy(update={"arrival_rate": 0.75}) for base in params.bases]})
+    (a, b), depot, (n, s) = least
+    stocks = {"depot": depot, "n": n, "s": s, "a": a, "b": b}
+
+    table = analytic_efficient_curve(params, raised_precision=raised_precision, least_stocks=stocks)
+
+    assert stock_of(table.iloc[0], params) == least and table["cumulative_cost"].iloc[0] == 0
+    for _, row in table.iterrows():
+        bought = bought_above(stock_of(row, params), least)
+        assert min(*bought[0], bought[1], *bought[2]) >= 0
+        assert row["cumulative_cost"] == pytest.approx(cost_of(params, bought), abs=1e-12)
+        assert row["expected_backorders"] == pytest.approx(direct_ebo(params, stock_of(row, params)), rel=1e-9)
+        assert row["depot_expected_backorders"] == pytest.approx(
+            direct_depot_ebo(params, *stock_of(row, params)[:2]), rel=1e-9, abs=1e-14
+        )
+    assert table["cumulative_cost"].max() == 6.0
+    points = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
+    assert table["efficient"].tolist() == [on_southwest_boundary(points, x, y) for x, y in points]
+    assert len(table) <= table_rows(params, raised_precision=raised_precision, least_stocks=stocks)
+
+
+def test_least_stocks_can_make_more_rows_than_none_and_table_rows_counts_them():
+    params = DepotMultiBaseSingleLRUMultiSRUInput(
+        depot_unit_cost=1.0,
+        mean_repair_time=1.0,
+        transport_time_base_to_depot=1.0,
+        transport_time_depot_to_base=1.0,
+        bases=[Base(base_name="n", arrival_rate=1.0, unit_cost=1.3)],
+        srus=[SRU(sru_name="a", arrival_rate=0.8, mean_repair_time=2.0, unit_cost=0.3)],
+        cost_cap=8.0,
+    )
+    least = {"depot": 2, "n": 2}
+
+    rows = len(analytic_efficient_curve(params, least_stocks=least))
+
+    assert table_rows(params) < rows <= table_rows(params, least_stocks=least)
+
+
+def test_a_residue_from_least_stocks_is_not_told_to_lower_the_cap():
+    params = small()
+    table = analytic_efficient_curve(params).assign(expected_backorders=-1e-46)
+
+    def decisions(least: dict[str, int] | None) -> list[str]:
+        return [check.decision for check in postcheck(params, table, raised_precision=True, least_stocks=least)]
+
+    assert decisions(None) == decisions({"n": 0}) and all("lower cost_cap" in decision for decision in decisions(None))
+    assert decisions({"n": 1}) and all(decision.endswith("read their values as zero.") for decision in decisions({"n": 1}))
+
+
+def test_step_2_from_least_stocks_keeps_the_sources_backorders_of_empty_bases():
+    params = small()
+    least = {"depot": 1, "n": 2, "b": 1}
+
+    step_2 = depot_solutions(params, least_stocks=least)
+
+    assert step_2["stock_level_depot"].min() == 1 and step_2["stock_level_b"].min() == 1
+    assert step_2["cumulative_cost"].min() == 0
+    # (5.5), whatever the bases hold
+    assert step_2["expected_backorders"].tolist() == pytest.approx((1.5 * 0.5 + step_2["depot_expected_backorders"]).tolist())
+    curves = list(restricted_curves(params, least_stocks=least))
+    assert min(curve["stock_level_n"].min() for curve in curves) == 2
+    solution = step_2[step_2["efficient"]].iloc[0]
+    curve = base_curve(params, solution, least_stocks=least)
+    assert curve["stock_level_n"].iloc[0] == 2 and solution["cumulative_cost"] == 0
+    # nothing bought yet, so the whole cap is left for the bases
+    assert curve["cumulative_cost"].tolist() == [float(k) for k in range(9)]
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_availability_from_least_stocks_is_that_of_the_rows_stocks(raised_precision):
+    params = small(cost_cap=4.0).model_copy(update={"number_of_systems": 2})
+
+    table = analytic_efficient_curve(params, raised_precision=raised_precision, least_stocks={"depot": 2, "s": 2, "a": 1})
+
+    for _, row in table.iterrows():
+        down = direct_systems_down(params, stock_of(row, params), 2)
+        assert row["availability"] == pytest.approx(1 - down / 2, rel=1e-9)
+
+
+def test_least_stocks_of_none_change_nothing():
+    params = small().model_copy(update={"number_of_systems": 2})
+    zeros = dict.fromkeys(["depot", "n", "s", "a", "b"], 0)
+
+    pd.testing.assert_frame_equal(
+        analytic_efficient_curve(params, least_stocks=zeros), analytic_efficient_curve(params), check_exact=True
+    )
+    assert compute.work(params, least_stocks=zeros) == compute.work(params)
+    assert table_rows(params, least_stocks=zeros) == table_rows(params)
+    # the rows below them are computed too, however few solutions are left
+    for place in zeros:
+        assert compute.work(params, least_stocks={place: 100_000}) > compute.work(params), place
+    with pytest.raises(ValueError, match="least_stocks names rotor"):
+        analytic_efficient_curve(params, least_stocks={"rotor": 1})
+
+
 def test_plots_return_figures():
     table = analytic_efficient_curve(small())
 

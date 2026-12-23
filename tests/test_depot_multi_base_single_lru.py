@@ -891,6 +891,99 @@ def test_the_items_sheet_holds_exactly_one_item():
     assert [str(problem) for problem in caught.value.problems] == ["items: expected at most 1 rows, found 2"]
 
 
+# --- least stocks ---
+
+
+# a and c share a pipeline, and not their least stock
+LEAST = {"depot": 2, "a": 3, "c": 1}
+
+
+def three_bases(approximation: str = "vari-metric", **update) -> DepotMultiBaseSingleLRUInput:
+    params = small(approximation, cost_cap=5.0)
+    return params.model_copy(update={"unit_cost": 2.0, "cost_cap": 10.0, "bases": [*params.bases, Base(base_name="c", arrival_rate=0.5)]} | update)
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+@pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
+def test_from_least_stocks_the_curve_is_the_best_split_of_what_is_bought_above_them(approximation, raised_precision):
+    params = three_bases(approximation)
+    names = ["depot", *(base.base_name for base in params.bases)]
+    least = [LEAST.get(name, 0) for name in names]
+    ebo = {
+        (depot, base.base_name, s): direct_base_ebo(params, depot, base, s)
+        for depot in range(2, 8)
+        for base in params.bases
+        for s in range(LEAST.get(base.base_name, 0), LEAST.get(base.base_name, 0) + 6)
+    }
+    best: dict[int, float] = {}
+    for bought in itertools.product(range(6), repeat=4):
+        if sum(bought) <= 5:
+            depot, *stocks = (held + more for held, more in zip(least, bought, strict=True))
+            value = sum(ebo[depot, base.base_name, s] for base, s in zip(params.bases, stocks, strict=True))
+            best[sum(bought)] = min(best.get(sum(bought), math.inf), value)
+
+    table = analytic_efficient_curve(params, raised_precision=raised_precision, least_stocks=LEAST)
+
+    assert table.index.tolist() == [6 + bought for bought in range(6)]
+    stocks = table[[f"stock_level_{name}" for name in names]]
+    assert stocks.iloc[0].tolist() == least and (stocks >= least).all(axis=None)
+    assert stocks.sum(axis=1).tolist() == table.index.tolist()
+    assert table["cumulative_cost"].tolist() == [2.0 * bought for bought in range(6)]
+    assert table["expected_backorders"].tolist() == pytest.approx([best[bought] for bought in range(6)], rel=1e-9)
+    assert table["efficient"].tolist() == southwest_boundary([best[bought] for bought in range(6)])
+    for _, row in table.iterrows():
+        assert row["expected_backorders"] == pytest.approx(
+            sum(ebo[int(row["stock_level_depot"]), name, int(row[f"stock_level_{name}"])] for name in names[1:]), rel=1e-9
+        )
+
+
+def test_the_floor_binds_where_the_curve_from_no_stock_holds_less():
+    params = three_bases(cost_cap=30.0)
+    least = {"b": 4}
+
+    free = analytic_efficient_curve(params)
+    held = analytic_efficient_curve(params.model_copy(update={"cost_cap": 22.0}), least_stocks=least)
+
+    assert (free.loc[4:, "stock_level_b"] < 4).any()
+    assert (held["stock_level_b"] >= 4).all()
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_availability_from_least_stocks_is_that_of_the_rows_stocks(raised_precision):
+    params = small(cost_cap=4.0).model_copy(update={"number_of_systems": 3})
+    # more at the depot than the cap buys
+    least = {"depot": 6, "b": 1}
+
+    table = analytic_efficient_curve(params, raised_precision=raised_precision, least_stocks=least)
+
+    for _, row in table.iterrows():
+        pmfs = [direct_base_pmf(params, int(row["stock_level_depot"]), base) for base in params.bases]
+        down = direct_systems_down(pmfs, [int(row[f"stock_level_{base.base_name}"]) for base in params.bases], 3)
+        assert row["availability"] == pytest.approx(1 - down / 3, rel=1e-9)
+    given = systems_down(params, table, raised_precision=raised_precision)
+    assert [1 - float(down) / 3 for down in given] == pytest.approx(table["availability"].tolist(), rel=1e-12)
+
+
+def test_least_stocks_of_none_change_nothing_and_one_restricted_curve_starts_at_its_depots():
+    params = small().model_copy(update={"number_of_systems": 3})
+    zeros = {"depot": 0, "a": 0, "b": 0}
+    pd.testing.assert_frame_equal(
+        analytic_efficient_curve(params, least_stocks=zeros), analytic_efficient_curve(params), check_exact=True
+    )
+    assert work(params, least_stocks=zeros) == work(params) < work(params, least_stocks={"a": 50})
+
+    least = {"depot": 2, "a": 1}
+    curves = list(restricted_curves(params, least_stocks=least))
+    assert [int(curve["stock_level_depot"].iloc[0]) for curve in curves] == list(range(2, 10))
+    for depot_stock, curve in enumerate(curves, 2):
+        pd.testing.assert_frame_equal(fixed_depot_solutions(params, depot_stock, least_stocks=least), curve, check_exact=True)
+        assert curve["cumulative_cost"].tolist() == [float(depot_stock - 2 + k) for k in range(len(curve))]
+    with pytest.raises(ValueError, match="depot_stock must be between 2 and 9"):
+        fixed_depot_solutions(params, 1, least_stocks=least)
+    with pytest.raises(ValueError, match="least_stocks names south"):
+        analytic_efficient_curve(params, least_stocks={"south": 1})
+
+
 def test_plots_return_figures():
     table = analytic_efficient_curve(small())
 

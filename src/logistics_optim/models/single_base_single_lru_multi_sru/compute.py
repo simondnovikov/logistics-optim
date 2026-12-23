@@ -8,7 +8,7 @@ the efficient curve.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from decimal import localcontext
 from fractions import Fraction
 
@@ -50,6 +50,7 @@ from ..single_base_multi_lru.compute import (
     allocation_steps,
     allocation_work,
     efficient_solutions,
+    least_levels,
     sum_over_states,
 )
 from ..single_base_single_lru.compute import (
@@ -85,7 +86,8 @@ def _tolerance(params: SingleBaseSingleLRUMultiSRUInput, unit_cost: float) -> fl
 
 def max_sru_stock(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, int]:
     """Each SRU's s_i^max: the most spares of it alone that cost at most
-    `cost_cap`, allowing `COST_CAP_TOLERANCE` spares of the cheapest kind."""
+    `cost_cap`, allowing `COST_CAP_TOLERANCE` spares of the cheapest kind.
+    From least stocks it is the most that can be bought above them."""
     allowance = COST_CAP_TOLERANCE * min(params.unit_cost, *(sru.unit_cost for sru in params.srus))
     return {sru.sru_name: math.floor(params.cost_cap / sru.unit_cost + allowance / sru.unit_cost) for sru in params.srus}
 
@@ -128,23 +130,34 @@ RUN_WORK = 3000.0
 AVAILABILITY_CURVE_WORK = 100.0
 
 
-def step_1_work(params: SingleBaseSingleLRUMultiSRUInput, *, in_decimal: bool) -> float:
-    """An upper bound on the work of `sru_steps(params, sru_tables(params))`:
-    Model 1's table for each SRU up to s_i^max + 1, and Model 2's
-    allocation over them for at most `allocation_steps` steps, each also
-    summing every SRU's EBO_i and VBO_i."""
+def _least_sru_stocks(params: SingleBaseSingleLRUMultiSRUInput, least_stocks: Mapping[str, int] | None) -> dict[str, int]:
+    return least_levels(least_stocks, [sru.sru_name for sru in params.srus])
+
+
+def step_1_work(
+    params: SingleBaseSingleLRUMultiSRUInput, *, in_decimal: bool, least_stocks: Mapping[str, int] | None = None
+) -> float:
+    """An upper bound on the work of `sru_steps(params,
+    sru_tables(params))`: Model 1's table for each SRU up to s_i^max + 1
+    above its stock in `least_stocks`, and Model 2's allocation over them
+    for at most `allocation_steps` steps, each also summing every SRU's
+    EBO_i and VBO_i."""
     costs, levels = sru_levels(params)
+    held = [as_work(stock) for stock in _least_sru_stocks(params, least_stocks).values()]
     steps = allocation_steps(costs, levels, params.cost_cap)
     means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
     return (
-        sum(table_work(level + 1, mean, in_decimal=in_decimal) for level, mean in zip(levels, means, strict=True))
+        sum(
+            table_work(level + 1 + least, mean, in_decimal=in_decimal)
+            for level, least, mean in zip(levels, held, means, strict=True)
+        )
         + allocation_work(steps, len(levels), in_decimal=in_decimal)
         + steps * STEP_SRU_WORK * len(levels)
     )
 
 
 def sru_levels(params: SingleBaseSingleLRUMultiSRUInput) -> tuple[list[float], list[float]]:
-    """The SRUs' prices, and the stock levels past 0 their tables hold."""
+    """The SRUs' prices, and the stock levels their tables hold past the first the allocation takes."""
     return [sru.unit_cost for sru in params.srus], [as_work(level + 1) for level in max_sru_stock(params).values()]
 
 
@@ -331,19 +344,26 @@ def postcheck(
     return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_rows)
 
 
-def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> dict[str, pd.DataFrame]:
+def sru_tables(
+    params: SingleBaseSingleLRUMultiSRUInput,
+    *,
+    raised_precision: bool = False,
+    least_stocks: Mapping[str, int] | None = None,
+) -> dict[str, pd.DataFrame]:
     """Model 1's `backorder_table` for each SRU's Poisson pipeline (mean
     lambda_i T_i), for its stock 0..s_i^max + 1: EBO_i and VBO_i. The row
     past what the cap allows lets the marginal allocation take the step
     that crosses the cap, as the source does, rather than skip to a cheaper
-    SRU. At raised precision they hold `Decimal` values."""
+    SRU. With `least_stocks`, by SRU name, s_i^max is counted from the
+    SRU's. At raised precision they hold `Decimal` values."""
+    least = _least_sru_stocks(params, least_stocks)
     levels = max_sru_stock(params)
     inputs = [
         SingleBaseSingleLRUInput(
             arrival_rate=sru.arrival_rate,
             mean_repair_time=sru.mean_repair_time,
             unit_cost=sru.unit_cost,
-            max_stock_level=levels[sru.sru_name] + 1,
+            max_stock_level=least[sru.sru_name] + levels[sru.sru_name] + 1,
             item_name=sru.sru_name,
         )
         for sru in params.srus
@@ -352,14 +372,22 @@ def sru_tables(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
     return {sru.sru_name: table for sru, table in zip(params.srus, tables, strict=True)}
 
 
-def sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.DataFrame]) -> pd.DataFrame:
+def sru_steps(
+    params: SingleBaseSingleLRUMultiSRUInput,
+    tables: dict[str, pd.DataFrame],
+    *,
+    least_stocks: Mapping[str, int] | None = None,
+) -> pd.DataFrame:
     """Model 2's marginal allocation over the SRU tables, kept while
     c^T s^(k) is within the cap (the step that crosses it ends the source's
     sequence and is dropped), with (4.1)'s and (4.2)'s sums in the
-    tables' arithmetic (an `object` column at raised precision)."""
-    steps = efficient_solutions(tables, params.cost_cap)
+    tables' arithmetic (an `object` column at raised precision). From
+    `least_stocks`, by SRU name, the costs count the spares above them."""
+    least = _least_sru_stocks(params, least_stocks)
+    steps = efficient_solutions(tables, params.cost_cap, least_stocks=least)
     stock = steps[[f"stock_level_{name}" for name in tables]].to_numpy()
-    costs = [math.fsum(sru.unit_cost * level for sru, level in zip(params.srus, row, strict=True)) for row in stock.tolist()]
+    bought = (stock - np.array(list(least.values()))).tolist()
+    costs = [math.fsum(sru.unit_cost * level for sru, level in zip(params.srus, row, strict=True)) for row in bought]
     within = np.array([lru_spares_within(params, cost) >= 0 for cost in costs])
     steps, stock = steps.assign(cumulative_cost=costs)[within], stock[within]
 
@@ -376,15 +404,23 @@ def sru_steps(params: SingleBaseSingleLRUMultiSRUInput, tables: dict[str, pd.Dat
     )
 
 
-def sru_solutions(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
+def sru_solutions(
+    params: SingleBaseSingleLRUMultiSRUInput,
+    *,
+    raised_precision: bool = False,
+    least_stocks: Mapping[str, int] | None = None,
+) -> pd.DataFrame:
     """The efficient SRU solutions s^(k): Model 2's `efficient_solutions`
     on `sru_tables`, for every k with c^T s^(k) within `cost_cap`. One row
     per k (index `sru_step`): one `stock_level_<sru_name>` column per SRU,
     `sru_purchased` and `marginal_value` (Model 2's `item_purchased` and
     quotient), `cumulative_cost` (c^T s^(k)), and `expected_backorders` and
-    `backorder_variance`, the SRUs' EBO_i and VBO_i added up (4.1)-(4.2)."""
+    `backorder_variance`, the SRUs' EBO_i and VBO_i added up (4.1)-(4.2).
+    With `least_stocks`, by SRU name, s^(0) is those stocks, at a cost of 0,
+    no solution holds less, and the costs count the spares above them."""
     check_computable(params, raised_precision=raised_precision)
-    steps = sru_steps(params, sru_tables(params, raised_precision=raised_precision))
+    tables = sru_tables(params, raised_precision=raised_precision, least_stocks=least_stocks)
+    steps = sru_steps(params, tables, least_stocks=least_stocks)
     return steps.astype({"expected_backorders": float, "backorder_variance": float})
 
 

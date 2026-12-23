@@ -12,11 +12,12 @@ computes.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `items` | list of at least 2 `LRUItem`, unique `item_name`s | The LRUs, one `LRUItem` each (below). |
-| `cost_cap` | float, above 0 | `C^max`, stops the allocation algorithm. |
+| `cost_cap` | float, above 0 | `C^max`, stops the allocation algorithm; it counts what is bought, not the stock on hand. |
 | `number_of_systems` | int above 0, optional | Shared: the systems, which the `availability` column takes to carry one unit of every item whatever the raw input's `quantity_per_system` (see the range below); the allocation does not use it, only that column and its target lookups. |
 
 `LRUItem`, one LRU's parameters — the same fields as Model 1's final
-schema, minus `number_of_systems` (that's shared, not per-item):
+schema, minus `number_of_systems` (that's shared, not per-item), and the
+stock on hand:
 
 | Field | Type / allowed values | Meaning |
 |---|---|---|
@@ -25,14 +26,16 @@ schema, minus `number_of_systems` (that's shared, not per-item):
 | `mean_repair_time` | float, above 0 | `T_j`, in the time unit of `arrival_rate`. |
 | `unit_cost` | float, above 0 | `c_j`, the cost of one spare. |
 | `max_stock_level` | int, at least 0 | How far to tabulate this item. |
+| `stock_on_hand` | int, at least 0, default 0, at most `max_stock_level` | The spares already owned, where the table starts. |
 
 ## Raw input (`raw_schema.py`)
 
-`SingleBaseMultiLRURawInput` + `resolve()`: `items` is a list of Model 1's
-own `SingleBaseSingleLRURawInput` (one per LRU) — reuses its arrival-rate
+`SingleBaseMultiLRURawInput` + `resolve()`: `items` is a list of
+`ItemRawInput` (one per LRU), Model 1's own `SingleBaseSingleLRURawInput`
+with `stock_on_hand` after its columns — reuses its arrival-rate
 derivation and unit conversion unchanged, once per item. As tables, the
-raw input is two sheets: `items`, one row per LRU with Model 1's columns,
-and `settings`, a single optional row holding `cost_cap` and
+raw input is two sheets: `items`, one row per LRU with Model 1's columns
+and `stock_on_hand`, and `settings`, a single optional row holding `cost_cap` and
 `number_of_systems`. A time unit is one of `hour`, `day`, `week`,
 `month`, `year`, `day` when blank.
 
@@ -52,8 +55,9 @@ and `settings`, a single optional row holding `cost_cap` and
 | `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `unit_cost` | Cost per spare unit (required). | cost |
-| `items` | `max_stock_level` | The item's tabulation horizon; Model 1's default when blank. | stock level |
-| `settings` | `cost_cap` | `C^max`; auto-computed if omitted (see `resolve()`). | cost |
+| `items` | `max_stock_level` | The item's tabulation horizon; Model 1's default, or `stock_on_hand` if that is more, when blank. One below `stock_on_hand` is refused (`stock_above_horizon`). | stock level |
+| `items` | `stock_on_hand` | Spares already owned; the table starts from them and buys more; 0 when blank. | units |
+| `settings` | `cost_cap` | `C^max`, for what is bought; auto-computed if omitted (see `resolve()`). | cost |
 | `settings` | `number_of_systems` | Shared fleet size, for the availability column and targets. | systems |
 
 Each row of `items` gives its arrival rate by one of Model 1's input paths
@@ -79,9 +83,13 @@ rate to them.
 Resolves each item with Model 1's `resolve()` (a validation error is reported at
 that item, as one of the raw input would be; a `ValueError`, such as a
 pipeline that is not finite, names the item) and returns
-`SingleBaseMultiLRUInput`. `cost_cap` is auto-computed (sum of each item's
-own resolved `max_stock_level * unit_cost`) if omitted, by
-`logistics_optim.names.default_cost_cap`. A default that is not a finite
+`SingleBaseMultiLRUInput`. An omitted `max_stock_level` is Model 1's
+default or the item's `stock_on_hand`, the larger. An omitted `cost_cap` is
+the cost of buying every item from its `stock_on_hand` up to its
+`max_stock_level` (`logistics_optim.names.default_cost_cap`), or the
+cheapest `unit_cost` where that is 0: with every item at its
+`max_stock_level` (every one 0 and nothing on hand included) the table is
+step 0 alone. A default that is not a finite
 number, an item's own cost or their total, is refused with a `ValueError`
 naming the item, or saying that the total is not finite, and suggesting
 `cost_cap` or a lower `max_stock_level`.
@@ -100,7 +108,7 @@ is tabulated in decimal arithmetic and its table keeps the unrounded
 `Decimal` values, and an item above `1e49` raises `ValueError` before any
 item is tabulated.
 
-### `efficient_solutions(item_tables, cost_cap, number_of_systems=None)`
+### `efficient_solutions(item_tables, cost_cap, number_of_systems=None, *, least_stocks=None)`
 
 The core Marginal Allocation Algorithm. Takes tables directly (not the
 schema), so the same function runs on analytic or simulated item tables.
@@ -108,7 +116,13 @@ Returns one row per step: `item_purchased`, `marginal_value` (the canceled
 quotient), `cumulative_cost`, `expected_backorders`, and one
 `stock_level_<item_name>` column per item; with `number_of_systems`, also
 `availability` right after `expected_backorders` (`step_availability`),
-which the allocation itself does not read. Models 3 to 5 (and Models 10 and 11, through Models 3 and 5) call it over
+which the allocation itself does not read. Step 0 is no stock, or
+`least_stocks`, a stock by item name (0 for an item it leaves out; one for
+an item without a table, or beyond its table's last row, is a `ValueError`).
+The steps then go on from there, as they do from that stock in the middle of
+the list that starts at none: no step holds less of any item, the
+`stock_level_<item_name>` columns are the whole stock, and `cumulative_cost`
+and `cost_cap` count what is bought above it. Models 3 to 5 (and Models 10 and 11, through Models 3 and 5) call it over
 their bases' or SRUs' tables without `number_of_systems`.
 Of equal quotients the first item's goes first. From double tables, where
 there are many quotients to compare (`SORTED_FROM`), the steps are found by
@@ -151,9 +165,15 @@ target is met at them.
 
 ### `analytic_efficient_solutions(params, *, raised_precision=False)`
 
-Convenience wrapper: `efficient_solutions(item_tables(params,
-raised_precision=...), params.cost_cap, params.number_of_systems)`; this
-is `SPEC.core_table`.
+Convenience wrapper: `efficient_solutions` of the `item_tables`, with the
+input's `cost_cap` and `number_of_systems`, from the items' `stock_on_hand`;
+this is `SPEC.core_table`.
+
+### `least_levels(least_stocks, places)`
+
+A `least_stocks` argument made whole, for the functions of Models 2 to 5
+that take one: a stock for each of `places`, 0 where none was given.
+`ValueError` for one given elsewhere, or below 0.
 
 ### `optimal_solution(table, backorder_cost)`
 
@@ -195,12 +215,25 @@ nothing changes.
 
 Each item's range and precision are Model 1's (`item_tables` above).
 
+Stock on hand that leaves an item more expected backorders than there are
+systems is not refused: the availability is NaN on those steps, as at no
+stock (`step_availability`). Stock on hand that already reaches a target
+makes step 0, at a cost of 0, its basket.
+
 ### `precompute(raw, params, *, raised_precision=False)`
 
 Every item's Model 1 checks, starting with the item's input path checks
 (at raised precision with `decimal_values`, since the item tables keep
-their `Decimal` values), then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`) for each item, then one for the total; raises Model 1's
+their `Decimal` values), then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`) for each item, then
+`stock_on_hand_checks`, then one for the total; raises Model 1's
 `ValueError` for an item beyond its range, like `item_tables` does.
+
+### `stock_on_hand_checks(held, costs="cumulative_cost and cost_cap")`
+
+With any of the stocks `held` above 0, one `info` check: the table starts at
+the stock on hand and no row holds less, the `costs` count what is bought
+above it, and how many spares are held in all. It names no item. Models 10
+and 11 use it too.
 
 ### `postcheck(params, table, *, raised_precision=False)`
 
@@ -218,16 +251,24 @@ With none of these findings it gives one `info` check. When `availability` is Na
 ### `table_rows(params, *, raised_precision=False)`
 
 The most rows `analytic_efficient_solutions` can have, without computing
-it: step 0, and at most one step per stock level of every item and at most
+it: step 0, and at most one step per stock level of every item above its
+stock on hand and at most
 `allocation_steps` steps under `cost_cap` (the units the cap buys cheapest
 first, plus the step that crosses the cap and one more for rounding).
+
+It is `allocation_rows` of the input: 1 with every item at its
+`max_stock_level`.
+
+### `allocation_rows(costs, levels, cost_cap)`
+
+That bound for any prices and numbers of units to buy; Model 9 uses it too.
 
 ### `work(params, *, raised_precision=False)`
 
 An upper bound on the elementary steps `analytic_efficient_solutions`
 takes, in Model 1's unit, known without running it: `RUN_WORK` (1,000),
 Model 1's `tables_work` for the items' tables (each distinct pipeline
-once), and `allocation_work(steps, items,
+once, from no stock whatever is on hand), and `allocation_work(steps, items,
 in_decimal=...)` for the allocation: `STEP_WORK` (3) a step and
 `QUOTIENT_WORK` (0.5), or `DECIMAL_QUOTIENT_WORK` (0.6) with `Decimal`
 tables, per item and step, as every step compares the quotients of the

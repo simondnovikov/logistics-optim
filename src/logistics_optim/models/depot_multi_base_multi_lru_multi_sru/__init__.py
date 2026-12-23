@@ -30,12 +30,18 @@ from .plots import plot_efficient_curve, plot_stock_levels_by_family
 from .raw_schema import (
     ArrivalRawInput,
     BaseRawInput,
+    BaseStockRawInput,
     DepotMultiBaseMultiLRUMultiSRURawInput,
     ItemRawInput,
     SRURawInput,
     resolve,
 )
-from .schema import DepotMultiBaseMultiLRUMultiSRUInput, LRUItem
+from .schema import (
+    BaseStock,
+    DepotMultiBaseMultiLRUMultiSRUInput,
+    LRUItem,
+    SRUStock,
+)
 
 SPEC = ModelSpec(
     name="depot_multi_base_multi_lru_multi_sru",
@@ -61,11 +67,14 @@ __all__ = [
     "SPEC",
     "ArrivalRawInput",
     "BaseRawInput",
+    "BaseStock",
+    "BaseStockRawInput",
     "DepotMultiBaseMultiLRUMultiSRUInput",
     "DepotMultiBaseMultiLRUMultiSRURawInput",
     "ItemRawInput",
     "LRUItem",
     "SRURawInput",
+    "SRUStock",
     "analytic_total_efficient_curve",
     "as_model_5",
     "basket_for_availability_targets",

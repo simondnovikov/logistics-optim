@@ -402,7 +402,7 @@ double and stored as 0 although `scaled_marginal_value` is not 0.
 
 ### `table_rows(params, *, raised_precision=False)`
 
-Model 2's `table_rows`: one row per spare, at most every item's
+Model 2's `allocation_rows`: one row per spare, at most every item's
 `max_stock_level` and what the cost cap allows.
 
 ### `work(params, *, raised_precision=False)`

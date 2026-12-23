@@ -1,11 +1,20 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ...names import check_unique
+from ...names import check_unique, check_within_horizon
 from ..depot_multi_base_single_lru.schema import DEPOT, Approximation, Base
+
+
+class BaseStock(BaseModel):
+    """The spares of one LRU held at one base."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    base_name: str = Field(description="The base, one of the LRU's `bases`.")
+    stock_on_hand: int = Field(ge=0, description="Spares of the LRU already owned at this base.")
 
 
 class LRUItem(BaseModel):
@@ -22,6 +31,38 @@ class LRUItem(BaseModel):
     max_stock_level: int = Field(
         ge=0, description="The most spares of this LRU to consider, at the depot and the bases together."
     )
+    depot_stock_on_hand: int = Field(
+        default=0, ge=0, description="Spares of this LRU already owned at the depot; the table starts there."
+    )
+    base_stocks: list[BaseStock] = Field(
+        default_factory=list, description="The same at the bases; a base not listed holds none."
+    )
+
+    @property
+    def stock_on_hand(self) -> dict[str, int]:
+        """The spares already owned at the depot and at each base, by name."""
+        return {DEPOT: self.depot_stock_on_hand} | stock_at_bases(self.bases, self.base_stocks)
+
+    @model_validator(mode="after")
+    def _starts_within_its_curve(self) -> LRUItem:
+        check_base_stocks(self.item_name, self.bases, self.base_stocks)
+        check_within_horizon(self.item_name, sum(self.stock_on_hand.values()), self.max_stock_level)
+        return self
+
+
+def stock_at_bases(bases: Sequence[Base], base_stocks: Sequence[BaseStock]) -> dict[str, int]:
+    """The stock on hand at each of `bases`, by name, 0 where `base_stocks` lists none."""
+    given = {row.base_name: row.stock_on_hand for row in base_stocks}
+    return {base.base_name: given.get(base.base_name, 0) for base in bases}
+
+
+def check_base_stocks(item_name: str, bases: Sequence[Base], base_stocks: Sequence[BaseStock]) -> None:
+    """`ValueError`, naming the LRU, unless each row is of another one of its `bases`."""
+    names = [row.base_name for row in base_stocks]
+    check_unique(names, "base_name", f"the base_stocks of {item_name}")
+    unknown = set(names) - {base.base_name for base in bases}
+    if unknown:
+        raise ValueError(f"{item_name}: its base_stocks name {', '.join(sorted(unknown))}, not among its bases")
 
 
 class DepotMultiBaseMultiLRUInput(BaseModel):

@@ -31,8 +31,7 @@ from ..depot_multi_base_single_lru.compute import (
     negative_binomial_table,
     variance_below_mean,
 )
-from ..single_base_multi_lru.compute import allocation_steps
-from ..single_base_multi_lru.compute import table_rows as _model_2_table_rows
+from ..single_base_multi_lru.compute import allocation_rows, allocation_steps
 from ..single_base_single_lru.compute import (
     DECIMAL_TABLE_ROW_WORK,
     LEVEL_BEYOND_WORK,
@@ -628,9 +627,11 @@ def analytic_shopping_list(params: Params, *, raised_precision: bool = False) ->
 
 def table_rows(params: Params, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_shopping_list` can have, known without
-    computing it: Model 2's `table_rows`, as the list buys one spare per
+    computing it: Model 2's `allocation_rows`, as the list buys one spare per
     step under the same rule for stopping."""
-    return _model_2_table_rows(params)
+    return allocation_rows(
+        [item.unit_cost for item in params.items], [item.max_stock_level for item in params.items], params.cost_cap
+    )
 
 
 # In the unit of Model 1's `work`, measured on one machine: building a base

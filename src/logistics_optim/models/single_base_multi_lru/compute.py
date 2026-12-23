@@ -7,7 +7,7 @@ equations (2.1)-(2.11), Steps 0-2 of the Marginal Allocation Algorithm.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal, localcontext
 from typing import NamedTuple
 
@@ -49,10 +49,19 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
 
 def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_efficient_solutions` can have, known without
-    computing it: step 0 and one row per step, at most one step per stock
-    level of every item and at most `allocation_steps` under the cost cap."""
-    levels = [item.max_stock_level for item in params.items]
-    steps = allocation_steps([item.unit_cost for item in params.items], [as_work(level) for level in levels], params.cost_cap)
+    computing it (`allocation_rows` over the levels above the stock on hand)."""
+    return allocation_rows([item.unit_cost for item in params.items], _levels_to_buy(params), params.cost_cap)
+
+
+def _levels_to_buy(params: SingleBaseMultiLRUInput) -> list[int]:
+    return [item.max_stock_level - item.stock_on_hand for item in params.items]
+
+
+def allocation_rows(costs: list[float], levels: list[int], cost_cap: float) -> int:
+    """The most rows `efficient_solutions` can have over tables of `levels`
+    stock levels past the first, at `costs`: step 0 and one row per step, at
+    most one step per level and at most `allocation_steps` under the cost cap."""
+    steps = allocation_steps(costs, [as_work(level) for level in levels], cost_cap)
     return min(sum(levels), math.floor(steps)) + 1 if math.isfinite(steps) else sum(levels) + 1
 
 
@@ -135,7 +144,7 @@ def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> 
     Model 1's `tables_work` for the items' tables (one per distinct
     pipeline), and `allocation_work`
     for at most `allocation_steps` steps."""
-    levels = [as_work(item.max_stock_level) for item in params.items]
+    levels = [as_work(level) for level in _levels_to_buy(params)]
     tables = tables_work([_as_model_1(item) for item in params.items], raised_precision=raised_precision)
     steps = allocation_steps([item.unit_cost for item in params.items], levels, params.cost_cap)
     return finite_or_inf(RUN_WORK + tables + allocation_work(steps, len(params.items), in_decimal=raised_precision))
@@ -143,8 +152,9 @@ def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> 
 
 def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's result will be computed, as a record: every item's
-    Model 1 decision, then how the total is taken. `ValueError` if
-    an item cannot be computed at all."""
+    Model 1 decision, the stock on hand it starts from (`stock_on_hand_checks`),
+    then how the total is taken. `ValueError` if an item cannot be computed
+    at all."""
     raw_items = getattr(raw, "items", [None] * len(params.items))
     checks = [
         check
@@ -158,6 +168,7 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
         for raw_item in getattr(raw, "items", [])
         for check in pooled_units_checks(raw_item.item_name, raw_item.quantity_per_system, params.number_of_systems)
     ]
+    checks += stock_on_hand_checks(item.stock_on_hand for item in params.items)
     if raised_precision:
         total = Check(
             "precompute",
@@ -178,16 +189,40 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
     return [*checks, total]
 
 
+def stock_on_hand_checks(held: Iterable[int], costs: str = "cumulative_cost and cost_cap") -> list[Check]:
+    """One `info` record where any of the stocks on hand is above 0: where
+    the table starts, and what `costs` count."""
+    total = sum(held)
+    if not total:
+        return []
+    return [
+        Check(
+            "precompute",
+            "all items",
+            f"There is stock on hand, {total:,} {'spare' if total == 1 else 'spares'} in all.",
+            "The table starts at the stock on hand, at a cumulative_cost of 0, and no row holds less at any place. "
+            f"{costs} count what is bought above it.",
+            "info",
+        )
+    ]
+
+
 def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
     """What the computed table shows that its reader has to know:
     `allocation_range_checks`, and the steps without an availability
     (`aircraft_availability`'s NaN)."""
-    return allocation_range_checks(table, raised_precision=raised_precision) + undefined_availability_checks(table)
+    held = any(item.stock_on_hand for item in params.items)
+    in_range = allocation_range_checks(table, raised_precision=raised_precision, stock_on_hand=held)
+    return in_range + undefined_availability_checks(table)
 
 
-def allocation_range_checks(table: pd.DataFrame, *, raised_precision: bool) -> list[Check]:
+def allocation_range_checks(
+    table: pd.DataFrame, *, raised_precision: bool, stock_on_hand: bool = False
+) -> list[Check]:
     """A total or a quotient below zero, a total that goes up, or an
-    availability outside [0, 1], with what would remove it."""
+    availability outside [0, 1], with what would remove it: not a lower
+    cost_cap or max_stock_level where the table starts from `stock_on_hand`,
+    which neither moves."""
     bounds = {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)}
     if "availability" in table.columns:
         bounds["availability"] = (0.0, 1.0)
@@ -198,17 +233,18 @@ def allocation_range_checks(table: pd.DataFrame, *, raised_precision: bool) -> l
             f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} steps, the first at step "
             f"{rises.idxmax()}: a step with a negative quotient was taken."
         )
-    return _range_checks(findings, raised_precision=raised_precision)
+    return _range_checks(findings, raised_precision=raised_precision, stock_on_hand=stock_on_hand)
 
 
-def _range_checks(findings: list[str], *, raised_precision: bool) -> list[Check]:
+def _range_checks(findings: list[str], *, raised_precision: bool, stock_on_hand: bool) -> list[Check]:
     if not findings:
         return [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
     if raised_precision:
         decision = (
             "These steps lie below what the item tables' recursions resolve even in "
             f"{DECIMAL_DIGITS}-digit arithmetic. Computed without raised precision, the tables' rows are summed from "
-            "their definitions, which resolve them; or read them as zero, or lower cost_cap or max_stock_level."
+            "their definitions, which resolve them; or read them as zero"
+            f"{'' if stock_on_hand else ', or lower cost_cap or max_stock_level'}."
         )
         return [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
     decision = (
@@ -254,8 +290,26 @@ def item_tables(params: SingleBaseMultiLRUInput, *, raised_precision: bool = Fal
     return {item.item_name: table for item, table in zip(model_1_inputs, tables, strict=True)}
 
 
+def least_levels(least_stocks: Mapping[str, int] | None, places: Iterable[str]) -> dict[str, int]:
+    """The least stock at each of `places` (items, bases, ...), 0 where
+    `least_stocks` gives none. `ValueError` for one it gives elsewhere, or
+    below 0."""
+    given = least_stocks or {}
+    levels = {place: given.get(place, 0) for place in places}
+    for place, stock in given.items():
+        if place not in levels:
+            raise ValueError(f"least_stocks names {place}, where this computation holds no stock")
+        if stock < 0:
+            raise ValueError(f"{place}: its least stock, {stock}, is below 0")
+    return levels
+
+
 def efficient_solutions(
-    item_tables: dict[str, pd.DataFrame], cost_cap: float, number_of_systems: int | None = None
+    item_tables: dict[str, pd.DataFrame],
+    cost_cap: float,
+    number_of_systems: int | None = None,
+    *,
+    least_stocks: Mapping[str, int] | None = None,
 ) -> pd.DataFrame:
     """The Marginal Allocation Algorithm (Section 2.2, Steps 0-2).
 
@@ -263,8 +317,10 @@ def efficient_solutions(
     works on analytic or simulated item tables. One row per step (index
     `step`): `item_purchased`, `marginal_value` (the canceled R_j(s_j)/c_j
     quotient), `cumulative_cost`, `expected_backorders`, and one
-    `stock_level_<item_name>` column per item. Step 0 is the all-zero
-    starting point. With `number_of_systems`, also `availability`
+    `stock_level_<item_name>` column per item. Step 0 is the starting
+    point: no stock, or the stocks of `least_stocks` by item name, which no
+    step goes below. `cumulative_cost` and `cost_cap` count what is bought
+    above them. With `number_of_systems`, also `availability`
     (`step_availability`), which the allocation does not use.
 
     Matches the paper's termination rule exactly: a step that pushes
@@ -285,10 +341,15 @@ def efficient_solutions(
         raise ValueError("cost_cap must be positive")
     if not item_tables:
         raise ValueError("item_tables must not be empty")
+    least = least_levels(least_stocks, item_tables)
+    for name, table in item_tables.items():
+        if least[name] >= len(table):
+            raise ValueError(f"{name}: its least stock, {least[name]}, is above its table's last, {len(table) - 1}")
+    # an item's table from its least stock on is that of an item starting there
     allocation = marginal_allocation(
         [float(table["unit_cost"].iloc[0]) for table in item_tables.values()],
-        [table["shortage_prob"].to_numpy() for table in item_tables.values()],
-        [table["expected_backorders"].to_numpy() for table in item_tables.values()],
+        [table["shortage_prob"].to_numpy()[least[name] :] for name, table in item_tables.items()],
+        [table["expected_backorders"].to_numpy()[least[name] :] for name, table in item_tables.items()],
         cost_cap,
     )
     table = pd.DataFrame(
@@ -297,7 +358,7 @@ def efficient_solutions(
             "marginal_value": allocation.marginal_value,
             "cumulative_cost": allocation.cumulative_cost,
             "expected_backorders": allocation.expected_backorders,
-            **{f"stock_level_{name}": allocation.stock[:, j] for j, name in enumerate(item_tables)},
+            **{f"stock_level_{name}": least[name] + allocation.stock[:, j] for j, name in enumerate(item_tables)},
         },
         index=pd.Index(np.arange(len(allocation.stock)), name="step"),
     )
@@ -323,9 +384,10 @@ def step_availability(item_tables: dict[str, pd.DataFrame], table: pd.DataFrame,
 
 
 class Allocation(NamedTuple):
-    """`marginal_allocation`'s steps, from no stock: the position of the
-    item bought (-1 at step 0), its quotient, the cost, the expected
-    backorders and, a row per step, every item's stock."""
+    """`marginal_allocation`'s steps, from the arrays' first row: the
+    position of the item bought (-1 at step 0), its quotient, the cost, the
+    expected backorders and, a row per step, every item's row of its arrays:
+    its stock, where they start at no stock."""
 
     purchased: np.ndarray
     marginal_value: np.ndarray
@@ -454,10 +516,13 @@ def _purchases_in_turn(
 
 
 def analytic_efficient_solutions(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
-    """`efficient_solutions(item_tables(params), params.cost_cap,
-    params.number_of_systems)`, at raised precision if asked."""
+    """`efficient_solutions` of the `item_tables`, from the items' stock on
+    hand, at raised precision if asked."""
     return efficient_solutions(
-        item_tables(params, raised_precision=raised_precision), params.cost_cap, params.number_of_systems
+        item_tables(params, raised_precision=raised_precision),
+        params.cost_cap,
+        params.number_of_systems,
+        least_stocks={item.item_name: item.stock_on_hand for item in params.items},
     )
 
 

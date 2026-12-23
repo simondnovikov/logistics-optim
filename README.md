@@ -71,7 +71,12 @@ the bound counts every row's in full) where its
 point Step 2 could reach, of which few are efficient); about 4 to 140 times for Model 6
 (the most with many bases), and, their checks included, about 6 to 55
 times for Model 10 and 8 to 110 times for Model 11 (the most on ten
-families). Measured for version 0.26.0, on a machine where a unit took
+families). With hundreds to a million spares on hand at a place, measured for
+version 0.29.0, it is within the same range for Model 2, about 1.4 to 2 times
+for Model 10 and 2 to 15 times for Model 11 at raised precision, and in
+doubles about 16 to 180 and 26 to 230 times: the rows below the stock on hand
+are counted in full, and most are zeros, far past the pipelines. Measured for
+version 0.26.0, on a machine where a unit took
 about 1 to 1.5 microseconds (so these ratios are about twice what they
 would be at 2.5 microseconds a unit), it is about 2.3 to 6.2 times for
 Model 7 (measured again for 0.26.3 at raised precision with many base
@@ -379,7 +384,8 @@ one per sheet (no file I/O — read and write the frames however you like):
 
 A `list` field of the raw input becomes a sheet with one row per element
 (Model 2: `items`; Models 3 and 6: `items`, `bases`; Model 10: `items`,
-`bases`, `arrivals`; Model 11: `items`, `bases`, `arrivals`, `srus`; Model 4: `items`, `srus`;
+`bases`, `arrivals`, `base_stocks`; Model 11: `items`, `bases`, `arrivals`,
+`base_stocks`, `srus`; Model 4: `items`, `srus`;
 Model 5: `items`, `bases`, `srus`; Model 8: `items`, `subtypes`,
 `applications`; Model 9: `items`, `flying_program`); the remaining fields are the columns of
 a single-row sheet (Models 1 and 7: `items`, Models 2 to 6 and 8 to 11: `settings`). A sheet that lists the same

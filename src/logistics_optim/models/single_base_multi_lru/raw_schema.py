@@ -1,39 +1,70 @@
 """Organization-facing input for Model 2, and its resolution into the
 model-ready `SingleBaseMultiLRUInput`.
 
-Each item reuses Model 1's own raw schema and `resolve()` directly — the
-per-item unit conversion and arrival-rate derivation are identical to Model
-1, just repeated once per LRU.
+Each item is Model 1's own raw schema with the stock on hand added, and
+reuses its `resolve()` directly — the per-item unit conversion and
+arrival-rate derivation are identical to Model 1, just repeated once per LRU.
 """
 
 from __future__ import annotations
 
 from typing import get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
 from pydantic_core.core_schema import ErrorType
 
-from ...names import default_cost_cap, refuse_repeated
+from ...names import above_horizon, default_cost_cap, refuse_repeated
 from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
 from ..single_base_single_lru.raw_schema import resolve as resolve_item
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
 from .schema import LRUItem, SingleBaseMultiLRUInput
 
 
+class ItemRawInput(SingleBaseSingleLRURawInput):
+    """One LRU, as a row of the `items` sheet: Model 1's raw input (see that
+    class for the alternative arrival-rate paths) and the stock on hand."""
+
+    stock_on_hand: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Spares already owned; the shopping list starts from them and buys more. A max_stock_level left blank is "
+            "at least this."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _starts_within_its_table(self) -> ItemRawInput:
+        if self.max_stock_level is not None:
+            message = above_horizon(self.item_name, self.stock_on_hand, self.max_stock_level)
+            if message:
+                raise PydanticCustomError("stock_above_horizon", "{message}", {"message": message})
+        return self
+
+
 class SingleBaseMultiLRURawInput(BaseModel):
-    """Raw organization input for Model 2: one `SingleBaseSingleLRURawInput`
-    per LRU (see that class for the alternative arrival-rate paths),
-    plus a shared cost cap and fleet size.
+    """Raw organization input for Model 2: one `ItemRawInput` per LRU, plus
+    a shared cost cap and fleet size.
     """
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    items: list[SingleBaseSingleLRURawInput] = Field(min_length=2)
+    items: list[ItemRawInput] = Field(min_length=2)
     cost_cap: float | None = Field(
         default=None,
         gt=0,
-        description="C^max; auto-computed from each item's own resolved horizon if omitted.",
+        description=(
+            "C^max, for what is bought; if omitted, the cost of buying every item from its stock on hand up to its "
+            "max_stock_level."
+        ),
     )
     number_of_systems: int | None = Field(
         default=None,
@@ -43,14 +74,12 @@ class SingleBaseMultiLRURawInput(BaseModel):
 
     @field_validator("items")
     @classmethod
-    def _item_names_differ(
-        cls, items: list[SingleBaseSingleLRURawInput]
-    ) -> list[SingleBaseSingleLRURawInput]:
+    def _item_names_differ(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
         refuse_repeated([item.item_name for item in items], "item_name", "items")
         return items
 
 
-def _resolve_item(index: int, item: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
+def _resolve_item(index: int, item: ItemRawInput) -> SingleBaseSingleLRUInput:
     """Model 1's `resolve()`, with a refusal located at the item, as a
     validation error of the raw input would be."""
     try:
@@ -82,27 +111,33 @@ def _at_item(error: ErrorDetails, index: int) -> InitErrorDetails:
 
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
     """Resolve each item via Model 1's `resolve()`, then assemble the
-    Model 2 input, auto-computing `cost_cap` (sum of each item's own
-    generous-horizon cost) if omitted."""
-    resolved_items = [_resolve_item(index, item) for index, item in enumerate(raw.items)]
-
-    cost_cap = raw.cost_cap
-    if cost_cap is None:
-        cost_cap = default_cost_cap(
-            [(item.item_name, item.max_stock_level, item.unit_cost) for item in resolved_items], add=sum
-        )
-
-    return SingleBaseMultiLRUInput(
-        items=[
+    Model 2 input. If omitted, an item's `max_stock_level` is Model 1's
+    default or its stock on hand, the larger, and `cost_cap` the cost of
+    buying every item from its stock on hand up to its `max_stock_level`."""
+    items = []
+    for index, raw_item in enumerate(raw.items):
+        item = _resolve_item(index, raw_item)
+        items.append(
             LRUItem(
                 item_name=item.item_name,
                 arrival_rate=item.arrival_rate,
                 mean_repair_time=item.mean_repair_time,
                 unit_cost=item.unit_cost,
-                max_stock_level=item.max_stock_level,
+                # Model 1's default may be below the stock on hand; one that is given is not
+                max_stock_level=max(item.max_stock_level, raw_item.stock_on_hand),
+                stock_on_hand=raw_item.stock_on_hand,
             )
-            for item in resolved_items
-        ],
+        )
+
+    cost_cap = raw.cost_cap
+    if cost_cap is None:
+        # at least one unit's cost, for items that start at their horizon
+        cost_cap = default_cost_cap(
+            [(item.item_name, item.max_stock_level - item.stock_on_hand, item.unit_cost) for item in items], add=sum
+        ) or min(item.unit_cost for item in items)
+
+    return SingleBaseMultiLRUInput(
+        items=items,
         cost_cap=cost_cap,
         number_of_systems=raw.number_of_systems,
     )
