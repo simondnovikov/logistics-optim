@@ -64,6 +64,12 @@ def log_probabilities(lam_t: Any, s_max: int) -> Any:
     return log_poisson(lam_t, 0, s_max + 1)
 
 
+def check_finite_product(name: str, lam_t: float) -> None:
+    """`ValueError`, naming the item, if its arrival_rate * mean_repair_time is not a finite double."""
+    if not math.isfinite(lam_t):
+        raise ValueError(f"{name}: arrival_rate * mean_repair_time = {lam_t!r} is not a finite number")
+
+
 def check_computable(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> None:
     """`ValueError` if no table can be computed for this input: a product
     arrival_rate * mean_repair_time that is not a finite double, or, with
@@ -72,8 +78,7 @@ def check_computable(params: SingleBaseSingleLRUInput, *, raised_precision: bool
     subtractions. In doubles every row is summed from the definitions, so
     any finite product is computed."""
     lam_t = params.arrival_rate * params.mean_repair_time
-    if not math.isfinite(lam_t):
-        raise ValueError(f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t!r} is not a finite number")
+    check_finite_product(params.item_name, lam_t)
     if raised_precision and lam_t > DECIMALS_RESOLVE_UP_TO:
         raise ValueError(
             # every digit a double has, so that a product just above the limit does not print as it

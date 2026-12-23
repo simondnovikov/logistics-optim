@@ -110,6 +110,10 @@ quotient), `cumulative_cost`, `expected_backorders`, and one
 `availability` right after `expected_backorders` (`step_availability`),
 which the allocation itself does not read. Models 3 to 5 (and Models 10 and 11, through Models 3 and 5) call it over
 their bases' or SRUs' tables without `number_of_systems`.
+Of equal quotients the first item's goes first. From double tables, where
+there are many quotients to compare (`SORTED_FROM`), the steps are found by
+one sort of the items' quotients instead of a search at every step, and are
+the same ones, bit for bit.
 `expected_backorders` is the items' own expected backorders at the step's
 stock levels, added up afresh at every step, (2.2), not the running total
 of Step 2: that one subtracts a shortage probability a step and keeps the
@@ -227,7 +231,8 @@ once), and `allocation_work(steps, items,
 in_decimal=...)` for the allocation: `STEP_WORK` (3) a step and
 `QUOTIENT_WORK` (0.5), or `DECIMAL_QUOTIENT_WORK` (0.6) with `Decimal`
 tables, per item and step, as every step compares the quotients of the
-items, adds up their expected backorders and writes every item's stock.
+items (or, in doubles, sorts them once, within the same bound),
+adds up their expected backorders and writes every item's stock.
 
 - `allocation_steps(costs, levels, cost_cap)` bounds the steps. Each step
   buys one unit, and every step but the last ends below the cap, so there

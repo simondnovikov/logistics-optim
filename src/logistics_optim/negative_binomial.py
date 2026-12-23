@@ -22,7 +22,7 @@ context's precision, it is the logarithm of the recursion (3.15).
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from decimal import Decimal
 
 import numpy as np
@@ -44,9 +44,10 @@ def _real_stirlerr(z: np.ndarray) -> np.ndarray:
     definition."""
     with np.errstate(over="ignore"):
         errors = _stirlerr(z)
-    for i in np.flatnonzero(z <= 15).tolist():
-        x = float(z[i])
-        errors[i] = math.lgamma(x + 1) - (x + 0.5) * math.log(x) + x - _HALF_LOG_TWO_PI
+    small = z <= 15
+    errors[small] = [
+        math.lgamma(x + 1) - (x + 0.5) * math.log(x) + x - _HALF_LOG_TWO_PI for x in z[small].tolist()
+    ]
     return errors
 
 
@@ -87,19 +88,34 @@ def log_negative_binomial(mean: float, excess: float, start: int, stop: int) -> 
     or the mean 0."""
     if excess <= 0 or mean == 0:
         return log_poisson(mean, start, stop)
-    # a numpy scalar's division would warn where it overflows
-    mean, excess = float(mean), float(excess)
+    (log,) = log_negative_binomials([mean], [excess], np.arange(start, stop, dtype=float))
+    return log
+
+
+def log_negative_binomials(means: Sequence[float], excesses: Sequence[float], k: np.ndarray) -> np.ndarray:
+    """`log_negative_binomial` of several distributions, every mean and
+    excess above 0, at the same whole numbers `k`: a row each, whose values
+    do not depend on the other rows."""
+    # lists of Python's own numbers: the logarithms of a parameter are `math`'s, and a division that
+    # overflows does not warn
+    means, excesses = [float(mean) for mean in means], [float(excess) for excess in excesses]
+
+    def column(values: list[float]) -> np.ndarray:
+        return np.array(values)[:, None]
+
+    n = column([min(max(mean / excess, _LEAST_N), _MOST_N) for mean, excess in zip(means, excesses, strict=True)])
+    log_mean = column([math.log(mean) for mean in means])
+    log_at_zero = column([-mean * (math.log1p(excess) / excess) for mean, excess in zip(means, excesses, strict=True)])
+    mean, excess = column(means), column(excesses)
     ratio = 1 + excess
-    k = np.arange(start, stop, dtype=float)
     positive = np.maximum(k, 1.0)
-    n = np.full(1, min(max(mean / excess, _LEAST_N), _MOST_N))
     both = n + positive
     # k less its share of n + k, (n + k) (V - 1) / V; n less its own share is the same with the other sign
     difference = (positive - mean) / ratio
     with np.errstate(over="ignore"):
         # log(n / (n + k)), k / n first, or beyond the range of a double as two logarithms
         share = positive * excess / mean
-        log_share = np.where(np.isfinite(share), np.log1p(share), np.log(mean + positive * excess) - math.log(mean))
+        log_share = np.where(np.isfinite(share), np.log1p(share), np.log(mean + positive * excess) - log_mean)
     log = (
         -log_share / 2
         - np.log(positive) / 2
@@ -108,7 +124,7 @@ def log_negative_binomial(mean: float, excess: float, start: int, stop: int) -> 
         - _deviance(n, both / ratio, -difference)
         - _deviance(positive, (mean + positive * excess) / ratio, difference)
     )
-    return np.where(k == 0, -mean * (math.log1p(excess) / excess), log)
+    return np.where(k == 0, log_at_zero, log)
 
 
 def _decimal_log_steps(mean: Decimal, excess: Decimal, k: int) -> Iterator[Decimal]:

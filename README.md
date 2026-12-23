@@ -48,29 +48,29 @@ in closed form. Model 5 may compute the first two of its three steps, as its
 units, about 5 seconds at 2.5 microseconds a unit (as long as those two steps
 of the run, which can be most of it); it then raises where `table_rows`
 raises. Model 11 runs Model 5's `work` and `table_rows` for each of its
-families, so its `work` does the same for each (about 0.2 seconds on its
-example in version 0.28.2, under half the run). There (`tests/test_work.py` checks it, with random inputs and
+families, so its `work` does the same for each (about 0.05 seconds on its
+example in version 0.28.4, under half the run with its checks). There (`tests/test_work.py` checks it, with random inputs and
 inputs built to be slow) runs took up to about 6 microseconds per unit, a
 unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
-bound is depends on the model. Measured for version 0.28.2 (Models 3 and 5
-for 0.28.3) on the timing
+bound is depends on the model. Measured for version 0.28.4 (Model 1
+for 0.28.2) on the timing
 inputs of `tests/test_work.py`, the bound at 2.5 microseconds a unit over
 the run (which took at most about that a unit on the machine used), it is about
 1.3 to 120 times for Model 1 (the most for tables in doubles, counted at
 half a unit a stock level whatever it costs: rows far past the mean, which
 are zeros, a fleet that reaches a huge mean; about 1.3 to 2 in decimals),
-about 1 to 13 times for Model 2, about 3 to 31 times for Model 3 (the
-most with many bases), about 4 to 9 times for Model 4, and 54 on an input
+about 1 to 21 times for Model 2, about 4 to 55 times for Model 3 (the
+most with many bases), about 5 to 10 times for Model 4, and 61 on an input
 whose steps run far past the SRUs' pipelines, where the bound counts a step
-for every spare the cap buys; for Model 5 about 4 to 47 times (the most
+for every spare the cap buys; for Model 5 about 5 to 86 times (the most
 with many bases, whose rows share most of the availability's joins, where
 the bound counts every row's in full) where its
-`work` computes those two steps (4% to 37% of the run), and about 700 to
-1,100 times on the two inputs where it does not (it then counts every
-point Step 2 could reach, of which few are efficient); about 3 to 30 times for Model 6
-(the most with many bases), and, their checks included, about 5.5 to 10
-times for Model 10 and 6.5 to 39 times for Model 11 (the most on ten
+`work` computes those two steps (4% to 54% of the run), and about 1,200 and
+2,400 times on the two inputs where it does not (it then counts every
+point Step 2 could reach, of which few are efficient); about 4 to 140 times for Model 6
+(the most with many bases), and, their checks included, about 6 to 55
+times for Model 10 and 8 to 110 times for Model 11 (the most on ten
 families). Measured for version 0.26.0, on a machine where a unit took
 about 1 to 1.5 microseconds (so these ratios are about twice what they
 would be at 2.5 microseconds a unit), it is about 2.3 to 6.2 times for
@@ -127,7 +127,8 @@ in the package itself:
   checks (below);
 - `logistics_optim.poisson` and `logistics_optim.negative_binomial` — a
   pipeline's probabilities as logarithms, in doubles (`log_poisson`,
-  `log_negative_binomial`) and in decimals (`decimal_log_poisson`,
+  `log_negative_binomial`, and `log_poissons`, `log_negative_binomials` for
+  several pipelines at the same levels) and in decimals (`decimal_log_poisson`,
   `decimal_log_negative_binomial`), and continued past a table
   (`poisson_probabilities_beyond`, `decimal_probabilities_beyond`). The
   negative binomial is given by its mean and its excess, the
@@ -136,7 +137,10 @@ in the package itself:
   backorders and their variance at every stock level from their
   definitions, summed from its probabilities, in doubles
   (`poisson_backorder_moments`, `negative_binomial_backorder_moments`,
-  `backorder_moments` for any distribution), the share of systems up from
+  `backorder_moments` for any distribution), the first two of many
+  pipelines computed together, each with the values it has alone
+  (`pipeline_backorders`, and `grouped_backorders` for a loop's pipelines,
+  a bounded number of rows at a time), the share of systems up from
   them (`share_up`) and the logarithm of P(X <= s) (`log_at_most`);
 - `logistics_optim.input_paths` — alternative ways of giving one quantity;
 - `logistics_optim.names` — names that must differ, or that the results

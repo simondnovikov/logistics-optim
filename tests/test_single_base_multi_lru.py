@@ -763,6 +763,139 @@ def test_a_default_cost_cap_beyond_doubles_is_refused(change, refused):
     assert SPEC.resolve(SPEC.raw_input.model_validate(values | {"cost_cap": 1e6})).cost_cap == 1e6
 
 
+def _one_by_one(unit_cost, shortage_prob, expected_backorders, cost_cap) -> compute.Allocation:
+    """The algorithm as the source writes it: at every step the item with the largest quotient, of equal ones
+    the first, until the cost reaches the cap or every table is at its end."""
+    items = range(len(unit_cost))
+    level = [0] * len(items)
+    quotients = [r[0] / c if len(r) > 1 else -math.inf for r, c in zip(shortage_prob, unit_cost, strict=True)]
+    current = [ebo[0] for ebo in expected_backorders]
+    total_cost = 0.0
+    purchased, values, costs, backorders, stock = [-1], [math.nan], [0.0], [math.fsum(current)], [[*level]]
+    while total_cost < cost_cap:
+        best = max(items, key=quotients.__getitem__)
+        value = quotients[best]
+        if value == -math.inf:
+            break
+        level[best] += 1
+        at = level[best]
+        total_cost += unit_cost[best]
+        current[best] = expected_backorders[best][at]
+        quotients[best] = shortage_prob[best][at] / unit_cost[best] if at < len(shortage_prob[best]) - 1 else -math.inf
+        for column, entry in zip(
+            (purchased, values, costs, backorders, stock), (best, value, total_cost, math.fsum(current), [*level]), strict=True
+        ):
+            column.append(entry)
+    return compute.Allocation(*map(np.array, (purchased, values, costs, backorders, stock)))
+
+
+@pytest.fixture(params=["sorted", "in turn", "by size"])
+def way(request, monkeypatch):
+    """Both ways `marginal_allocation` finds the purchases, and its own choice."""
+    if request.param != "by size":
+        monkeypatch.setattr(compute, "SORTED_FROM", 0 if request.param == "sorted" else math.inf)
+
+
+def _assert_as_one_by_one(unit_cost, shortage_prob, expected_backorders, cost_cap) -> compute.Allocation:
+    allocation = compute.marginal_allocation(unit_cost, shortage_prob, expected_backorders, cost_cap)
+    expected = _one_by_one(
+        unit_cost, [r.tolist() for r in shortage_prob], [ebo.tolist() for ebo in expected_backorders], cost_cap
+    )
+    for name, got, want in zip(allocation._fields, allocation, expected, strict=True):
+        assert got.dtype == want.dtype, name
+        np.testing.assert_array_equal(got, want, err_msg=name)
+    return allocation
+
+
+def _tables(*shortage_prob: list[float]) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    r = [np.array(own) for own in shortage_prob]
+    return r, [10.0 * (j + 1) - np.concatenate([[0.0], np.cumsum(own)[:-1]]) for j, own in enumerate(r)]
+
+
+@pytest.mark.parametrize(
+    ("unit_cost", "shortage_prob", "cost_cap", "purchased"),
+    [
+        # equal quotients: all of the first item's, then the next one's
+        ([2.0, 1.0, 1.0], [[1.0, 1.0, 0.5, 0.1], [0.5, 0.5, 0.25, 0.1], [0.5, 0.25, 0.1]], 99.0, [0, 0, 1, 1, 2, 0, 1, 2]),
+        # the step that crosses the cap is taken, and one that ends at it is the last
+        ([2.0, 3.0], [[1.0, 0.6, 0.1], [0.9, 0.3, 0.1]], 4.5, [0, 0, 1]),
+        ([2.0, 3.0], [[1.0, 0.6, 0.1], [0.9, 0.3, 0.1]], 4.0, [0, 0]),
+        # costs that add up to a rounding below the cap, 0.1 * 3 being 0.30000000000000004
+        ([0.1, 0.1], [[1.0, 0.9, 0.8, 0.7, 0.6], [0.5, 0.1]], 0.1 * 3, [0, 0, 0]),
+        ([0.1, 0.1], [[1.0, 0.9, 0.8, 0.7, 0.6, 0.55, 0.52, 0.51, 0.505, 0.504, 0.503], [0.5, 0.1]], 0.8, [0] * 9),
+        # tables of one row, nothing to buy
+        ([1.0, 1.0], [[0.9], [0.8, 0.1]], 99.0, [1]),
+        ([1.0, 1.0], [[0.9], [0.8]], 99.0, []),
+        # quotients of zero and below are bought too, after every other
+        ([1.0, 1.0], [[0.5, 0.0, -1e-17, 0.0], [0.2, 0.0, -0.1, 0.0]], 99.0, [0, 1, 0, 1, 0, 1]),
+        # a quotient that rises is bought right after the one before it, whatever it is
+        ([1.0, 1.0, 1.0], [[0.4, 0.3, 0.1], [0.5, 0.2, 0.9, 0.2, 0.1, 0.0], [0.2, 0.2, 0.1]], 99.0, [1, 0, 0, 1, 1, 1, 2, 2, 1]),
+    ],
+)
+def test_the_purchases_are_those_of_buying_one_by_one(way, unit_cost, shortage_prob, cost_cap, purchased):
+    allocation = _assert_as_one_by_one(unit_cost, *_tables(*shortage_prob), cost_cap)
+
+    assert allocation.purchased.tolist() == [-1, *purchased]
+
+
+def test_random_purchases_are_those_of_buying_one_by_one(way):
+    rng = random.Random(8)
+    seen = dict.fromkeys(["tied", "rises", "negative", "one row", "crossed", "met", "never reached"], 0)
+    for case in range(600):
+        items = rng.choice([1, 2, 5, 40])
+        # coarse values, so that quotients tie within and between items, or fine ones
+        draw = (lambda: rng.choice([0.0, 0.125, 0.25, 0.5, 1.0])) if case % 2 else rng.random
+        shortage_prob = []
+        for _ in range(items):
+            r = [draw() for _ in range(rng.choice([1, 2, 9, 30]))]
+            if rng.random() < 0.8:
+                r.sort(reverse=True)
+            if rng.random() < 0.1:
+                r = [x - 0.3 for x in r]
+            shortage_prob.append(r)
+        unit_cost = [rng.choice([0.5, 1.0, 2.0]) if case % 2 else rng.uniform(0.1, 20.0) for _ in range(items)]
+        cost_cap = rng.choice([0.25, 3.0, 20.0, 1e9])
+
+        allocation = _assert_as_one_by_one(unit_cost, *_tables(*shortage_prob), cost_cap)
+
+        values, end = allocation.marginal_value[1:], allocation.cumulative_cost[-1]
+        seen["tied"] += bool((np.diff(values) == 0).any())
+        seen["rises"] += bool((np.diff(values) > 0).any())
+        seen["negative"] += bool((values < 0).any())
+        seen["one row"] += any(len(r) == 1 for r in shortage_prob)
+        seen["crossed" if end > cost_cap else "met" if end == cost_cap else "never reached"] += 1
+    assert min(seen.values()) >= 20, seen
+
+
+def test_the_total_never_rises_with_items_many_orders_of_magnitude_apart(way):
+    means = [1e12, 3e5, 40.0, 0.7, 1e-9]
+    tables = [backorder_table(SingleBaseSingleLRUInput(arrival_rate=mean, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=150)) for mean in means]
+    unit_cost = [1e3, 1e3, 1.0, 0.01, 1e-9]
+    backorders = [table["expected_backorders"].to_numpy() for table in tables]
+
+    allocation = _assert_as_one_by_one(unit_cost, [table["shortage_prob"].to_numpy() for table in tables], backorders, 2e5)
+
+    assert (allocation.stock[-1] > 0).all()
+    assert (np.diff(allocation.expected_backorders) <= 0).all()
+    own = np.column_stack([ebo[allocation.stock[:, j]] for j, ebo in enumerate(backorders)])
+    assert allocation.expected_backorders.tolist() == [math.fsum(row) for row in own.tolist()]
+
+
+def test_tables_of_decimals_are_bought_from_one_by_one(monkeypatch, params):
+    doubles = analytic_efficient_solutions(params)
+
+    def sorted_purchases(*args):
+        raise AssertionError("Decimals were sorted")
+
+    monkeypatch.setattr(compute, "_sorted_purchases", sorted_purchases)
+    monkeypatch.setattr(compute, "SORTED_FROM", 0)
+    raised = analytic_efficient_solutions(params, raised_precision=True)
+
+    assert raised["item_purchased"].tolist() == doubles["item_purchased"].tolist()
+    with pytest.raises(AssertionError, match="sorted"):
+        analytic_efficient_solutions(params)
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> per-item tables + marginal
     allocation -> outputs, written to real files for hand inspection."""

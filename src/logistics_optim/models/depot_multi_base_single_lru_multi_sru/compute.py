@@ -11,7 +11,6 @@ import math
 from collections.abc import Iterable, Iterator, Mapping
 from decimal import Decimal, localcontext
 from itertools import groupby
-from operator import itemgetter
 
 import numpy as np
 import pandas as pd
@@ -35,7 +34,7 @@ from ...precision import (
     rounded_sum,
     rounding_checks,
 )
-from ...tails import levels_beyond
+from ...tails import Backorders, grouped_backorders, levels_beyond
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
     empty_pipeline_columns,
@@ -58,6 +57,7 @@ from ..single_base_single_lru.compute import (
     as_work,
     backorder_columns,
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
+    check_finite_product,
     columns_table,
     finite_or_inf,
     shared_backorder_columns,
@@ -597,16 +597,19 @@ def depot_lru_table(
     return columns_table(columns, DEPOT, params.depot_unit_cost), distribution
 
 
+def _depot_pipeline_time(params: DepotMultiBaseSingleLRUMultiSRUInput, sru_ebo: float) -> float:
+    return depot_time(params) + sru_ebo / lru_arrival_rate(params)
+
+
 def _depot_lru_columns(
     params: DepotMultiBaseSingleLRUMultiSRUInput, sru_ebo: float, max_stock_level: int, *, raised_precision: bool
 ) -> tuple[Columns, str]:
     """`depot_lru_table`'s computation, on arrays."""
-    lam_00 = lru_arrival_rate(params)
-    pipeline_time = depot_time(params) + sru_ebo / lam_00
+    pipeline_time = _depot_pipeline_time(params, sru_ebo)
     if pipeline_time <= 0:
         return empty_pipeline_columns(0.0, max_stock_level), "empty"
     poisson = SingleBaseSingleLRUInput(
-        arrival_rate=lam_00,
+        arrival_rate=lru_arrival_rate(params),
         mean_repair_time=pipeline_time,
         unit_cost=params.depot_unit_cost,
         max_stock_level=max_stock_level,
@@ -615,15 +618,43 @@ def _depot_lru_columns(
     return backorder_columns(poisson, raised_precision=raised_precision), "poisson"
 
 
+def _poisson_pipeline(name: str, arrival_rate: float, pipeline_time: float, stop: int) -> tuple[float, float, int]:
+    """A Poisson pipeline, or an empty one where its time is not positive,
+    with a table of `stop` rows, as `logistics_optim.tails` takes it."""
+    mean = arrival_rate * pipeline_time if pipeline_time > 0 else 0.0
+    check_finite_product(name, mean)
+    return mean, 0.0, stop
+
+
+def _depot_backorders(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, solutions: Iterable[Mapping], *, raised_precision: bool
+) -> Iterator[np.ndarray]:
+    """EBO_00 by depot stock for each of Step 1's solutions in turn
+    (`depot_lru_table`), as many stocks as the rest of the cap pays for; in
+    doubles many solutions' together
+    (`logistics_optim.tails.grouped_backorders`)."""
+    workshop = workshop_input(params)
+    arguments = (
+        (float(solution["expected_backorders"]), lru_spares_within(workshop, _sru_cost(params, solution)))
+        for solution in solutions
+    )
+    if raised_precision:
+        for sru_ebo, top in arguments:
+            yield _depot_lru_columns(params, sru_ebo, top, raised_precision=True)[0]["expected_backorders"]
+        return
+    lam_00 = lru_arrival_rate(params)
+    pipelines = (
+        [_poisson_pipeline(DEPOT, lam_00, _depot_pipeline_time(params, sru_ebo), top + 1)] for sru_ebo, top in arguments
+    )
+    for (table,) in grouped_backorders(pipelines):
+        yield table.ebo
+
+
 def _depot_curve(
-    params: DepotMultiBaseSingleLRUMultiSRUInput, step: int, solution: Mapping, *, raised_precision: bool
+    params: DepotMultiBaseSingleLRUMultiSRUInput, step: int, solution: Mapping, depot_ebo: np.ndarray
 ) -> Curve:
     sru_cost = _sru_cost(params, solution)
     sru_ebo = float(solution["expected_backorders"])
-    depot, distribution = _depot_lru_columns(
-        params, sru_ebo, lru_spares_within(workshop_input(params), sru_cost), raised_precision=raised_precision
-    )
-    depot_ebo = depot["expected_backorders"]
     depot_stock = np.arange(len(depot_ebo))
     return {
         DEPOT_STOCK: depot_stock,
@@ -633,7 +664,7 @@ def _depot_curve(
         "expected_backorders": lru_arrival_rate(params) * params.transport_time_depot_to_base + depot_ebo,
         "depot_expected_backorders": depot_ebo,
         "sru_expected_backorders": sru_ebo,
-        "depot_distribution": distribution,
+        "depot_distribution": "poisson" if _depot_pipeline_time(params, sru_ebo) > 0 else "empty",
     }
 
 
@@ -652,8 +683,10 @@ def _depot_curves(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precis
     check_computable(params, raised_precision=raised_precision)
     workshop = workshop_input(params)
     steps = sru_steps(workshop, sru_tables(workshop, raised_precision=raised_precision))
-    for step, solution in zip(steps.index.tolist(), steps.to_dict("records"), strict=True):
-        yield _depot_curve(params, step, solution, raised_precision=raised_precision)
+    solutions = steps.to_dict("records")
+    backorders = _depot_backorders(params, solutions, raised_precision=raised_precision)
+    for step, solution, depot_ebo in zip(steps.index.tolist(), solutions, backorders, strict=True):
+        yield _depot_curve(params, step, solution, depot_ebo)
 
 
 def depot_solutions(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -741,6 +774,47 @@ def _base_columns(
     return {base.base_name: own for base, own in zip(params.bases, columns, strict=True)}
 
 
+def _base_backorders(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, solutions: Iterable[Mapping], *, raised_precision: bool
+) -> Iterator[list[Backorders]]:
+    """For each of Step 2's solutions in turn, R and EBO of each base's
+    table (`base_tables`), in the bases' order, one row past what the budget
+    pays for at each base, so that the step crossing it can be taken; in
+    doubles many solutions' tables together
+    (`logistics_optim.tails.grouped_backorders`)."""
+    arguments = (
+        (
+            float(solution["depot_expected_backorders"]),
+            {name: level + 1 for name, level in base_spares_within(params, _bases_budget(params, solution)).items()},
+        )
+        for solution in solutions
+    )
+    if raised_precision:
+        for depot_ebo, levels in arguments:
+            columns = _base_columns(params, depot_ebo, levels, raised_precision=True)
+            yield [Backorders(own["shortage_prob"], own["expected_backorders"]) for own in columns.values()]
+        return
+    lam_00 = lru_arrival_rate(params)
+    # bases with the same arrival rate and price have the same pipeline and stock levels
+    distinct = {(base.arrival_rate, base.unit_cost): base for base in params.bases}
+    places = {key: place for place, key in enumerate(distinct)}
+    order = [places[base.arrival_rate, base.unit_cost] for base in params.bases]
+    pipelines = (
+        [
+            _poisson_pipeline(
+                base.base_name,
+                base.arrival_rate,
+                params.transport_time_depot_to_base + depot_ebo / lam_00,
+                levels[base.base_name] + 1,
+            )
+            for base in distinct.values()
+        ]
+        for depot_ebo, levels in arguments
+    )
+    for tables in grouped_backorders(pipelines):
+        yield [tables[place] for place in order]
+
+
 def base_distribution(
     params: DepotMultiBaseSingleLRUMultiSRUInput, base: Base, depot_ebo: float, number: type = float
 ) -> Distribution:
@@ -764,24 +838,23 @@ def base_curve(
     SRUs'), `expected_backorders` (5.6), the solution's
     `depot_expected_backorders`, `sru_expected_backorders` and
     `depot_distribution`, and `base_distribution` (`poisson` or `empty`)."""
-    return pd.DataFrame(_columns(_base_curve(params, depot_solution, raised_precision=raised_precision)))
+    (tables,) = _base_backorders(params, [depot_solution], raised_precision=raised_precision)
+    return pd.DataFrame(_columns(_base_curve(params, depot_solution, tables)))
 
 
 def _base_curve(
-    params: DepotMultiBaseSingleLRUMultiSRUInput, depot_solution: Mapping, *, raised_precision: bool
+    params: DepotMultiBaseSingleLRUMultiSRUInput, depot_solution: Mapping, tables: list[Backorders]
 ) -> Curve:
-    """`base_curve`'s computation, on arrays."""
+    """`base_curve`'s computation, on arrays, given the bases' R and EBO
+    (`_base_backorders`)."""
     depot_stock = int(depot_solution[DEPOT_STOCK])
     budget = _bases_budget(params, depot_solution)
-    # one row past what the budget pays for at each base, so that the step crossing it can be taken
-    levels = {name: level + 1 for name, level in base_spares_within(params, budget).items()}
     depot_ebo = float(depot_solution["depot_expected_backorders"])
-    tables = _base_columns(params, depot_ebo, levels, raised_precision=raised_precision).values()
     prices = [base.unit_cost for base in params.bases]
     allocation = marginal_allocation(
         prices,
-        [columns["shortage_prob"] for columns in tables],
-        [columns["expected_backorders"] for columns in tables],
+        [table.r for table in tables],
+        [table.ebo for table in tables],
         max(budget, min(prices)),
     )
     cost = _lru_cost(params, depot_stock, allocation.stock) + _sru_cost(params, depot_solution)
@@ -830,10 +903,9 @@ def _restricted_curves(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_p
     check_computable(params, raised_precision=raised_precision)
     step_2 = depot_solutions(params, raised_precision=raised_precision)
     efficient = step_2[step_2["efficient"]].sort_values(["sru_step", DEPOT_STOCK]).to_dict("records")
-    for _, solutions in groupby(efficient, key=itemgetter("sru_step")):
-        yield _least_at_each_cost(
-            _base_curve(params, solution, raised_precision=raised_precision) for solution in solutions
-        )
+    tables = _base_backorders(params, efficient, raised_precision=raised_precision)
+    for _, solutions in groupby(zip(efficient, tables, strict=True), key=lambda pair: pair[0]["sru_step"]):
+        yield _least_at_each_cost(_base_curve(params, solution, own) for solution, own in solutions)
 
 
 def analytic_efficient_curve(

@@ -337,8 +337,8 @@ again, Model 5's `postcheck` of it (`POSTCHECK_WORK` a family and
 `POSTCHECK_ROW_WORK` a row of its `table_rows`), and Model 2's
 `allocation_work` for the steps. The curves dominate. It computes what
 Model 5's `work` and `table_rows` compute for each family, so on the
-example it takes about 0.2 seconds in version 0.28.2, under half the run,
-and it raises where they raise. It does not read `number_of_systems`. A family's curve is
+example it takes about 0.05 seconds in version 0.28.4, under half the run
+of all three, and it raises where they raise. It does not read `number_of_systems`. A family's curve is
 bounded by its own cap, so one cheap family under a large `cost_cap` is
 bounded by its `max_item_cost`.
 
