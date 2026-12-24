@@ -50,7 +50,7 @@ of the run, which can be most of it); it then raises where `table_rows`
 raises. Model 11 runs Model 5's `work` and `table_rows` for each of its
 families, so its `work` does the same for each (about 0.05 seconds on its
 example in version 0.28.4, under half the run with its checks). There (`tests/test_work.py` checks it, with random inputs and
-inputs built to be slow) runs took up to about 6 microseconds per unit, a
+inputs built to be slow) runs took up to about 4 microseconds per unit, a
 unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model. Measured for version 0.28.4 (Model 1
@@ -79,11 +79,12 @@ are counted in full, and most are zeros, far past the pipelines. Measured for
 version 0.26.0, on a machine where a unit took
 about 1 to 1.5 microseconds (so these ratios are about twice what they
 would be at 2.5 microseconds a unit), it is about 2.3 to 6.2 times for
-Model 7 (measured again for 0.26.3 at raised precision with many base
-channels and no spares, on a busy machine: about 0.45 to 0.55 at 2.5
-microseconds a unit), about 1.5 to 16 times for Model 8 (the most with few
-slots empty on many subtypes at raised precision) and about 2 to 12 times
-for Model 9.
+Model 7 (at raised precision without spares, averages of 10 runs for
+version 0.29.0, at 2.5 microseconds a unit: about 0.59 to 0.80 with as many
+base channels as systems, 100 to 400 of each, and about 0.79 to 0.91 at
+1,000 systems with 100 to 150 base channels), about 1.5 to 16 times for
+Model 8 (the most with few slots empty on many subtypes at raised precision)
+and about 2 to 12 times for Model 9.
 It is `inf` for an input too
 large to count in a float, never NaN.
 
