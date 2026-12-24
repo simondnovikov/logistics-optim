@@ -23,6 +23,7 @@ rates. Every number is finite.
 | `cost_cap` | float, above 0 | The table covers every total number of spares up to the largest one costing at most this. |
 | `approximation` | `vari-metric` (default) or `metric` | The distribution taken for the number of units in a base's pipeline (see `base_tables`). |
 | `number_of_systems` | int above 0, optional | Fleet size across all bases, used only for the `availability` column and its target lookups. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether the table starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
 
 ## Raw input (`raw_schema.py`)
 
@@ -30,8 +31,8 @@ rates. Every number is finite.
 sheets:
 
 - `items` — exactly one `ItemRawInput` row: `item_name`, `unit_cost`,
-  `mean_repair_time`, `mean_repair_time_unit` and `quantity_per_system`,
-  the same columns as Models 1 and 2 have on their `items` sheet.
+  `mean_repair_time`, `mean_repair_time_unit`, `quantity_per_system` and
+  `start_at_pipeline_mean`, the same columns as Models 1 and 2 have on their `items` sheet.
 - `bases` — one `BaseRawInput` row per base: `base_name`, and the base's
   arrival rate in any of Model 1's four ways, with Model 1's column names,
   units and meaning (`INPUT_PATHS` is Model 1's). `number_of_systems` here
@@ -55,6 +56,7 @@ blank.
 | `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
+| `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect arrivals at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
@@ -293,6 +295,26 @@ efficient row.
 
 ## Range, precision and checks
 
+With `start_at_pipeline_mean` on, the depot starts at the mean number of units
+on their way to it or in repair there, the bases' arrival rates added up times
+the transport and repair times, and each base at the mean number on their way
+to it from the depot, its own arrival rate times that transport time, each
+rounded down. A base's wait for a unit the depot is short of is not in its
+mean.
+
+That stock is bought: `cumulative_cost` counts it in every row, and so do the
+limits on the cost. At every total stock from there on, the row is the best
+split with no less at any place. Solutions with less stock at any place are
+not listed, and one of them may meet a target for less: where the first row
+already meets one, `logistics_optim.pipeline_start.restart_below_start` gives
+the input to compute the table again from without the option. Nothing checks a
+target met only further down.
+
+Where the start costs `cost_cap` or more, the table starts as with the option
+off. `precompute` then records a `warning` naming the limit, and otherwise an
+`info` check with the number of spares bought for the start and their cost.
+`table_rows` and `work` count from the start.
+
 With a `quantity_per_system` above 1 the installed units are one pooled
 item: each base's arrival rate, as given, is that of all its units, and a
 backorder is a unit missing from any system there. `availability` is still
@@ -356,11 +378,12 @@ Raises the `ValueError` above. `analytic_efficient_curve`,
 ### `precompute(raw, params, *, raised_precision=False)`
 
 Records the bases' input path checks (Model 1's, under the base's name)
-when `raw` has them, and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`); one `info` check
+when `raw` has them, and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`); the
+checks of the start at the pipelines' means; one `info` check
 saying the computation runs in doubles, with the largest pipeline mean, or,
 when asked, in decimal; and an `info` check naming the
 approximation. The arithmetic's part is `precision_checks(means, *,
-raised_precision)` (`logistics_optim.precision.pipeline_precision_checks`
+raised_precision, started=False)` (`logistics_optim.precision.pipeline_precision_checks`
 worded for these tables), which takes any pipelines' largest means, so that
 Model 6 adds its pooled system's.
 
@@ -393,7 +416,8 @@ reading the bases' expected backorders from the column `backorders`;
 
 ### `table_rows(params, *, raised_precision=False)`
 
-One more than `max_total_stock`, computed without the table.
+One more than `max_total_stock` (of what is bought above the start of
+`start_at_pipeline_mean`), computed without the table.
 
 ### `work(params, *, raised_precision=False, least_stocks=None)`
 

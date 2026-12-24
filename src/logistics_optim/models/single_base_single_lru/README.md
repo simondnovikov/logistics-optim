@@ -16,6 +16,7 @@ use the schemas and what each function computes.
 | `max_stock_level` | int, at least 0 | How far to tabulate the stock level `s`. |
 | `item_name` | text, default `item` | Label for the LRU in tables and plots. |
 | `number_of_systems` | int above 0, optional | Fleet size — not used by the other columns, only for the `availability` column and its target lookups below. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether the table starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
 
 ## Raw input (`raw_schema.py`)
 
@@ -42,6 +43,7 @@ one sheet, `items`, with a single row. A time unit is one of `hour`,
 | `items` | `unit_cost` | Cost per spare unit (required). | cost |
 | `items` | `item_name` | Label used in output tables and plots; `item` when blank. | — |
 | `items` | `max_stock_level` | Tabulation horizon; when blank, `resolve()` picks it from the resolved arrival rate and repair time. | stock level |
+| `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 
 `SingleBaseSingleLRURawInput.INPUT_PATHS` lists the alternative column
 sets that can supply `arrival_rate`:
@@ -88,7 +90,8 @@ product. `ValueError` when that product is not a finite number.
 
 Builds a table of backorder metrics (`p`, `shortage_prob`,
 `no_shortage_prob`, `expected_backorders`, `backorder_variance`, cost) for
-`s = 0..max_stock_level`, one row per stock level. Because each row `s`
+`s = 0..max_stock_level`, one row per stock level (from the start of
+`start_at_pipeline_mean`, where it is on: see the range below). Because each row `s`
 differs from row `s-1` by exactly one purchased unit, this table also *is*
 the purchase order/cumulative-cost table.
 
@@ -120,8 +123,8 @@ needs (`logistics_optim.poisson.poisson_probabilities_beyond`,
 above `1 - expected_backorders / number_of_systems` where the pipeline can
 hold more units than there are systems (at `lambda * T = 3`, N = 2: 0.124
 against -0.50 at s = 0, 0.535 against 0.376 at s = 2); at `lambda * T =
-20`, N = 40 the two differ by about 1e-6 with no stock. The table still has
-`max_stock_level + 1` rows. Without `number_of_systems` the column is left
+20`, N = 40 the two differ by about 1e-6 with no stock. The table has no
+more rows for it. Without `number_of_systems` the column is left
 out. Its range and precision, and `raised_precision` and
 `decimal_values`, are under "Range, precision and checks" below.
 
@@ -162,6 +165,22 @@ step of its allocation). `ValueError` for a table without `availability`
 or a target no row reaches.
 
 ## Range, precision and checks
+
+With `start_at_pipeline_mean` on, the table starts at the mean number of units
+in repair, the arrival rate times the repair time, rounded down.
+
+That stock is bought: `cumulative_cost` counts it in every row. The rows from
+there on are those of the table without the option, the index, the stock
+level, included. Solutions with less stock at any place are not listed, and
+one of them may meet a target for less: where the first row already meets one,
+`logistics_optim.pipeline_start.restart_below_start` gives the input to
+compute the table again from without the option. Nothing checks a target met
+only further down.
+
+Where the start is above `max_stock_level`, the table starts at 0 as with the
+option off. `precompute` then records a `warning` naming the limit, and
+otherwise an `info` check with the number of spares bought for the start and
+their cost. `table_rows` and `work` count from the start.
 
 With a `quantity_per_system` above 1 the installed units are one pooled
 item: the arrival rate, as given, is that of all of them, and a backorder
@@ -272,7 +291,8 @@ Whether `backorder_table` runs in decimal arithmetic: only when
 
 ### `precompute(raw, params, *, raised_precision=False, decimal_values=False)`
 
-The raw input's `path_checks()` when `raw` has them, then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), then one `info`
+The raw input's `path_checks()` when `raw` has them, then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), the checks of the start at the
+pipeline's mean, then one `info`
 `Check`: which arithmetic the table is computed in, doubles naming the
 product and that every row is computed from its definitions, or decimals
 when raised precision was asked for. A decimal decision says the results
@@ -302,8 +322,8 @@ them.
 
 ### `table_rows(params, *, raised_precision=False)`
 
-The number of rows `backorder_table` will have (`max_stock_level + 1`),
-without computing it.
+The number of rows `backorder_table` will have (`max_stock_level + 1`,
+less the stock levels below its first), without computing it.
 
 ### `work(params, *, raised_precision=False)`
 

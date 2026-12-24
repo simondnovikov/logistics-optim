@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...names import check_finite_spares, check_unique
+from ...pipeline_start import START_DESCRIPTION
 from ..depot_multi_base_single_lru.schema import (
     DEPOT,
     Base,
@@ -44,6 +45,7 @@ class DepotMultiBaseSingleLRULateralInput(BaseModel):
             "availability = 1 - expected backorders / number_of_systems."
         ),
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @field_validator("bases")
     @classmethod
@@ -74,4 +76,5 @@ class DepotMultiBaseSingleLRULateralInput(BaseModel):
             cost_cap=self.cost_cap,
             approximation="vari-metric",
             number_of_systems=self.number_of_systems,
+            start_at_pipeline_mean=self.start_at_pipeline_mean,
         )

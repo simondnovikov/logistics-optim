@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...names import check_finite_spares, check_unique
+from ...pipeline_start import START_DESCRIPTION
 from ..depot_multi_base_single_lru.schema import DEPOT
 from ..depot_multi_base_single_lru.schema import Base as _Model3Base
 from ..single_base_single_lru_multi_sru.schema import SRU
@@ -50,6 +51,7 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
             "for the backorders B, read by availability-target lookups."
         ),
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @field_validator("bases")
     @classmethod

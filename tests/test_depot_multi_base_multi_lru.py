@@ -995,6 +995,40 @@ def test_plots_name_every_lru_and_place():
     assert labels == [f"{name}_{place}" for name in ("pump", "radar") for place in PLACES]
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_the_pipelines_means_the_curve_is_that_of_the_same_stock_on_hand_and_paid_for(raised_precision):
+    # the pump's pipelines are 3.2, 2.5 and 1.5 units, the radar's 1.8, 1 and 2, and some of the pump is on hand
+    off = small(transport_time_depot_to_base=5.0, cost_cap=30.0)
+    pump, radar = (item.model_copy(update={"max_stock_level": 12}) for item in off.items)
+    pump = pump.model_copy(update={"base_stocks": [BaseStock(base_name="n", stock_on_hand=4)], "depot_stock_on_hand": 1})
+    off = off.model_copy(update={"items": [pump, radar], "number_of_systems": 20})
+    on = off.model_copy(update={"items": [i.model_copy(update={"start_at_pipeline_mean": True}) for i in off.items]})
+    starts = {"pump": (3, 4, 1), "radar": (1, 1, 2)}
+    cost = (2 + 1) * 1.0 + 4 * 1.7
+    held = [
+        item.model_copy(
+            update={
+                "depot_stock_on_hand": starts[item.item_name][0],
+                "base_stocks": [
+                    BaseStock(base_name=base, stock_on_hand=stock)
+                    for base, stock in zip(("n", "s"), starts[item.item_name][1:], strict=True)
+                ],
+            }
+        )
+        for item in off.items
+    ]
+
+    table = analytic_total_efficient_curve(on, raised_precision=raised_precision)
+
+    expected = analytic_total_efficient_curve(
+        off.model_copy(update={"items": held, "cost_cap": 30.0 - cost}), raised_precision=raised_precision
+    )
+    pd.testing.assert_frame_equal(
+        table, expected.assign(cumulative_cost=expected["cumulative_cost"] + cost), check_exact=True
+    )
+    assert {name: stocks_at(table.iloc[0], name) for name in starts} == starts and len(table) > 5
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> each LRU's curve and the total
     one -> outputs, written to real files for hand inspection."""

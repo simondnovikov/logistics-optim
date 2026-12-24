@@ -343,6 +343,11 @@ def test_each_step_buys_the_spare_with_the_largest_greedy_benefit_per_cost():
     params = small()
     tables = item_tables(params)
     table = shopping_list(tables, params.number_of_systems, params.cost_cap)
+
+    assert_every_step_is_the_greedy_one(params, tables, table)
+
+
+def assert_every_step_is_the_greedy_one(params, tables: dict[str, pd.DataFrame], table: pd.DataFrame) -> None:
     names = list(tables)
     for step in range(1, len(table)):
         before = {name: int(table.loc[step - 1, f"stock_level_{name}"]) for name in names}
@@ -1254,6 +1259,23 @@ def test_a_default_cost_cap_beyond_doubles_is_refused(change, refused):
     assert "is not a finite number" in message and message.endswith("give cost_cap, or a lower max_stock_level")
     assert "Input" not in message
     assert spec.resolve(spec.raw_input.model_validate(values | {"cost_cap": 1e6})).cost_cap == 1e6
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_the_pipelines_means_every_step_is_still_the_greedy_one(raised_precision):
+    params = small()
+    starts = {item.item_name: math.floor(sum(means_of(item, params).values())) for item in params.items}
+    on = params.model_copy(
+        update={"items": [item.model_copy(update={"start_at_pipeline_mean": True}) for item in params.items]}
+    )
+
+    table = analytic_shopping_list(on, raised_precision=raised_precision)
+
+    assert {name: int(table[f"stock_level_{name}"].iloc[0]) for name in starts} == starts
+    assert min(starts.values()) > 0
+    assert_every_step_is_the_greedy_one(params, item_tables(params), table)
+    costs = table["stock_level_a"] * 2.0 + table["stock_level_b"] * 1.0
+    assert table["cumulative_cost"].tolist() == costs.tolist() and costs.iloc[-1] <= params.cost_cap
 
 
 def test_end_to_end_pipeline_generates_inspectable_outputs():

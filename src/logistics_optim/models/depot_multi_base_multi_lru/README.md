@@ -33,8 +33,9 @@ rates. Every number is finite.
 | `max_stock_level` | int, at least 0 | The most spares of this LRU to consider, at the depot and the bases together, those on hand included. |
 | `depot_stock_on_hand` | int, at least 0, default 0 | Spares of this LRU already owned at the depot. |
 | `base_stocks` | list of `BaseStock`, default empty | The same at the bases: a `base_name`, one of the LRU's `bases` and in one row only, and its `stock_on_hand` (int, at least 0). A base not listed holds none. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether this LRU starts at the mean of each of its pipelines, rounded down, instead of at the stock on hand (see the range below). |
 
-The table starts at the stock on hand. An LRU's, at the depot and the bases
+The table starts at the stock on hand, unless `start_at_pipeline_mean` is on. An LRU's, at the depot and the bases
 together, is at most its `max_stock_level`; its property `stock_on_hand` is
 the stock at each place by name (`depot` and the bases).
 
@@ -84,6 +85,7 @@ blank.
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `max_stock_level` | The most spares of the LRU, at the depot and the bases together; when blank, see `resolve()`. | spares |
 | `items` | `depot_stock_on_hand` | Spares of the LRU already owned at the depot; 0 when blank. | spares |
+| `items` | `start_at_pipeline_mean` | TRUE to start this LRU at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
 | `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
@@ -225,7 +227,8 @@ owned is never moved: a stock falls only as far as that.
 
 ### `analytic_total_efficient_curve(params, *, raised_precision=False)`
 
-`total_efficient_curve` of the `item_curves`; this is `SPEC.core_table`.
+`total_efficient_curve` of the `item_curves`, from the stock on hand or, with
+`start_at_pipeline_mean`, the pipelines' means; this is `SPEC.core_table`.
 
 ### `basket_for_target(table, *, target_ebo=None, budget=None)`
 
@@ -238,6 +241,29 @@ availability reaches it. The steps minimize total expected backorders, not
 cost per availability, so another stock can reach a target for less.
 
 ## Range, precision and checks
+
+With `start_at_pipeline_mean` on, an LRU starts at the depot at the mean
+number of units on their way to it or in repair there, its arrival rates at
+the bases added up times the transport and repair times, and at each base at
+the mean number on their way there from the depot, its arrival rate there
+times that transport time, each rounded down. An item starts from its stock on
+hand at a place where that is more, and the items with the option off start
+there.
+
+That stock is bought: `cumulative_cost` counts it in every row, above the
+stock on hand, and so do the limits on the cost. From there the curve goes on
+as from the same stock on hand. Solutions with less stock at any place are not
+listed, and one of them may meet a target for less: where the first row
+already meets one, `logistics_optim.pipeline_start.restart_below_start` gives
+the input to compute the table again from without the option. Nothing checks a
+target met only further down.
+
+An LRU whose starts add up to more than its `max_stock_level` starts as with
+the option off. Where the others' starts together cost `cost_cap` or more,
+every item starts as with its option off. `precompute` records a `warning`
+naming each limit that a start is beyond, and, where some item does start at
+its means, an `info` check with the number of spares bought for the start and
+their cost. `table_rows` and `work` count from the start.
 
 The `availability` takes an LRU's backorders to be spread at random over
 the whole fleet, wherever the system is based, and independently of the
@@ -273,7 +299,7 @@ anything is computed.
 
 Records the LRUs' `path_checks()` and the `quantity_per_system` warnings
 when `raw` is given; with stock on hand, Model 2's `stock_on_hand_checks`;
-one `info` check naming the LRUs whose
+the checks of the start at the pipelines' means; one `info` check naming the LRUs whose
 `max_stock_level` ends their curve where `cost_cap` alone would buy more;
 the arithmetic, with the largest pipeline mean (that of nothing on hand,
 and worded so where there is some); and the approximation.
@@ -292,7 +318,7 @@ the table did.
 ### `table_rows(params, *, raised_precision=False)`
 
 The most rows the table can have: step 0, and one for every spare above the
-stock on hand within `most_spares` and `cost_cap` (Model 2's `allocation_steps`). A segment of
+stock it starts from within `most_spares` and `cost_cap` (Model 2's `allocation_steps`). A segment of
 several units makes it fewer.
 
 ### `work(params, *, raised_precision=False)`

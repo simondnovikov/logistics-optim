@@ -33,6 +33,7 @@ from logistics_optim.input_paths import (
     complete_paths,
 )
 from logistics_optim.names import default_cost_cap, refuse_repeated, repeated
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days, per_day
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -112,6 +113,7 @@ class ItemRawInput(BaseModel):
     stock_on_hand: int = Field(
         default=0, ge=0, description="Spares already owned; the shopping list starts from them and buys more."
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @model_validator(mode="after")
     def _check(self) -> ItemRawInput:
@@ -330,6 +332,7 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
                 "unit_cost": item.unit_cost,
                 "max_stock_level": max_stock_level,
                 "stock_on_hand": item.stock_on_hand,
+                "start_at_pipeline_mean": item.start_at_pipeline_mean,
                 "demand_per_flying_hour": per_flying_hour(item, raw.sheets()),
             }
         )

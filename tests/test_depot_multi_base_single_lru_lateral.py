@@ -441,6 +441,29 @@ def test_plots_return_figures():
     assert plot_stock_levels_by_location(table).axes
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_the_pipelines_means_no_split_with_no_less_anywhere_has_fewer_backorders(raised_precision):
+    # 3.2 units on their way to the depot or in repair, 2 and 1.2 on their way to the bases
+    params = small(cost_cap=11.0).model_copy(update={"transport_time_depot_to_base": 4.0})
+
+    table = analytic_lateral_curve(
+        params.model_copy(update={"start_at_pipeline_mean": True}), raised_precision=raised_precision
+    )
+
+    assert table.index.tolist() == list(range(6, 12)) == table["cumulative_cost"].tolist()
+    assert table[["stock_level_depot", "stock_level_a", "stock_level_b"]].iloc[0].tolist() == [3, 2, 1]
+    for total, row in table.iterrows():
+        splits = {
+            (depot, s): split_expected_backorders(params, depot, {"a": s, "b": total - depot - s})
+            for depot in range(3, total - 2)
+            for s in range(2, total - depot)
+        }
+        own = splits[int(row["stock_level_depot"]), int(row["stock_level_a"])]
+        for column in ("expected_backorders", "expected_backorders_without_laterals", "expected_backorders_pooled"):
+            assert row[column] == pytest.approx(own[column], rel=1e-9)
+        assert row["expected_backorders"] <= min(split["expected_backorders"] for split in splits.values()) * (1 + 1e-9)
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> Model 3's curve, the pooled
     system and the interpolation -> outputs, written to real files for hand

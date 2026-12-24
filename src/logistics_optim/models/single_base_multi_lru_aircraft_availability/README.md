@@ -28,6 +28,7 @@ All times in days. Every number is finite.
 | `unit_cost` | float, above 0 | Cost of one spare. |
 | `max_stock_level` | int, at least 0 | How far its table goes. |
 | `stock_on_hand` | int, at least 0, default 0, at most `max_stock_level` | The spares already owned, where the shopping list starts. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether this item starts at the mean of each of its pipelines, rounded down, instead of at the stock on hand (see the range below). |
 | `demand_per_flying_hour` | bool, default `False` | Whether its removals come with flying hours. Only such an item's backorders are spread over the subtypes by the hours they fly (`use_factors`); any other item's by its installed units alone. |
 
 `Subtype`:
@@ -80,6 +81,7 @@ four sheets: `items`, `subtypes`, `applications` (may be empty) and
 | `items` | `unit_cost` | Cost per spare unit (required). | cost |
 | `items` | `max_stock_level` | Tabulation horizon; Model 1's horizon (at least `stock_on_hand`) when blank. | stock level |
 | `items` | `stock_on_hand` | Spares already owned; the shopping list starts from them; 0 when blank. | units |
+| `items` | `start_at_pipeline_mean` | TRUE to start this item at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `subtypes` | `subtype_name` | Label of the subtype (required). | — |
 | `subtypes` | `number_of_systems` | Aircraft of this subtype (required). | aircraft |
 | `subtypes` | `utilization_per_system` | Flying hours per aircraft, given for every subtype or none. | hours per `utilization_time_unit` |
@@ -204,12 +206,14 @@ one computed table (Model 1's `backorder_tables`).
 
 ### `starting_backorders(params, *, raised_precision=False)`
 
-The items' expected backorders at their stock on hand.
+The items' expected backorders at their `stock_on_hand`.
 
 ### `check_slots(params, backorders, *, installed=None, factors=None)`
 
 The refusal (`ValueError`) where the component availability would not be a
-probability at the stock on hand of some item on some subtype (see below).
+probability at the stock some item starts from, on some subtype (see below).
+Where such an item's start at its pipeline's mean was not made, the message
+says which limit has no room for it.
 
 ### `component_tables(params, item_tables, *, factors=None)`
 
@@ -251,7 +255,8 @@ returns doubles.
 ### `analytic_shopping_list(params, *, raised_precision=False)`
 
 The model's core table: `shopping_list(component_tables(params,
-item_tables(params)), params.cost_cap)`.
+item_tables(params)), params.cost_cap)`, from the stock on hand or, with
+`start_at_pipeline_mean`, the pipelines' means.
 
 ### `basket_for_availability_targets(table, availability_targets)`
 
@@ -262,14 +267,37 @@ list buys by availability per dollar, so this is the cheapest of its steps.
 
 ## Range, precision and checks
 
-- **Refused (serious).** Where an item's expected backorders at its stock
-  on hand, times its use factor on a subtype, exceed its installed units,
+With `start_at_pipeline_mean` on, an item starts at the mean number of its
+units in repair, its arrival rate times its repair time, rounded down. An item
+starts from its stock on hand at a place where that is more, and the items
+with the option off start there.
+
+That stock is bought: `cumulative_cost` counts it in every row, above the
+stock on hand, and so do the limits on the cost. From there the list goes on
+as from the same stock on hand. An input refused at its stock on hand (below)
+runs where the start leaves no more backorders than slots; the input to
+restart with is then the refused one, and the table there is is the one to
+keep. Solutions with less stock at any place are not listed, and one of them
+may meet a target for less: where the first row already meets one,
+`logistics_optim.pipeline_start.restart_below_start` gives the input to
+compute the table again from without the option. Nothing checks a target met
+only further down.
+
+An item whose start is above its `max_stock_level` starts as with the option
+off. Where the others' starts together cost `cost_cap` or more, every item
+starts as with its option off. `precompute` records a `warning` naming each
+limit that a start is beyond, and, where some item does start at its means, an
+`info` check with the number of spares bought for the start and their cost.
+`table_rows` and `work` count from the start.
+
+- **Refused (serious).** Where an item's expected backorders at the stock
+  it starts from, times its use factor on a subtype, exceed its installed units,
   the component availability (equation (2.4)) is not a probability there, and the model is
   not computed: `precompute` and `analytic_shopping_list` raise
   `ValueError` naming the item and subtype. It needs a repair pipeline
   larger than the installed units (or, with use factors, than those on a
-  subtype flying more than the average). A `stock_on_hand` that brings
-  it down lets the model run. Model 1's own range applies to each item's
+  subtype flying more than the average). A `stock_on_hand` or a
+  `start_at_pipeline_mean` that brings it down lets the model run. Model 1's own range applies to each item's
   table.
 - **Use factors out of the range of doubles (mild).** The use factors
   are computed in `Decimal`. Where one would round to 0, a subnormal or
@@ -325,9 +353,9 @@ The use factors that do not round to a normal, finite, positive double.
 ### `precompute(raw, params, *, raised_precision=False)`
 
 Records the items' input paths (when `raw` has them), Model 1's precision
-decision per item, which items' use factors follow flying hours (and their
+decision per item, the start at the pipelines' means, which items' use factors follow flying hours (and their
 range), and the arithmetic of the list. It warns about an item whose
-availability is 0 at its stock on hand (the aircraft availability then
+availability is 0 at the stock it starts from (the aircraft availability then
 starts at 0, and that item's first units that give it an availability above
 0 are bought first whatever they cost, unless `cost_cap` ends the list
 first) and about an item with no stock to buy (`max_stock_level` equal to
@@ -352,7 +380,7 @@ nothing was found, and another lists the items bought in groups.
 
 ### `table_rows(params, *, raised_precision=False)`
 
-At most one step per unit between stock on hand and `max_stock_level`, and
+At most one step per unit between the stock it starts from and `max_stock_level`, and
 at most Model 2's `allocation_steps` under `cost_cap` (a step buys at least
 one unit), plus step 0.
 

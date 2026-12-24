@@ -1,5 +1,7 @@
 from pydantic import BaseModel, ConfigDict, Field
 
+from ...pipeline_start import START_DESCRIPTION
+
 
 class SingleBaseSingleLRUInput(BaseModel):
     """Inputs for Model 1: one base, one repairable line-replaceable unit.
@@ -37,3 +39,4 @@ class SingleBaseSingleLRUInput(BaseModel):
             "number_of_systems, read by availability-target lookups."
         ),
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)

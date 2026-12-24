@@ -3,6 +3,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...names import check_unique, check_within_horizon
+from ...pipeline_start import START_DESCRIPTION
 
 
 class LRUItem(BaseModel):
@@ -25,6 +26,7 @@ class LRUItem(BaseModel):
         description="Highest stock level to tabulate this item's quotients up to.",
     )
     stock_on_hand: int = Field(default=0, ge=0, description="Spares already owned; the table starts there.")
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @model_validator(mode="after")
     def _starts_within_its_table(self) -> LRUItem:

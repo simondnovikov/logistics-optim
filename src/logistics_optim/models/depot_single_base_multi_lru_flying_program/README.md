@@ -40,6 +40,7 @@ Every number is finite.
 | `order_and_ship_time` | int, at least 0 | From the base's order to the depot's unit arriving at the base; a whole number of days, 0 allowed. |
 | `depot_repair_time` | int, at least 0 | Including the transport of the defect unit to the depot; a whole number of days, 0 allowed. |
 | `max_stock_level` | int, at least 0 | The highest total stock, depot and base together, the item is tabulated up to. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether this item starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
 
 ## Raw input (`raw_schema.py`)
 
@@ -87,6 +88,7 @@ blank.
 | `items` | `depot_repair_time` | Repair time at the depot, including the transport of the defect unit there (required). | `depot_repair_time_unit` |
 | `items` | `depot_repair_time_unit` | Its time unit. | time unit |
 | `items` | `max_stock_level` | Highest total stock (depot and base) to tabulate; when blank, see `resolve()`. | stock level |
+| `items` | `start_at_pipeline_mean` | TRUE to start this item at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `flying_program` | `from_day` | First day of the period; the period from day 0 also covers every day before it (required). | day |
 | `flying_program` | `flying_hours_per_day` | The whole fleet's flying hours on each day from `from_day` until the next period (required). | flying hours a day |
 | `settings` | `evaluation_day` | The day at whose end backorders and availability are computed (day 0: peacetime; required). | day |
@@ -222,12 +224,13 @@ Names those columns, for `number_of_systems` n.
 `quantity_per_system` and `max_stock_level` share one table, computed once,
 each with its own name and price.
 
-### `shopping_list(item_tables, number_of_systems, cost_cap)`
+### `shopping_list(item_tables, number_of_systems, cost_cap, *, least_stocks=None)`
 
 The core algorithm, the source's greedy heuristic for the expected number
 of systems down. It takes per-item tables in `item_table`'s shape (in
 doubles or `Decimal`s), not the schema, so it runs on tables computed any
-other way (simulated ones). From no spares it buys one spare at a time, of
+other way (simulated ones). From no spares, or `least_stocks`, a stock by
+item name (0 for an item it leaves out), whose cost it does not count, it buys one spare at a time, of
 the item with the largest benefit per unit cost; the benefit of item j is
 the sum over D = 0..N of the current probability of at most D systems down
 times the change in item j's `log_confidence_<D>` from its next spare. The
@@ -275,7 +278,8 @@ that values near full availability keep their digits.
 
 ### `analytic_shopping_list(params, *, raised_precision=False)`
 
-`shopping_list(item_tables(params), ...)`; this is `SPEC.core_table`.
+`shopping_list(item_tables(params), ...)`, with `start_at_pipeline_mean` from
+the pipelines' means, whose cost is added; this is `SPEC.core_table`.
 
 ### `basket_for_availability_targets(table, availability_targets)`
 
@@ -285,6 +289,27 @@ Model 1's lookup on the `availability` column: for each target, the first
 target.
 
 ## Range, precision and checks
+
+With `start_at_pipeline_mean` on, an item starts at the mean number of its
+units in base repair, in order and ship and in depot repair on the evaluation
+day, the three pipeline means of `precompute`'s record added up, rounded down.
+That is its total stock, which its table splits between the depot and the
+base. The items with the option off start at none.
+
+That stock is bought: `cumulative_cost` counts it in every row, and so do the
+limits on the cost. From there each step is the heuristic's, with the item
+tables' values at those stocks. Solutions with less stock at any place are not
+listed, and one of them may meet a target for less: where the first row
+already meets one, `logistics_optim.pipeline_start.restart_below_start` gives
+the input to compute the table again from without the option. Nothing checks a
+target met only further down.
+
+An item whose start is above its `max_stock_level` starts as with the option
+off. Where the others' starts together cost `cost_cap` or more, every item
+starts as with its option off. `precompute` records a `warning` naming each
+limit that a start is beyond, and, where some item does start at its means, an
+`info` check with the number of spares bought for the start and their cost.
+`table_rows` and `work` count from the start.
 
 - In doubles every row of every table is summed from its definition
   (`logistics_optim.tails`), which keeps its relative precision at any
@@ -334,7 +359,8 @@ Raises the `ValueError` above, naming the item.
 Records, per item, the failure-rate path checks (when `raw` has them), the
 three pipeline means on the evaluation day, and an `info` check saying its
 tables are computed in doubles, with its largest mean, or, when asked, in
-decimal; then an `info` check naming the approximation.
+decimal; then the checks of the start at the pipelines' means and an `info`
+check naming the approximation.
 
 ### `postcheck(params, table, *, raised_precision=False)`
 
@@ -403,7 +429,7 @@ double and stored as 0 although `scaled_marginal_value` is not 0.
 ### `table_rows(params, *, raised_precision=False)`
 
 Model 2's `allocation_rows`: one row per spare, at most every item's
-`max_stock_level` and what the cost cap allows.
+`max_stock_level` and what the cost cap allows, above the stock it starts from.
 
 ### `work(params, *, raised_precision=False)`
 

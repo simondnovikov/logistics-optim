@@ -681,6 +681,25 @@ def test_resolve_auto_computes_max_stock_level_when_omitted():
     assert resolved.max_stock_level > lam_t
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+@pytest.mark.parametrize("fleet", [None, 4, 60])
+@pytest.mark.parametrize("arrival_rate", [0.09, 0.9, 1.25, 1.299, 12.0])
+def test_from_the_pipelines_mean_on_the_rows_are_those_without_the_option(arrival_rate, fleet, raised_precision):
+    off = SingleBaseSingleLRUInput(
+        arrival_rate=arrival_rate, mean_repair_time=10.0, unit_cost=3.7, max_stock_level=140, number_of_systems=fleet
+    )
+    on = off.model_copy(update={"start_at_pipeline_mean": True})
+    first = math.floor(arrival_rate * 10.0)
+
+    table = backorder_table(on, raised_precision=raised_precision)
+
+    assert table.index[0] == first and table.index[-1] == 140
+    pd.testing.assert_frame_equal(
+        table, backorder_table(off, raised_precision=raised_precision).loc[first:], check_exact=True
+    )
+    assert table_rows(on) == len(table)
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: run the full raw -> resolve -> compute -> output
     pipeline and write real files under tests/e2e_output/ for hand

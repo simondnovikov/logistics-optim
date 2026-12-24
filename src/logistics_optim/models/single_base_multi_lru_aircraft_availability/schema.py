@@ -4,6 +4,8 @@ from collections import Counter
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ...pipeline_start import START_DESCRIPTION
+
 
 class Item(BaseModel):
     """One component (LRU): Model 1's fields, and the stock it starts from."""
@@ -18,6 +20,7 @@ class Item(BaseModel):
     stock_on_hand: int = Field(
         default=0, ge=0, description="Spares already owned; the list starts there."
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
     demand_per_flying_hour: bool = Field(
         default=False,
         description=(

@@ -42,6 +42,7 @@ from logistics_optim.models.single_base_multi_lru_aircraft_availability.schema i
     Subtype,
 )
 from logistics_optim.models.single_base_single_lru_multi_sru.schema import SRU
+from logistics_optim.pipeline_start import FIELD
 from logistics_optim.precision import decimal_context
 from logistics_optim.registry import get_model, list_models
 
@@ -918,6 +919,24 @@ def random_variants(name: str, p: BaseModel) -> list[Variant]:
     return variants
 
 
+def from_the_pipelines_means(params: BaseModel) -> BaseModel:
+    """`params` with `start_at_pipeline_mean` on for every item."""
+    on = {FIELD: True}
+    if FIELD in type(params).model_fields:
+        return params.model_copy(update=on)
+    return params.model_copy(update={"items": [item.model_copy(update=on) for item in params.items]})
+
+
+WITH_A_START = [spec.name for spec in list_models() if FIELD in set(spec.tabular.column_docs()["column"])]
+
+
+def started_variants(name: str, p: BaseModel) -> list[Variant]:
+    if name not in WITH_A_START:
+        return []
+    params = from_the_pipelines_means(p)
+    return [("from the pipelines' means", params, False), ("from the pipelines' means, raised precision", params, True)]
+
+
 # models whose `work` bounds their precompute and postcheck too, not only the core table
 CHECKS_IN_WORK = {MODEL_8, MODEL_10, MODEL_11}
 
@@ -945,7 +964,8 @@ def test_work_bounds_the_run_time(name):
     spec = get_model(name)
     example = spec.resolve(spec.example)
     above = []
-    for label, params, raised in [*VARIANTS[name](example), *random_variants(name, example)]:
+    variants = [*VARIANTS[name](example), *started_variants(name, example), *random_variants(name, example)]
+    for label, params, raised in variants:
         seconds = fastest_of_three(name, params, raised)
         work = spec.work(params, raised_precision=raised)
         if not label.startswith("random"):
@@ -957,6 +977,20 @@ def test_work_bounds_the_run_time(name):
         if seconds > C_MAX * work:
             above.append((label, seconds / work))
     assert not above
+
+
+@pytest.mark.parametrize("name", WITH_A_START)
+def test_a_start_at_the_pipelines_means_adds_no_work_and_no_rows(name):
+    spec = get_model(name)
+    example = spec.resolve(spec.example)
+    fewer = 0
+    for label, off, raised in VARIANTS[name](example):
+        on = from_the_pipelines_means(off)
+        rows, most = (spec.table_rows(params, raised_precision=raised) for params in (on, off))
+        assert rows <= most, label
+        assert spec.work(on, raised_precision=raised) <= spec.work(off, raised_precision=raised), label
+        fewer += rows < most
+    assert fewer
 
 
 @pytest.mark.parametrize("name", list(VARIANTS))

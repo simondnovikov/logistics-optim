@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...names import check_unique
+from ...pipeline_start import START_DESCRIPTION
 
 Approximation = Literal["vari-metric", "metric"]
 
@@ -32,6 +33,7 @@ class LRUItem(BaseModel):
         ge=0, description="Depot repair time in days, including the transport of the defect unit there (DRT)."
     )
     max_stock_level: int = Field(ge=0, description="Highest total stock (depot and base) to tabulate this item up to.")
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
 
 class FlyingPeriod(BaseModel):

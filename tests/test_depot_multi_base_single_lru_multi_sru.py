@@ -1027,6 +1027,29 @@ def test_plots_return_figures():
     assert labels == ["depot", "n", "s", "a", "b"]
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_the_pipelines_means_every_row_is_a_stock_with_no_less_anywhere_at_its_cost_and_backorders(raised_precision):
+    # 1.5 LRUs at the depot, 2.2 and 1.1 on their way to the bases, 1 of each SRU
+    params = small(to_base=2.2, cost_cap=12.0)
+    first = ((1, 1), 1, (2, 1))
+    above = {
+        stock: point
+        for stock, point in all_points(params).items()
+        if min(*(more := bought_above(stock, first))[0], more[1], *more[2]) >= 0
+    }
+
+    table = analytic_efficient_curve(
+        params.model_copy(update={"start_at_pipeline_mean": True}), raised_precision=raised_precision
+    )
+
+    stocks = [stock_of(row, params) for _, row in table.iterrows()]
+    assert stocks[0] == first and table["cumulative_cost"].iloc[0] == cost_of(params, first) == 7.0
+    assert len(set(stocks)) > 5
+    for stock, (_, row) in zip(stocks, table.iterrows(), strict=True):
+        cost, ebo = above[stock]
+        assert (row["cumulative_cost"], row["expected_backorders"]) == (cost, pytest.approx(ebo, rel=1e-9))
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> the SRU solutions (Step 1),
     the depot's curves and their hull (Step 2), the bases' allocation for

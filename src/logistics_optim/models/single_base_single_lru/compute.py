@@ -24,6 +24,7 @@ from ...availability import (
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
+from ...pipeline_start import ItemStart, PipelineStart, start_checks, starting_stocks
 from ...poisson import decimal_log_poisson, log_poisson, poisson_probabilities_beyond
 from ...precision import DECIMAL_DIGITS, DECIMALS_RESOLVE_UP_TO, decimal_context
 from ...tails import poisson_backorder_moments, poisson_levels_read, share_up
@@ -88,6 +89,30 @@ def check_computable(params: SingleBaseSingleLRUInput, *, raised_precision: bool
         )
 
 
+def _start(params: SingleBaseSingleLRUInput) -> PipelineStart:
+    name = params.item_name
+    return starting_stocks(
+        [
+            ItemStart(
+                name,
+                on=params.start_at_pipeline_mean,
+                means={name: params.arrival_rate * params.mean_repair_time},
+                unit_costs={name: params.unit_cost},
+                max_stock_level=params.max_stock_level,
+            )
+        ]
+    )
+
+
+def first_stock_level(params: SingleBaseSingleLRUInput) -> int:
+    """The stock level of the table's first row: 0, or with
+    `start_at_pipeline_mean` the pipeline's mean, rounded down, where that is
+    within `max_stock_level`."""
+    if not params.start_at_pipeline_mean:
+        return 0
+    return _start(params).stocks[params.item_name][params.item_name]
+
+
 def raised_precision_needed(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> bool:
     """Whether `backorder_table` runs in `DECIMAL_DIGITS`-digit arithmetic:
     only when asked. Doubles compute every row from the definitions, which
@@ -108,6 +133,7 @@ def precompute(
     return [
         *paths,
         *pooled,
+        *start_checks(_start(params), params.item_name),
         *_precision_checks(params, raised_precision=raised_precision, decimal_values=decimal_values),
     ]
 
@@ -157,7 +183,9 @@ def postcheck(
     if not findings:
         return [in_range_check(table, params.item_name)]
     lam_t = params.arrival_rate * params.mean_repair_time
-    beyond = f"read entries beyond stock level {default_max_stock_level(lam_t)} as zero, or lower max_stock_level"
+    beyond = f"read entries beyond stock level {default_max_stock_level(lam_t)} as zero"
+    if not _start(params).on:
+        beyond += ", or lower max_stock_level"
     if raised_precision_needed(params, raised_precision=raised_precision):
         decision = (
             "These entries lie below what the recursion resolves even in "
@@ -181,7 +209,7 @@ def postcheck(
 
 def table_rows(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> int:
     """Rows `backorder_table` will have, known without computing it."""
-    return params.max_stock_level + 1
+    return params.max_stock_level - first_stock_level(params) + 1
 
 
 # The unit of every model's `work` estimate is one row of this recursion in
@@ -220,16 +248,16 @@ def finite_or_inf(work: float) -> float:
     return math.inf if math.isnan(work) else work
 
 
-def table_work(rows: float, mean: float, *, in_decimal: bool) -> float:
-    """The work of one `backorder_table` of `rows` rows for a pipeline with
-    this mean, without `number_of_systems`: in doubles the stock levels
+def table_work(rows: float, mean: float, *, in_decimal: bool, first: float = 0.0) -> float:
+    """The work of one `backorder_table` up to `rows` rows for a pipeline with
+    this mean, in doubles those from stock level `first` on, without `number_of_systems`: in doubles the stock levels
     whose probabilities it sums (`logistics_optim.tails.poisson_levels_read`,
     `SUMMED_ROW_WORK`), in decimals its rows."""
     if in_decimal:
         return TABLE_WORK + rows * DECIMAL_TABLE_ROW_WORK
     if not math.isfinite(mean) or rows == math.inf:
         return math.inf
-    return TABLE_WORK + poisson_levels_read(mean, 0.0, rows) * SUMMED_ROW_WORK
+    return TABLE_WORK + poisson_levels_read(mean, first, rows) * SUMMED_ROW_WORK
 
 
 def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> float:
@@ -241,13 +269,15 @@ def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) ->
     (`logistics_optim.tails.poisson_levels_read`, `SUMMED_ROW_WORK`), its
     rows' and, with `number_of_systems` N, those of the levels N above
     them, and each row's availability (`AVAILABILITY_ROW_WORK`). In
-    decimals: its rows, and with N the recursion continued N stock levels
-    (`CONTINUED_ROW_WORK`) and each row's availability."""
+    decimals: the rows from stock level 0 on, where the recursion starts,
+    and with N the recursion continued N stock levels (`CONTINUED_ROW_WORK`)
+    and each row's availability."""
     in_decimal = raised_precision_needed(params, raised_precision=raised_precision)
-    rows = as_work(table_rows(params))
+    start = as_work(first_stock_level(params))
+    rows = as_work(params.max_stock_level + 1)
     fleet = params.number_of_systems
     lam_t = params.arrival_rate * params.mean_repair_time
-    table = table_work(rows, lam_t, in_decimal=in_decimal)
+    table = table_work(rows, lam_t, in_decimal=in_decimal, first=start)
     if not fleet or table == math.inf:
         return finite_or_inf(table)
     if in_decimal:
@@ -255,7 +285,7 @@ def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) ->
     else:
         first = max(rows, as_work(fleet))
         continued = poisson_levels_read(lam_t, first, first + rows) * SUMMED_ROW_WORK
-    return finite_or_inf(table + continued + rows * AVAILABILITY_ROW_WORK[in_decimal])
+    return finite_or_inf(table + continued + (rows - start) * AVAILABILITY_ROW_WORK[in_decimal])
 
 
 # the columns of a backorder table that its pipeline decides, by name, one
@@ -264,24 +294,26 @@ def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) ->
 Columns = dict[str, np.ndarray]
 
 
-def columns_table(columns: Columns, name: str, unit_cost: float) -> pd.DataFrame:
-    """The backorder table of the item `name` at `unit_cost` with these columns."""
-    rows = len(columns["p"])
+def columns_table(columns: Columns, name: str, unit_cost: float, first: int = 0) -> pd.DataFrame:
+    """The backorder table of the item `name` at `unit_cost` with these
+    columns, whose rows start at stock level `first`."""
+    levels = pd.RangeIndex(first, first + len(columns["p"]), name="stock_level")
     return pd.DataFrame(
         {
             "item": name,
             **columns,
             "unit_cost": unit_cost,
-            "cumulative_cost": unit_cost * np.arange(rows, dtype=float),
+            "cumulative_cost": unit_cost * np.arange(levels.start, levels.stop, dtype=float),
         },
-        index=pd.RangeIndex(rows, name="stock_level"),
+        index=levels,
     )
 
 
 def backorder_table(
     params: SingleBaseSingleLRUInput, *, raised_precision: bool = False, decimal_values: bool = False
 ) -> pd.DataFrame:
-    """Backorder/purchase table for stock levels s = 0..max_stock_level.
+    """Backorder/purchase table for stock levels s = 0..max_stock_level, or
+    from `first_stock_level` on: the same rows, without those before them.
 
     Row s is the state after s units are owned; buying the s-th unit is what
     moves the system from row s-1 to row s, so rows s >= 1 double as the
@@ -308,7 +340,7 @@ def backorder_table(
     above `DECIMALS_RESOLVE_UP_TO` (`check_computable`).
     """
     columns = backorder_columns(params, raised_precision=raised_precision, decimal_values=decimal_values)
-    return columns_table(columns, params.item_name, params.unit_cost)
+    return columns_table(columns, params.item_name, params.unit_cost, first_stock_level(params))
 
 
 def backorder_columns(
@@ -319,10 +351,10 @@ def backorder_columns(
     check_computable(params, raised_precision=raised_precision)
     lam_t = params.arrival_rate * params.mean_repair_time
     fleet = params.number_of_systems
-    s_max = params.max_stock_level
+    first, s_max = first_stock_level(params), params.max_stock_level
 
     if not raised_precision_needed(params, raised_precision=raised_precision):
-        return _double_columns(lam_t, s_max, fleet)
+        return _double_columns(lam_t, first, s_max, fleet)
     with localcontext(decimal_context()):
         lam_t = Decimal(lam_t)
         log_p = log_probabilities(lam_t, s_max)
@@ -341,14 +373,17 @@ def backorder_columns(
             down = systems_down_from_backorders(ebo, beyond, fleet)
             columns["availability"] = share_up_availability(pd.Series(down), fleet)
         columns["backorder_variance"] = vbo
-    return {name: np.array(column, dtype=object if decimal_values else float) for name, column in columns.items()}
+    dtype = object if decimal_values else float
+    # the recursions start at no stock, whatever the first row
+    return {name: np.array(column[first:], dtype=dtype) for name, column in columns.items()}
 
 
 def pipeline_key(params: SingleBaseSingleLRUInput) -> tuple:
     """What a backorder table's numbers depend on: two inputs with the same
     key have the same table but for `item`, `unit_cost` and
     `cumulative_cost` (`backorder_tables`)."""
-    return (params.arrival_rate * params.mean_repair_time, params.max_stock_level, params.number_of_systems)
+    mean = params.arrival_rate * params.mean_repair_time
+    return (mean, first_stock_level(params), params.max_stock_level, params.number_of_systems)
 
 
 def backorder_tables(
@@ -361,7 +396,8 @@ def backorder_tables(
     inputs = list(inputs)
     columns = shared_backorder_columns(inputs, raised_precision=raised_precision, decimal_values=decimal_values)
     return [
-        columns_table(own, params.item_name, params.unit_cost) for params, own in zip(inputs, columns, strict=True)
+        columns_table(own, params.item_name, params.unit_cost, first_stock_level(params))
+        for params, own in zip(inputs, columns, strict=True)
     ]
 
 
@@ -394,13 +430,13 @@ def tables_work(inputs: Iterable[SingleBaseSingleLRUInput], *, raised_precision:
     return finite_or_inf(tables + copies)
 
 
-def _double_columns(lam_t: float, s_max: int, fleet: int | None) -> Columns:
-    """The table's columns in doubles: P(X = s) from its logarithm
+def _double_columns(lam_t: float, first: int, s_max: int, fleet: int | None) -> Columns:
+    """The table's columns in doubles, from stock level `first` on: P(X = s) from its logarithm
     (`log_poisson`), R, EBO and VBO from their definitions
     (`logistics_optim.tails`), and with a
     fleet of N, EBO at the levels past the table that the availability
     reads, from the same definitions."""
-    moments = poisson_backorder_moments(lam_t, 0, s_max + 1)
+    moments = poisson_backorder_moments(lam_t, first, s_max + 1)
     columns = {
         "p": moments.p,
         "shortage_prob": moments.r,
@@ -408,7 +444,11 @@ def _double_columns(lam_t: float, s_max: int, fleet: int | None) -> Columns:
         "expected_backorders": moments.ebo,
     }
     if fleet:
-        beyond = poisson_backorder_moments(lam_t, max(s_max + 1, fleet), s_max + fleet + 1)
+        # from the same level whatever `first`, so that a row's last digits do not depend on it
+        from_level = max(s_max + 1, fleet)
+        beyond = poisson_backorder_moments(lam_t, from_level, s_max + fleet + 1)
+        unread = max(first + fleet - from_level, 0)
+        beyond = type(beyond)(*(column[unread:] for column in beyond))
         columns["availability"] = share_up(moments, beyond, fleet)
     return columns | {"backorder_variance": moments.vbo}
 

@@ -19,6 +19,14 @@ import pandas as pd
 
 from ...availability import decimal_expm1, decimal_log1p, log_component_availability
 from ...checks import Check, out_of_range
+from ...pipeline_start import (
+    ItemStart,
+    PipelineStart,
+    no_start,
+    pay_for_start,
+    start_checks,
+    starting_stocks,
+)
 from ...precision import DECIMAL_DIGITS, decimal_context, rounded_sum
 from ..single_base_multi_lru.compute import allocation_steps
 from ..single_base_single_lru.compute import (
@@ -46,6 +54,37 @@ def _as_model_1(item: Item, max_stock_level: int | None = None) -> SingleBaseSin
         max_stock_level=item.max_stock_level if max_stock_level is None else max_stock_level,
         item_name=item.item_name,
     )
+
+
+def pipeline_start(params: AircraftAvailabilityInput) -> PipelineStart:
+    """Where the list starts (`logistics_optim.pipeline_start`), by item name."""
+    if not any(item.start_at_pipeline_mean for item in params.items):
+        return no_start({item.item_name: {item.item_name: item.stock_on_hand} for item in params.items})
+    return starting_stocks(
+        [
+            ItemStart(
+                item.item_name,
+                on=item.start_at_pipeline_mean,
+                means={item.item_name: item.arrival_rate * item.mean_repair_time},
+                unit_costs={item.item_name: item.unit_cost},
+                held={item.item_name: item.stock_on_hand},
+                max_stock_level=item.max_stock_level,
+            )
+            for item in params.items
+        ],
+        params.cost_cap,
+    )
+
+
+def _from_start(params: AircraftAvailabilityInput, start: PipelineStart) -> AircraftAvailabilityInput:
+    """This input with the stock the list starts from as its stock on hand,
+    and `cost_cap` less what that stock costs."""
+    if not start.on:
+        return params
+    items = [
+        item.model_copy(update={"stock_on_hand": start.stocks[item.item_name][item.item_name]}) for item in params.items
+    ]
+    return params.model_copy(update={"items": items, "cost_cap": params.cost_cap - start.cost})
 
 
 def _exact_installed(params: AircraftAvailabilityInput) -> dict[str, Decimal]:
@@ -299,31 +338,39 @@ def check_slots(
 ) -> None:
     """`ValueError` where equation (2.4) is not a probability: an item
     whose use factor times expected backorders over installed units is
-    above 1 on some subtype at its stock on hand (`backorders`). Buying
-    stock only lowers it."""
+    above 1 on some subtype at the stock it starts from, its
+    `stock_on_hand` (`backorders`). Buying stock only lowers it."""
     in_decimal = isinstance(next(iter(backorders.values())), Decimal)
     installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
     factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
     stock = {item.item_name: item.stock_on_hand for item in params.items}
-    problems = []
+    problems, refused = [], set()
     with localcontext(decimal_context()):
         for a in params.applications:
             name = a.item_name
             share = factors[name, a.subtype_name] * backorders[name] / installed[name]
             if share > 1:
+                refused.add(name)
                 problems.append(
                     f"{name} on {a.subtype_name}: at stock level {stock[name]}, U * EBO / T = {_text(share)} "
                     f"(use factor {_text(factors[name, a.subtype_name])}, {_text(backorders[name])} expected "
                     f"backorders, {_text(installed[name])} installed units)"
                 )
     if problems:
+        off = any(item.item_name in refused and not item.start_at_pipeline_mean for item in params.items)
+        start = pipeline_start(params)
+        on = {item.item_name for item in params.items if item.start_at_pipeline_mean}
+        # a start that a limit has no room for: its record is not returned with a refusal
+        not_made = " ".join(part for limit in start.beyond for part in limit) if refused & on - set(start.on) else ""
         raise ValueError(
             "The product formula (O'Malley, eq. 2.4) needs the probability that an installed slot waits for a spare, "
             "U * EBO / T, to be at most 1, and it is above 1 for: "
             + "; ".join(problems)
             + ". More units are expected to be waiting than the subtype's share of the installed units. Raise "
-            "stock_on_hand, if that stock is owned, until it is at most 1, or check the arrival rate, repair time, "
-            "qpa and application_share."
+            "stock_on_hand, if that stock is owned, until it is at most 1, "
+            + ("or start from a stock that is bought, with start_at_pipeline_mean, " if off else "")
+            + "or check the arrival rate, repair time, qpa and application_share."
+            + (f" start_at_pipeline_mean is on, but not every start is made. {not_made}" if not_made else "")
         )
 
 
@@ -503,10 +550,14 @@ def analytic_shopping_list(params: AircraftAvailabilityInput, *, raised_precisio
     """`shopping_list(component_tables(params, item_tables(params)),
     params.cost_cap)`, at raised precision if asked, or if a use factor, the fleet,
     a subtype's aircraft, a qpa or installed units are beyond the range of
-    doubles (`runs_in_decimal`)."""
+    doubles (`runs_in_decimal`). An item with `start_at_pipeline_mean` starts
+    from `pipeline_start`'s stock, which the costs and `cost_cap` count."""
+    start = pipeline_start(params)
+    params = _from_start(params, start)
     in_decimal, _, factors, _ = _arithmetic(params, raised_precision)
     tables = item_tables(params, raised_precision=in_decimal)
-    return shopping_list(component_tables(params, tables, factors=factors), params.cost_cap)
+    table = shopping_list(component_tables(params, tables, factors=factors), params.cost_cap)
+    return pay_for_start(table, start.cost)
 
 
 def basket_for_availability_targets(table: pd.DataFrame, availability_targets: list[float]) -> pd.DataFrame:
@@ -521,8 +572,9 @@ def basket_for_availability_targets(table: pd.DataFrame, availability_targets: l
 def table_rows(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_shopping_list` can have, known without
     computing it: step 0 and one row per step, at most one step per unit
-    above the stock on hand of every item and at most Model 2's
+    above the stock every item starts from and at most Model 2's
     `allocation_steps` under the cost cap (a step buys one unit or more)."""
+    params = _from_start(params, pipeline_start(params))
     levels = [item.max_stock_level - item.stock_on_hand for item in params.items]
     steps = allocation_steps([item.unit_cost for item in params.items], [as_work(level) for level in levels], params.cost_cap)
     return min(sum(levels), math.floor(steps)) + 1 if math.isfinite(steps) else sum(levels) + 1
@@ -568,7 +620,8 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     again, each item's Model 1 postcheck, each application's use factor,
     slots and postcheck, and the passes over the subtypes, so that it bounds
     the three together. At the precision the run uses
-    (`runs_in_decimal`)."""
+    (`runs_in_decimal`), and from the stock the list starts from."""
+    params = _from_start(params, pipeline_start(params))
     applications: dict[str, int] = defaultdict(int)
     for a in params.applications:
         applications[a.item_name] += 1
@@ -607,13 +660,14 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
 
 def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's result will be computed, as a record: the items'
-    input paths, every item's Model 1 decision, the use factors and the
-    arithmetic of the list; a warning for an item with no availability at
-    its stock on hand or no stock to buy, and for use factors beyond the
-    range of doubles or a qpa or installed units beyond the largest double,
-    for which the run is computed at raised precision.
+    input paths, every item's Model 1 decision, the start at the pipelines'
+    means (`start_checks`), the use factors and the arithmetic of the list;
+    a warning for an item with no availability at the stock it starts from
+    or no stock to buy, and for use factors beyond the range of doubles or a
+    qpa or installed units beyond the largest double, for which the run is
+    computed at raised precision.
     `ValueError` if an item cannot be tabulated (Model 1's range) or
-    equation (2.4) is not a probability at its stock on hand
+    equation (2.4) is not a probability at the stock it starts from
     (`check_slots`)."""
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
@@ -637,6 +691,9 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             replace(check, finding=reason) if check.finding == "Raised precision was requested." else check
             for check in items
         ]
+    start = pipeline_start(params)
+    params = _from_start(params, start)
+    starts_at = "the stock it starts from" if start.on else "its stock on hand"
     backorders = starting_backorders(params, raised_precision=in_decimal)
     check_slots(params, backorders, installed=installed, factors=factors)
     starting = log_item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
@@ -644,7 +701,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         Check(
             "precompute",
             item.item_name,
-            f"{item.item_name} has no availability at its stock on hand (in the run's arithmetic, where a share of "
+            f"{item.item_name} has no availability at {starts_at} (in the run's arithmetic, where a share of "
             "slots empty close to 1 can round to 1): every aircraft carrying it is expected to "
             "miss a unit, so the aircraft availability is 0 "
             + ("until it is bought." if item.max_stock_level > item.stock_on_hand else "on every row of the list."),
@@ -662,10 +719,10 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         Check(
             "precompute",
             item.item_name,
-            f"{item.item_name} has no stock to buy: its max_stock_level is its stock_on_hand, "
-            f"{item.stock_on_hand}.",
-            "Its component availability stays at its stock on hand's in every step. Raise max_stock_level to let "
-            "the list buy it.",
+            f"{item.item_name} has no stock to buy: its max_stock_level is "
+            f"{starts_at if start.on else 'its stock_on_hand'}, {item.stock_on_hand}.",
+            f"Its component availability stays at {starts_at if start.on else 'its stock on hand'}'s in every step. "
+            "Raise max_stock_level to let the list buy it.",
             "warning",
         )
         for item in params.items
@@ -735,7 +792,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "The component availabilities, sort values and totals are computed in double precision.",
             "info",
         )
-    return [*paths, *items, *edges, use, arithmetic]
+    return [*paths, *items, *start_checks(start), *edges, use, arithmetic]
 
 
 def _never_available(
@@ -831,6 +888,8 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
     (Model 1's `postcheck`, its warnings only; the table is computed
     again); and, as a record, the steps that buy a group of units. In the
     arithmetic the run used (`runs_in_decimal`)."""
+    start = pipeline_start(params)
+    params = _from_start(params, start)
     raised_precision, installed, factors, _ = _arithmetic(params, raised_precision)
     reached = [_as_model_1(item, int(table[f"stock_level_{item.item_name}"].max())) for item in params.items]
     tables = dict(
@@ -843,7 +902,12 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
     items = [
         check
         for item in reached
-        for check in _item_postcheck(item, tables[item.item_name], raised_precision=raised_precision)
+        for check in _item_postcheck(
+            # an item started at its pipeline's mean is not told to lower its max_stock_level
+            item.model_copy(update={"start_at_pipeline_mean": item.item_name in start.on}),
+            tables[item.item_name],
+            raised_precision=raised_precision,
+        )
         if check.level != "info"
     ]
     items += _never_available(params, tables, installed, factors, raised_precision)
@@ -869,7 +933,8 @@ def postcheck(params: AircraftAvailabilityInput, table: pd.DataFrame, *, raised_
     elif raised_precision:
         decision = (
             f"These steps lie below what the item tables resolve even in {DECIMAL_DIGITS}-digit arithmetic, or "
-            "below what the table's doubles hold; read them as no change, or lower cost_cap or max_stock_level."
+            "below what the table's doubles hold; read them as no change"
+            f"{'' if start.on else ', or lower cost_cap or max_stock_level'}."
         )
         checks = [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
     else:

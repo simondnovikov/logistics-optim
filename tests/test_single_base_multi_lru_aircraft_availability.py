@@ -951,6 +951,32 @@ def test_a_default_cost_cap_beyond_doubles_is_refused(change, refused):
     assert SPEC.resolve(SPEC.raw_input.model_validate(values | {"cost_cap": 1e6})).cost_cap == 1e6
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_the_pipelines_means_the_list_is_that_of_the_same_stock_on_hand_and_paid_for(params, raised_precision):
+    # pipelines of 6, 4 and 8.4; more of the pod is on hand than its mean
+    stocks = {"pump": 6, "pod": 7, "sensor": 8}
+    pump, pod, sensor = params.items
+    items = [pump, pod.model_copy(update={"stock_on_hand": 7}), sensor.model_copy(update={"mean_repair_time": 4.2})]
+    off = params.model_copy(update={"items": items})
+    on = off.model_copy(update={"items": [item.model_copy(update={"start_at_pipeline_mean": True}) for item in items]})
+    cost = 6 * 100.0 + 8 * 40.0
+    held = off.model_copy(
+        update={
+            "items": [item.model_copy(update={"stock_on_hand": stocks[item.item_name]}) for item in items],
+            "cost_cap": off.cost_cap - cost,
+        }
+    )
+
+    table = analytic_shopping_list(on, raised_precision=raised_precision)
+
+    expected = analytic_shopping_list(held, raised_precision=raised_precision)
+    pd.testing.assert_frame_equal(
+        table, expected.assign(cumulative_cost=expected["cumulative_cost"] + cost), check_exact=True
+    )
+    assert stock_of(table.iloc[0]) == stocks
+    assert work(on, raised_precision=raised_precision) == work(held, raised_precision=raised_precision)
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> item tables, component
     availabilities and the shopping list -> outputs, written to real files

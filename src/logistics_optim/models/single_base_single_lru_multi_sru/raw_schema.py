@@ -31,6 +31,7 @@ from logistics_optim.input_paths import (
     complete_paths,
 )
 from logistics_optim.names import refuse_repeated
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days, per_day
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -80,6 +81,7 @@ class ItemRawInput(BaseModel):
     )
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
     number_of_systems: int | None = Field(default=None, gt=0, description="Fleet size the LRU is installed across.")
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     def gives_arrival_rate(self) -> bool:
         """Whether one of Model 1's ways of giving the arrival rate is complete."""
@@ -241,4 +243,5 @@ def resolve(raw: SingleBaseSingleLRUMultiSRURawInput) -> SingleBaseSingleLRUMult
         cost_cap=cost_cap,
         approximation=raw.approximation,
         number_of_systems=raw.number_of_systems if raw.number_of_systems is not None else item.number_of_systems,
+        start_at_pipeline_mean=item.start_at_pipeline_mean,
     )

@@ -1083,6 +1083,59 @@ def test_plots_name_every_lru_place_and_sru():
     assert labels == [f"{item.item_name}_{place}" for item in params.items for place in places(item)]
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_the_pipelines_means_the_curve_is_that_of_the_same_stock_on_hand_and_paid_for(raised_precision):
+    # the pump's pipelines are 1.6, 2.5 and 1.5 units and its SRUs' 3.5 and 1.2, the radar's 0.9, 1, 2 and 1.8
+    off = small(transport_time_depot_to_base=5.0, cost_cap=30.0)
+    pump, radar = off.items
+    valve, seal = pump.srus
+    pump = pump.model_copy(
+        update={
+            "srus": [
+                valve.model_copy(update={"mean_repair_time": 7.0}),
+                seal.model_copy(update={"mean_repair_time": 4.0}),
+            ],
+            "max_item_cost": 12.0,
+            "base_stocks": [BaseStock(base_name="s", stock_on_hand=2)],
+            "sru_stocks": [SRUStock(sru_name="valve", stock_on_hand=1)],
+        }
+    )
+    radar = radar.model_copy(update={"max_item_cost": 14.0})
+    off = off.model_copy(update={"items": [pump, radar], "number_of_systems": 20})
+    on = off.model_copy(update={"items": [i.model_copy(update={"start_at_pipeline_mean": True}) for i in off.items]})
+    starts = {"pump": (1, 2, 2, 3, 1), "radar": (0, 1, 2, 1)}
+    costs = {"pump": 3 * 1.0 + 2 * 0.4 + 0.3, "radar": 3 * 1.7 + 0.5}
+    held = [
+        item.model_copy(
+            update={
+                "depot_stock_on_hand": starts[item.item_name][0],
+                "base_stocks": [
+                    BaseStock(base_name=base, stock_on_hand=stock)
+                    for base, stock in zip(BASES, starts[item.item_name][1:3], strict=True)
+                ],
+                "sru_stocks": [
+                    SRUStock(sru_name=sru.sru_name, stock_on_hand=stock)
+                    for sru, stock in zip(item.srus, starts[item.item_name][3:], strict=True)
+                ],
+                "max_item_cost": item.max_item_cost - costs[item.item_name],
+            }
+        )
+        for item in off.items
+    ]
+
+    table = analytic_total_efficient_curve(on, raised_precision=raised_precision)
+
+    cost = sum(costs.values())
+    expected = analytic_total_efficient_curve(
+        off.model_copy(update={"items": held, "cost_cap": 30.0 - cost}), raised_precision=raised_precision
+    )
+    assert table["cumulative_cost"].tolist() == pytest.approx((expected["cumulative_cost"] + cost).tolist(), rel=1e-12)
+    pd.testing.assert_frame_equal(
+        table.drop(columns="cumulative_cost"), expected.drop(columns="cumulative_cost"), check_exact=True
+    )
+    assert {item.item_name: stocks_at(table.iloc[0], item) for item in off.items} == starts and len(table) > 5
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> each family's curve and the
     total one -> outputs, written to real files for hand inspection."""

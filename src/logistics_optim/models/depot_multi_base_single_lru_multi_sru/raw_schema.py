@@ -20,6 +20,7 @@ from pydantic_core import PydanticCustomError
 
 from logistics_optim.input_paths import complete_path
 from logistics_optim.names import refuse_repeated, refuse_reserved
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days
 
 from ..depot_multi_base_single_lru.raw_schema import BaseRawInput as _Model3BaseRawInput
@@ -54,6 +55,7 @@ class ItemRawInput(BaseModel):
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
 
 class BaseRawInput(_Model3BaseRawInput):
@@ -187,4 +189,5 @@ def resolve(raw: DepotMultiBaseSingleLRUMultiSRURawInput) -> DepotMultiBaseSingl
         ],
         cost_cap=cost_cap,
         number_of_systems=number_of_systems,
+        start_at_pipeline_mean=item.start_at_pipeline_mean,
     )
