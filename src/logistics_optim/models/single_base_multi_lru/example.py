@@ -4,13 +4,12 @@ arrival rate directly, in other time units; the lowest availability target
 (80%) needs stock of every item."""
 
 from ..single_base_single_lru.example import EXAMPLE as _PUMP
-from ..single_base_single_lru.raw_schema import SingleBaseSingleLRURawInput
-from .raw_schema import SingleBaseMultiLRURawInput
+from .raw_schema import ItemRawInput, SingleBaseMultiLRURawInput
 
 EXAMPLE = SingleBaseMultiLRURawInput(
     items=[
-        _PUMP,
-        SingleBaseSingleLRURawInput(
+        ItemRawInput(**_PUMP.model_dump()),
+        ItemRawInput(
             number_of_systems=40,
             utilization_per_system=6.0,
             mtbr_hours=240.0,
@@ -18,7 +17,7 @@ EXAMPLE = SingleBaseMultiLRURawInput(
             unit_cost=3000.0,
             item_name="avionics_module",
         ),
-        SingleBaseSingleLRURawInput(
+        ItemRawInput(
             arrival_rate=21.0,
             arrival_rate_time_unit="week",
             mean_repair_time=48.0,

@@ -7,6 +7,7 @@ and Steps 1-3.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -25,6 +26,7 @@ from ..single_base_multi_lru.compute import (
     allocation_range_checks,
     allocation_work,
     basket_for_availability_targets,  # noqa: F401 - re-exported, its rows are steps too
+    stock_on_hand_checks,
     undefined_availability_checks,
 )
 from ..single_base_single_lru.compute import (
@@ -44,7 +46,8 @@ def family_cost_cap(params: DepotMultiBaseMultiLRUMultiSRUInput, item: LRUItem) 
 def as_model_5(params: DepotMultiBaseMultiLRUMultiSRUInput, item: LRUItem) -> DepotMultiBaseSingleLRUMultiSRUInput:
     """One LRU family as Model 5's input: one price of a spare LRU at the
     depot and every base, its cost cap `family_cost_cap`, without
-    `number_of_systems`: the availability is not Model 5's."""
+    `number_of_systems`: the availability is not Model 5's. Its stock on
+    hand is no part of it: Model 5's functions take that as `least_stocks`."""
     return DepotMultiBaseSingleLRUMultiSRUInput(
         item_name=item.item_name,
         depot_unit_cost=item.unit_cost,
@@ -88,12 +91,15 @@ def family_curves(
     params: DepotMultiBaseMultiLRUMultiSRUInput, *, raised_precision: bool = False
 ) -> Iterator[tuple[LRUItem, DepotMultiBaseSingleLRUMultiSRUInput, pd.DataFrame]]:
     """Each LRU family in turn, as Model 5's input, with Model 5's
-    `analytic_efficient_curve` for it; `ValueError` before any of them is
-    computed if one cannot be."""
+    `analytic_efficient_curve` for it from its stock on hand; `ValueError`
+    before any of them is computed if one cannot be."""
     check_computable(params, raised_precision=raised_precision)
     for item in params.items:
         alone = as_model_5(params, item)
-        yield item, alone, model_5.analytic_efficient_curve(alone, raised_precision=raised_precision)
+        curve = model_5.analytic_efficient_curve(
+            alone, raised_precision=raised_precision, least_stocks=item.stock_on_hand
+        )
+        yield item, alone, curve
 
 
 def efficient_rows(curve: pd.DataFrame) -> pd.DataFrame:
@@ -127,8 +133,12 @@ def table_rows(params: DepotMultiBaseMultiLRUMultiSRUInput, *, raised_precision:
     one family to its next row, one for every row past the first of each
     family's curve, of which Model 5's `table_rows` is a bound. `ValueError`
     where that refuses."""
-    return 1 + sum(
-        model_5.table_rows(as_model_5(params, item), raised_precision=raised_precision) - 1 for item in params.items
+    return 1 + sum(_curve_rows(params, item, raised_precision=raised_precision) - 1 for item in params.items)
+
+
+def _curve_rows(params: DepotMultiBaseMultiLRUMultiSRUInput, item: LRUItem, *, raised_precision: bool) -> int:
+    return model_5.table_rows(
+        as_model_5(params, item), raised_precision=raised_precision, least_stocks=item.stock_on_hand
     )
 
 
@@ -144,12 +154,16 @@ def work(params: DepotMultiBaseMultiLRUMultiSRUInput, *, raised_precision: bool 
     family's curve twice, as `postcheck` computes it again, Model 5's
     `postcheck` of it, and Model 2's `allocation_work` for the steps over
     the families, at most `table_rows`. It computes what Model 5's `work`
-    and `table_rows` compute, and raises where they raise."""
+    and `table_rows` compute, and raises where they raise, family by family
+    until a curve's `work` is infinite: the bound is infinite then, whatever
+    the rest."""
     curves = rows = 0.0
     for item in params.items:
         alone = as_model_5(params, item)
-        curves += model_5.work(alone, raised_precision=raised_precision)
-        rows += as_work(model_5.table_rows(alone, raised_precision=raised_precision))
+        curves += model_5.work(alone, raised_precision=raised_precision, least_stocks=item.stock_on_hand)
+        if math.isinf(curves):
+            return math.inf
+        rows += as_work(_curve_rows(params, item, raised_precision=raised_precision))
     checks = POSTCHECK_WORK * len(params.items) + POSTCHECK_ROW_WORK * rows
     return finite_or_inf(2 * curves + checks + allocation_work(rows, len(params.items)))
 
@@ -159,12 +173,13 @@ def precompute(
 ) -> list[Check]:
     """How this input's table will be computed, as a record: the LRUs' and
     SRUs' input paths, whether each family's SRUs' rates add up to its
-    LRU's, the units per system, the costs taken by default, the families
-    whose `max_item_cost` ends their curve, the arithmetic and the
-    approximation. `ValueError` if it cannot be computed at all
-    (`check_computable`)."""
+    LRU's, the units per system, the costs taken by default, the stock on
+    hand the table starts from, the families whose `max_item_cost` ends
+    their curve, the arithmetic and the approximation. `ValueError` if it
+    cannot be computed at all (`check_computable`)."""
     check_computable(params, raised_precision=raised_precision)
     raw_items = getattr(raw, "items", [])
+    held = [sum(item.stock_on_hand.values()) for item in params.items]
     return [
         *(raw.path_checks() if raw_items else []),
         *(check for item in params.items for check in model_5.sru_rate_checks(as_model_5(params, item))),
@@ -174,10 +189,12 @@ def precompute(
             for check in pooled_units_checks(item.item_name, item.quantity_per_system, params.number_of_systems)
         ),
         *_default_checks(raw, params),
+        *stock_on_hand_checks(held, "cumulative_cost, cost_cap and max_item_cost"),
         *_horizon_checks(params),
         *pipeline_precision_checks(
             pipeline_means(params),
             raised_precision=raised_precision,
+            stock_on_hand=any(held),
             computed="Every family's SRU, depot and base recursions and its expected backorders, added up over the bases,",
         ),
         model_5.approximation_check(),
@@ -246,11 +263,14 @@ def postcheck(
     short = []
     for item, alone, curve in family_curves(params, raised_precision=raised_precision):
         fine = in_range_check(curve, "all")
-        checks = model_5.postcheck(alone, curve, raised_precision=raised_precision)
+        checks = model_5.postcheck(
+            alone, curve, raised_precision=raised_precision, least_stocks=item.stock_on_hand
+        )
         findings += [replace(check, item=item.item_name) for check in checks if check != fine]
         if params.number_of_systems and curve["expected_backorders"].iloc[0] > params.number_of_systems:
             short.append(item.item_name)
-    in_range = allocation_range_checks(table, raised_precision=raised_precision)
+    held = any(any(item.stock_on_hand.values()) for item in params.items)
+    in_range = allocation_range_checks(table, raised_precision=raised_precision, stock_on_hand=held)
     if any(check.level == "warning" for check in findings):
         in_range = [check for check in in_range if check.level == "warning"]
     return [*in_range, *undefined_availability_checks(table, ", ".join(short) or "all items"), *findings]

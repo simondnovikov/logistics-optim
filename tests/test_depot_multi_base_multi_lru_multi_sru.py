@@ -12,11 +12,13 @@ from logistics_optim.models.depot_multi_base_multi_lru_multi_sru import (
     SPEC,
     ArrivalRawInput,
     BaseRawInput,
+    BaseStock,
     DepotMultiBaseMultiLRUMultiSRUInput,
     DepotMultiBaseMultiLRUMultiSRURawInput,
     ItemRawInput,
     LRUItem,
     SRURawInput,
+    SRUStock,
     analytic_total_efficient_curve,
     as_model_5,
     basket_for_availability_targets,
@@ -29,6 +31,7 @@ from logistics_optim.models.depot_multi_base_multi_lru_multi_sru import (
     resolve,
     table_rows,
     total_efficient_curve,
+    work,
 )
 from logistics_optim.models.depot_multi_base_multi_lru_multi_sru.plots import (
     plot_efficient_curve,
@@ -38,6 +41,9 @@ from logistics_optim.models.depot_multi_base_single_lru import Base
 from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
     analytic_efficient_curve,
     cost_cap_allowance,
+)
+from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
+    table_rows as model_5_table_rows,
 )
 from logistics_optim.models.single_base_single_lru_multi_sru.schema import SRU
 from logistics_optim.tabular import TabularInputError
@@ -726,8 +732,8 @@ def test_what_model_5_finds_on_a_familys_curve_is_recorded_under_its_lrus_name(m
     params = small()
     original = compute.model_5.analytic_efficient_curve
 
-    def residue(alone, *, raised_precision=False):
-        curve = original(alone, raised_precision=raised_precision)
+    def residue(alone, **keywords):
+        curve = original(alone, **keywords)
         if alone.item_name == "pump":
             curve.loc[curve.index[-1], "depot_expected_backorders"] = -1e-15
         return curve
@@ -750,9 +756,9 @@ def test_raised_precision_computes_every_curve_in_decimals_and_agrees_with_doubl
     asked = []
     original = compute.model_5.analytic_efficient_curve
 
-    def recorded(params, *, raised_precision=False):
+    def recorded(params, *, raised_precision=False, **keywords):
         asked.append((params.item_name, raised_precision))
-        return original(params, raised_precision=raised_precision)
+        return original(params, raised_precision=raised_precision, **keywords)
 
     params = resolve(EXAMPLE)
     doubles = analytic_total_efficient_curve(params)
@@ -772,6 +778,300 @@ def test_table_rows_bounds_the_table(cost_cap, raised_precision):
     rows = table_rows(params, raised_precision=raised_precision)
 
     assert len(analytic_total_efficient_curve(params, raised_precision=raised_precision)) <= rows
+
+
+# --- stock on hand ---
+
+
+def held(item: LRUItem, depot: int = 0, bases: dict[str, int] | None = None, srus: dict[str, int] | None = None) -> LRUItem:
+    values = {name: getattr(item, name) for name in LRUItem.model_fields}
+    return LRUItem(
+        **values
+        | {
+            "depot_stock_on_hand": depot,
+            "base_stocks": [BaseStock(base_name=name, stock_on_hand=stock) for name, stock in (bases or {}).items()],
+            "sru_stocks": [SRUStock(sru_name=name, stock_on_hand=stock) for name, stock in (srus or {}).items()],
+        }
+    )
+
+
+def stocked(**update) -> DepotMultiBaseMultiLRUMultiSRUInput:
+    """`small` with one pump at the depot, two at base s and a seal, and no radar."""
+    pump, radar = small().items
+    return small(items=[held(pump, 1, {"s": 2}, {"seal": 1}), radar], **update)
+
+
+def least_of(item: LRUItem) -> tuple[int, ...]:
+    return tuple(item.stock_on_hand[place] for place in places(item))
+
+
+def with_stock(raw: DepotMultiBaseMultiLRUMultiSRURawInput, base_stocks: list[tuple], depot: dict[str, int], srus: dict[str, int]) -> DepotMultiBaseMultiLRUMultiSRURawInput:
+    """The raw input again, validated, with these stocks: rows of `base_stocks`, by LRU at the depot and by SRU."""
+    values = raw.model_dump()
+    for item in values["items"]:
+        item["depot_stock_on_hand"] = depot.get(item["item_name"], 0)
+    for row in values["srus"]:
+        row["stock_on_hand"] = srus.get(row["sru_name"], 0)
+    values["base_stocks"] = [{"item_name": item, "base_name": base, "stock_on_hand": stock} for item, base, stock in base_stocks]
+    return DepotMultiBaseMultiLRUMultiSRURawInput.model_validate(values)
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+@pytest.mark.parametrize("update", [{}, {"cost_cap": 4e5, "number_of_systems": None}], ids=["example", "a cost cap"])
+def test_no_stock_on_hand_written_out_is_none_given(update, raised_precision):
+    raw = EXAMPLE.model_copy(update=update)
+    values = raw.model_dump(exclude={"base_stocks"})
+    for item in values["items"]:
+        del item["depot_stock_on_hand"]
+    for row in values["srus"]:
+        del row["stock_on_hand"]
+    left_out = DepotMultiBaseMultiLRUMultiSRURawInput.model_validate(values)
+    zeros = with_stock(raw, [(item.item_name, base.base_name, 0) for item in raw.items for base in raw.bases], {}, {})
+    precision = {"raised_precision": raised_precision}
+
+    one, other = resolve(left_out), resolve(zeros)
+
+    assert one == other and left_out.base_stocks == [] and len(zeros.base_stocks) == 6
+    # and with zeros in the final input
+    explicit = one.model_copy(
+        update={
+            "items": [
+                held(item, 0, dict.fromkeys(["north", "south", "east"], 0), {sru.sru_name: 0 for sru in item.srus})
+                for item in one.items
+            ]
+        }
+    )
+    table = analytic_total_efficient_curve(one, **precision)
+    pd.testing.assert_frame_equal(analytic_total_efficient_curve(explicit, **precision), table, check_exact=True)
+    assert table_rows(explicit, **precision) == table_rows(one, **precision)
+    assert work(explicit, **precision) == work(one, **precision)
+    assert precompute(zeros, explicit, **precision) == precompute(left_out, one, **precision)
+    assert postcheck(explicit, table, **precision) == postcheck(one, table, **precision)
+    assert not [check for check in precompute(zeros, other) if "on hand" in check.finding]
+
+
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_every_row_is_at_or_above_the_stock_on_hand_and_pays_for_what_is_bought(raised_precision):
+    params = stocked(number_of_systems=4)
+    pump, radar = params.items
+
+    table = analytic_total_efficient_curve(params, raised_precision=raised_precision)
+
+    assert stocks_at(table.iloc[0], pump) == (1, 0, 2, 0, 1) == least_of(pump)
+    assert stocks_at(table.iloc[0], radar) == (0, 0, 0, 0)
+    assert table["cumulative_cost"].iloc[0] == 0 and table["item_purchased"].iloc[0] is None
+    of_least = pd.DataFrame([{f"stock_level_{i.item_name}_{place}": i.stock_on_hand[place] for i in (pump, radar) for place in places(i)}])
+    for _, row in table.iterrows():
+        ebos = []
+        for item in params.items:
+            assert all(s >= floor for s, floor in zip(stocks_at(row, item), least_of(item), strict=True))
+            ebos.append(direct_backorders(params, item, stocks_at(row, item)))
+        bought = sum(spent(row.to_frame().T, item).iloc[0] - spent(of_least, item).iloc[0] for item in params.items)
+        assert row["cumulative_cost"] == pytest.approx(bought, abs=1e-12)
+        assert row["expected_backorders"] == pytest.approx(sum(ebos), rel=1e-9)
+        assert row["availability"] == pytest.approx((1 - ebos[0] / 4) * (1 - ebos[1] / 4), rel=1e-9)
+    assert len(table) <= table_rows(params, raised_precision=raised_precision)
+
+
+def best_at_each_cost(params: DepotMultiBaseMultiLRUMultiSRUInput) -> list[tuple[float, float]]:
+    """(cost, backorders) of the combinations of stocks at or above those
+    held that no cheaper one matches, up to `cost_cap`: each family's own,
+    from (5.1)-(5.3), and then their sums."""
+    fronts = []
+    for item in params.items:
+        prices = [item.unit_cost] * (1 + len(item.bases)) + [sru.unit_cost for sru in item.srus]
+        points = []
+
+        def add(bought: tuple[int, ...], left: float, item=item, prices=prices, points=points) -> None:
+            if len(bought) == len(prices):
+                stock = tuple(s + more for s, more in zip(least_of(item), bought, strict=True))
+                points.append((params.cost_cap - left, direct_backorders(params, item, stock)))
+                return
+            price = prices[len(bought)]
+            for more in range(math.floor(left / price + 1e-9) + 1):
+                add((*bought, more), left - more * price)
+
+        add((), params.cost_cap)
+        fronts.append(front(points))
+    return front([(xa + xb, ya + yb) for (xa, ya), (xb, yb) in itertools.product(*fronts)])
+
+
+def front(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    kept: list[tuple[float, float]] = []
+    for x, y in sorted(points):
+        if not kept or y < kept[-1][1]:
+            kept.append((x, y))
+    return kept
+
+
+def gaps_to_the_best(params: DepotMultiBaseMultiLRUMultiSRUInput) -> list[float]:
+    """At each row of the table, how far its backorders are above the
+    fewest of any stocks at or above those held that cost no more, as a share."""
+    best = best_at_each_cost(params)
+    gaps = []
+    for _, row in analytic_total_efficient_curve(params).iterrows():
+        least = min(y for x, y in best if x <= row["cumulative_cost"] + 1e-9)
+        gaps.append(row["expected_backorders"] / least - 1)
+    return gaps
+
+
+def test_no_row_has_fewer_backorders_than_the_best_stocks_at_or_above_those_held():
+    gaps = gaps_to_the_best(stocked(cost_cap=5.0))
+
+    # on this input the heuristic finds the best at every row
+    assert len(gaps) > 5 and gaps == pytest.approx([0.0] * len(gaps), abs=1e-9)
+
+
+def test_the_depots_step_can_miss_the_best_where_the_bases_hold_stock():
+    """The source's second step takes the bases to hold nothing: here three
+    LRUs at the depot and no SRU are not efficient to it, and with the stock
+    at base n they are the start of the best for the whole cap."""
+    pump = lru("pump", (0.4, 0.6), [("valve", 0.25, 2.0, 0.4), ("seal", 0.75, 2.0, 0.7)], unit_cost=1.0, max_item_cost=100.0)
+    radar = lru("radar", (0.1, 0.1), [("board", 0.2, 1.0, 0.7)], unit_cost=1.0, max_item_cost=100.0)
+    params = small(
+        items=[held(pump, 0, {"n": 1}, {"seal": 2}), held(radar, 2, {"n": 2, "s": 2}, {"board": 1})],
+        transport_time_base_to_depot=1.2,
+        cost_cap=5.0,
+    )
+
+    gaps = gaps_to_the_best(params)
+
+    assert gaps[:-1] == pytest.approx([0.0] * (len(gaps) - 1), abs=1e-9)
+    assert 0.4 < gaps[-1] < 0.6
+
+
+def test_the_list_from_no_stock_holds_less_somewhere_than_the_stock_on_hand():
+    pump, radar = small().items
+    free = analytic_total_efficient_curve(small())
+    params = small(items=[held(pump, 0, {"s": 3}, {"seal": 2}), radar])
+
+    table = analytic_total_efficient_curve(params)
+
+    dearer = free[free["cumulative_cost"] > 3 * 1.0 + 2 * 0.3]
+    assert (dearer["stock_level_pump_s"] < 3).any() and (dearer["stock_level_pump_seal"] < 2).any()
+    assert (table["stock_level_pump_s"] >= 3).all() and (table["stock_level_pump_seal"] >= 2).all()
+
+
+def test_both_caps_are_for_what_is_bought():
+    params = stocked(cost_cap=4.0)
+    pump, radar = params.items
+    table = analytic_total_efficient_curve(params)
+    # its own stock on hand alone is worth 3.3
+    own = [sum(s * p for s, p in zip(stocks_at(row, pump), (1.0, 1.0, 1.0, 0.4, 0.3), strict=True)) for _, row in table.iterrows()]
+    assert table["cumulative_cost"].max() <= 4.0 + 1e-9 < max(own)
+
+    short = small(items=[pump.model_copy(update={"max_item_cost": 1.0}), radar])
+    table = analytic_total_efficient_curve(short)
+    assert spent(table, pump).max() - 3.3 <= 1.0 + 1e-9
+    assert spent(table, pump).max() > 3.3 and table["item_purchased"].iloc[-1] == "radar"
+
+
+def test_stock_on_hand_that_meets_a_target_costs_nothing_and_one_short_of_the_fleet_is_blank():
+    pump, radar = small().items
+    plenty = small(
+        items=[held(pump, 5, {"n": 3, "s": 2}, {"valve": 3, "seal": 2}), held(radar, 5, {"n": 2, "s": 3}, {"board": 4})],
+        number_of_systems=20,
+    )
+    table = analytic_total_efficient_curve(plenty)
+    baskets = basket_for_availability_targets(table, [0.8, 0.95])
+    assert table["availability"].iloc[0] > 0.95
+    assert baskets["cumulative_cost"].tolist() == [0.0, 0.0] and baskets["stock_level_pump_depot"].tolist() == [5, 5]
+
+    short = small(items=[held(pump, 0, {}, {"seal": 1}), radar], number_of_systems=2)
+    table = analytic_total_efficient_curve(short)
+    assert math.isnan(table["availability"].iloc[0]) and table["availability"].iloc[-1] > 0
+    (warning,) = [check for check in postcheck(short, table) if check.level == "warning"]
+    assert warning.item == "pump, radar" and warning.finding.startswith("availability is blank in")
+
+
+def test_the_stock_on_hand_is_recorded_once_without_names():
+    params = stocked()
+
+    (check,) = [check for check in precompute(None, params) if "There is stock on hand" in check.finding]
+
+    assert check.level == "info" and "4 spares in all" in check.finding
+    assert "cumulative_cost, cost_cap and max_item_cost count what is bought above it" in check.decision
+    names = [item.item_name for item in params.items] + [place for item in params.items for place in places(item) if len(place) > 1]
+    assert not any(name in check.finding + check.decision for name in names)
+    # with stock at the depot the bases' pipelines are never as long as with none
+    assert [("were nothing on hand" in check.finding) for check in precompute(None, params) if "largest mean" in check.finding] == [True]
+
+
+def test_the_rows_bounded_are_those_of_the_curves_from_the_stock_on_hand():
+    params = small(items=[held(small().items[0], 2, {"n": 2}), small().items[1]], cost_cap=8.0)
+    pump, radar = params.items
+    from_held = model_5_table_rows(as_model_5(params, pump), least_stocks=pump.stock_on_hand)
+
+    assert from_held != model_5_table_rows(as_model_5(params, pump))
+    assert table_rows(params) == from_held + model_5_table_rows(as_model_5(params, radar)) - 1
+
+
+def test_a_familys_curve_from_deep_stock_on_hand_is_not_told_to_lower_the_cap(monkeypatch):
+    params, original = stocked(), compute.model_5.analytic_efficient_curve
+    table = analytic_total_efficient_curve(params)
+    monkeypatch.setattr(
+        compute.model_5,
+        "analytic_efficient_curve",
+        lambda alone, **keywords: original(alone, **keywords).assign(sru_expected_backorders=-1e-46),
+    )
+
+    decisions = {check.item: check.decision for check in postcheck(params, table, raised_precision=True) if check.level == "warning"}
+
+    # only the pump's family starts from some
+    assert decisions["pump"].endswith("read their values as zero.")
+    assert decisions["radar"].endswith("read their values as zero, or lower cost_cap.")
+
+
+@pytest.mark.parametrize("seals", [0, 1])
+def test_what_removes_a_raised_precision_residue_is_not_a_lower_cap_with_stock_on_hand(seals):
+    pump, radar = small().items
+    params = small(items=[held(pump, srus={"seal": seals}), radar])
+    table = analytic_total_efficient_curve(params).assign(expected_backorders=-1e-46)
+
+    (warning, *_) = postcheck(params, table, raised_precision=True)
+
+    assert warning.level == "warning" and "read them as zero" in warning.decision
+    assert ("lower cost_cap" in warning.decision) == (seals == 0)
+
+
+def test_the_defaults_and_the_stocks_are_resolved_from_the_sheets():
+    none = resolve(EXAMPLE)
+    raw = with_stock(EXAMPLE, [("radar", "south", 2), ("engine", "north", 0)], {"engine": 300}, {"receiver": 4})
+
+    params = resolve(raw)
+
+    engine, radar = params.items
+    assert engine.stock_on_hand == {"depot": 300, "north": 0, "south": 0, "east": 0} | {sru.sru_name: 0 for sru in engine.srus}
+    assert radar.stock_on_hand["south"] == 2 and radar.stock_on_hand["receiver"] == 4 and sum(radar.stock_on_hand.values()) == 6
+    # what is bought, whatever is held
+    assert [item.max_item_cost for item in params.items] == [item.max_item_cost for item in none.items]
+    given = SPEC.tabular.to_frames(raw)
+    assert SPEC.tabular.from_frames(given) == raw
+    without = {name: sheet for name, sheet in given.items() if name != "base_stocks"}
+    for sheets in (without, without | {"base_stocks": given["base_stocks"].iloc[:0]}):
+        result = eligibility(sheets)
+        assert result.can_run and not result.missing
+
+
+def test_wrong_base_stocks_rows_are_refused_at_their_row():
+    stocks = pd.DataFrame({"item_name": ["radar", "radar", "rader", "radar"], "base_name": ["south", "south", "south", "west"], "stock_on_hand": 1})
+
+    assert problems(frames(base_stocks=stocks)) == [
+        ("base_stocks", 1, None, "repeated_base_stock", "radar at south has more than one row"),
+        ("base_stocks", 2, "item_name", "unknown_base_stocks_name", "rader is not on the items sheet"),
+        ("base_stocks", 3, "base_name", "unknown_base_stocks_name", "west is not on the bases sheet"),
+    ]
+
+
+def test_the_final_input_refuses_stock_of_what_the_lru_lacks():
+    pump, _ = small().items
+    with pytest.raises(ValidationError, match="pump: its base_stocks name west, not among its bases"):
+        held(pump, 0, {"west": 1})
+    with pytest.raises(ValidationError, match="pump: its sru_stocks name board, not among its srus"):
+        held(pump, 0, {}, {"board": 1})
+    twice = [SRUStock(sru_name="seal", stock_on_hand=1)] * 2
+    with pytest.raises(ValidationError, match="sru_name must be unique across the sru_stocks of pump"):
+        LRUItem(**{name: getattr(pump, name) for name in LRUItem.model_fields} | {"sru_stocks": twice})
 
 
 def test_plots_name_every_lru_place_and_sru():

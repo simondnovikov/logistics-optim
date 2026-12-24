@@ -45,6 +45,23 @@ def check_unique(names: list[str], column: str, rows: str) -> None:
         raise ValueError(f"{column} must be unique across {rows}")
 
 
+def above_horizon(item_name: str, stock_on_hand: int, max_stock_level: int) -> str | None:
+    """Why the item cannot start at `stock_on_hand`, None where it can."""
+    if stock_on_hand <= max_stock_level:
+        return None
+    return (
+        f"{item_name}: its stock on hand, {stock_on_hand}, is above its max_stock_level, {max_stock_level}, the most "
+        "to consider of it"
+    )
+
+
+def check_within_horizon(item_name: str, stock_on_hand: int, max_stock_level: int) -> None:
+    """A final input's `ValueError` when an item's stock on hand is above its `max_stock_level`."""
+    message = above_horizon(item_name, stock_on_hand, max_stock_level)
+    if message:
+        raise ValueError(message)
+
+
 def check_finite_spares(cost_cap: float, unit_costs: Iterable[float]) -> None:
     """`ValueError` unless `cost_cap` buys a finite number of spares at every price."""
     if not all(math.isfinite(cost_cap / unit_cost) for unit_cost in unit_costs):

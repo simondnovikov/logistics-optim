@@ -759,6 +759,41 @@ def test_tabular_round_trip_and_one_lru():
     assert [str(problem) for problem in caught.value.problems] == ["items: expected at most 1 rows, found 2"]
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_least_stocks_step_1_starts_at_them_and_pays_for_what_is_above(raised_precision):
+    params = small(b_cost=1.5, cost_cap=6.0)
+    least = {"b": 3}
+
+    table = sru_solutions(params, raised_precision=raised_precision, least_stocks=least)
+
+    stocks = [stock_of(row, params) for _, row in table.iterrows()]
+    assert stocks[0] == (0, 3) and len(stocks) > 4
+    assert all(b >= 3 for _, b in stocks)
+    assert table["cumulative_cost"].tolist() == [a * 1.0 + (b - 3) * 1.5 for a, b in stocks]
+    for stock, (_, row) in zip(stocks, table.iterrows(), strict=True):
+        ebo, vbo = direct_sru_moments(params, stock)
+        assert float(row["expected_backorders"]) == pytest.approx(ebo, rel=1e-9)
+        assert float(row["backorder_variance"]) == pytest.approx(vbo, rel=1e-8)
+        # no cheaper split of the SRU spares bought has fewer backorders
+        cost = row["cumulative_cost"]
+        others = [(a, b) for a in range(7) for b in range(3, 8) if a + (b - 3) * 1.5 <= cost]
+        assert ebo <= min(direct_sru_moments(params, other)[0] for other in others) + 1e-12
+    assert table["cumulative_cost"].iloc[-1] <= 6.0
+    # from no stock SRU b is not bought that far for the same money
+    free = sru_solutions(params)
+    assert (free.loc[free["cumulative_cost"] >= 4.5, "stock_level_b"] < 3).any()
+
+
+def test_least_stocks_of_none_change_nothing_in_step_1():
+    params = small()
+    pd.testing.assert_frame_equal(sru_solutions(params, least_stocks={"a": 0, "b": 0}), sru_solutions(params), check_exact=True)
+    base = compute.step_1_work(params, in_decimal=False)
+    assert compute.step_1_work(params, in_decimal=False, least_stocks={"b": 0}) == base
+    assert compute.step_1_work(params, in_decimal=False, least_stocks={"b": 4000}) > base
+    with pytest.raises(ValueError, match="least_stocks names depot"):
+        sru_solutions(params, least_stocks={"depot": 1})
+
+
 def test_plots_return_figures():
     table = analytic_efficient_curve(small())
 

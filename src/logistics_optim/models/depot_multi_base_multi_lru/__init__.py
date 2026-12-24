@@ -28,11 +28,12 @@ from .plots import plot_efficient_curve, plot_stock_levels_by_item_and_location
 from .raw_schema import (
     ArrivalRawInput,
     BaseRawInput,
+    BaseStockRawInput,
     DepotMultiBaseMultiLRURawInput,
     ItemRawInput,
     resolve,
 )
-from .schema import DepotMultiBaseMultiLRUInput, LRUItem
+from .schema import BaseStock, DepotMultiBaseMultiLRUInput, LRUItem
 
 SPEC = ModelSpec(
     name="depot_multi_base_multi_lru",
@@ -58,6 +59,8 @@ __all__ = [
     "SPEC",
     "ArrivalRawInput",
     "BaseRawInput",
+    "BaseStock",
+    "BaseStockRawInput",
     "DepotMultiBaseMultiLRUInput",
     "DepotMultiBaseMultiLRURawInput",
     "ItemRawInput",

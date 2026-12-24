@@ -33,6 +33,7 @@ from ..single_base_multi_lru.compute import (
     allocation_steps,
     allocation_work,
     basket_for_availability_targets,  # noqa: F401 - re-exported, its rows are steps too
+    stock_on_hand_checks,
     undefined_availability_checks,
 )
 from ..single_base_single_lru.compute import (
@@ -45,16 +46,28 @@ from .schema import DepotMultiBaseMultiLRUInput, LRUItem, stock_column
 
 def most_spares(params: DepotMultiBaseMultiLRUInput, item: LRUItem) -> int:
     """The spares at which the LRU's curve ends: its `max_stock_level`, or
-    the most that `cost_cap` alone would buy of it if that is fewer."""
+    its stock on hand and the most that `cost_cap` alone would buy of it if
+    that is fewer."""
+    held = _held(item)
     affordable = params.cost_cap / item.unit_cost + COST_CAP_TOLERANCE
-    return item.max_stock_level if affordable >= item.max_stock_level else math.floor(affordable)
+    return item.max_stock_level if affordable >= item.max_stock_level - held else held + math.floor(affordable)
+
+
+def _held(item: LRUItem) -> int:
+    return sum(item.stock_on_hand.values())
+
+
+def _most_bought(params: DepotMultiBaseMultiLRUInput, item: LRUItem) -> int:
+    return most_spares(params, item) - _held(item)
 
 
 def as_model_3(params: DepotMultiBaseMultiLRUInput, item: LRUItem) -> DepotMultiBaseSingleLRUInput:
-    """One LRU as Model 3's input, its cost cap that of `most_spares`,
-    without `number_of_systems`: the availability is not Model 3's."""
+    """One LRU as Model 3's input, its cost cap that of buying up to
+    `most_spares`, without `number_of_systems`: the availability is not
+    Model 3's. Its stock on hand is no part of it: Model 3's functions take
+    that as `least_stocks`."""
     # Model 3 takes no cap of 0: for no spares, one that buys none
-    spares = most_spares(params, item) or 0.5
+    spares = _most_bought(params, item) or 0.5
     return DepotMultiBaseSingleLRUInput(
         item_name=item.item_name,
         unit_cost=item.unit_cost,
@@ -87,12 +100,15 @@ def item_curves(
     params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False
 ) -> Iterator[tuple[LRUItem, DepotMultiBaseSingleLRUInput, pd.DataFrame]]:
     """Each LRU in turn, as Model 3's input, with Model 3's
-    `analytic_efficient_curve` for it; `ValueError` before any of them is
-    computed if one cannot be."""
+    `analytic_efficient_curve` for it from its stock on hand; `ValueError`
+    before any of them is computed if one cannot be."""
     check_computable(params, raised_precision=raised_precision)
     for item in params.items:
         alone = as_model_3(params, item)
-        yield item, alone, model_3.analytic_efficient_curve(alone, raised_precision=raised_precision)
+        curve = model_3.analytic_efficient_curve(
+            alone, raised_precision=raised_precision, least_stocks=item.stock_on_hand
+        )
+        yield item, alone, curve
 
 
 def total_efficient_curve(
@@ -105,20 +121,21 @@ def total_efficient_curve(
     """Section 3.6: the total efficient curve from each LRU's own, by name.
 
     A curve is a table in the shape of Model 3's `efficient_curve` (index
-    `total_stock`; `cumulative_cost`, `expected_backorders`, `efficient` and
-    a `stock_level_<location>` column per location, the same in every one),
-    computed or simulated. Only its `efficient` rows are used: from one to
-    the next is a segment, bought as a whole. One row per step (index
-    `step`), from no stock: each takes the steepest of the LRUs' next
-    segments, of equally steep ones the first LRU's, and has the LRU
-    (`item_purchased`), the segment's units (`units_purchased`) and its drop
-    in expected backorders per cost (`marginal_value`), then
-    `cumulative_cost` and `expected_backorders`, the LRUs' own values at
-    their stocks there added up, and `stock_level_<item>_<location>` for
-    every LRU and location. It ends where the next step would cost more than
-    `cost_cap`, or every curve is at its end. With `number_of_systems`, also
-    `availability`, after `expected_backorders`: the Aircraft Availability
-    Model's product over the LRUs (`aircraft_availability`).
+    `total_stock`; `cumulative_cost`, `expected_backorders`, `efficient`
+    and a `stock_level_<location>` column per location, the same in every
+    one), computed or simulated. Only its `efficient` rows are used: from
+    one to the next is a segment, bought as a whole. One row per step
+    (index `step`), from the first row of every curve: each takes the
+    steepest of the LRUs' next segments, of equally steep ones the first
+    LRU's, and has the LRU (`item_purchased`), the segment's units
+    (`units_purchased`) and its drop in expected backorders per cost
+    (`marginal_value`), then `cumulative_cost` and `expected_backorders`,
+    the LRUs' own values at their stocks there added up, and
+    `stock_level_<item>_<location>` for every LRU and location. It ends
+    where the next step would cost more than `cost_cap`, or every curve is
+    at its end. With `number_of_systems`, also `availability`, after
+    `expected_backorders`: the Aircraft Availability Model's product over
+    the LRUs (`aircraft_availability`).
 
     A step may take the total past `cost_cap` by Model 3's allowance on its
     cap, `COST_CAP_TOLERANCE` spares at the segment's price per spare, and
@@ -194,15 +211,15 @@ def analytic_total_efficient_curve(params: DepotMultiBaseMultiLRUInput, *, raise
 
 
 def _most_steps(params: DepotMultiBaseMultiLRUInput) -> float:
-    levels = [as_work(most_spares(params, item)) for item in params.items]
+    levels = [as_work(_most_bought(params, item)) for item in params.items]
     return allocation_steps([item.unit_cost for item in params.items], levels, params.cost_cap)
 
 
 def table_rows(params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False) -> int:
     """The most rows the core table can have, known without computing it:
     step 0 and, each step buying at least one spare, one for every spare
-    within the curves' ends and `cost_cap`."""
-    levels = sum(most_spares(params, item) for item in params.items)
+    above the stock on hand within the curves' ends and `cost_cap`."""
+    levels = sum(_most_bought(params, item) for item in params.items)
     steps = _most_steps(params)
     return min(levels, math.floor(steps)) + 1 if math.isfinite(steps) else levels + 1
 
@@ -213,17 +230,22 @@ def work(params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False)
     `postcheck`, known without running them: Model 3's `work` for each LRU's
     curve twice, as `postcheck` computes it again, and Model 2's
     `allocation_work` for the steps over the LRUs."""
-    curves = sum(model_3.work(as_model_3(params, item), raised_precision=raised_precision) for item in params.items)
+    curves = sum(
+        model_3.work(as_model_3(params, item), raised_precision=raised_precision, least_stocks=item.stock_on_hand)
+        for item in params.items
+    )
     return finite_or_inf(2 * curves + allocation_work(_most_steps(params), len(params.items)))
 
 
 def precompute(raw: object, params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:
-    """How this input's table will be computed, as a record: the LRUs' input
-    paths and units per system, the LRUs whose horizon ends their curve, the
-    arithmetic and the bases' pipeline distribution. `ValueError` if it
-    cannot be computed at all (`check_computable`)."""
+    """How this input's table will be computed, as a record: the LRUs'
+    input paths and units per system, the stock on hand the table starts
+    from, the LRUs whose horizon ends their curve, the arithmetic and the
+    bases' pipeline distribution. `ValueError` if it cannot be computed at
+    all (`check_computable`)."""
     check_computable(params, raised_precision=raised_precision)
     raw_items = getattr(raw, "items", [])
+    held = [_held(item) for item in params.items]
     return [
         *(raw.path_checks() if raw_items else []),
         *(
@@ -231,10 +253,12 @@ def precompute(raw: object, params: DepotMultiBaseMultiLRUInput, *, raised_preci
             for item in raw_items
             for check in pooled_units_checks(item.item_name, item.quantity_per_system, params.number_of_systems)
         ),
+        *stock_on_hand_checks(held),
         *_horizon_checks(params),
         *pipeline_precision_checks(
             pipeline_means(params),
             raised_precision=raised_precision,
+            stock_on_hand=any(held),
             computed="Every pipeline's recursion and each LRU's expected backorders, added up over the bases,",
         ),
         model_3.approximation_check(params),
@@ -245,7 +269,7 @@ def _horizon_checks(params: DepotMultiBaseMultiLRUInput) -> list[Check]:
     ended = [
         item
         for item in params.items
-        if params.cost_cap / item.unit_cost + COST_CAP_TOLERANCE >= item.max_stock_level + 1
+        if params.cost_cap / item.unit_cost + COST_CAP_TOLERANCE >= item.max_stock_level - _held(item) + 1
     ]
     if not ended:
         return []
@@ -276,11 +300,14 @@ def postcheck(
         found = model_3.postcheck_findings(alone, curve)
         empty = model_3.empty_findings(alone, curve)
         if found or empty:
-            checks = rounding_checks(found, curve, in_decimal=raised_precision, empty=empty)
+            checks = rounding_checks(
+                found, curve, in_decimal=raised_precision, empty=empty, stock_on_hand=_held(item) > 0
+            )
             findings += [replace(check, item=item.item_name) for check in checks]
         if params.number_of_systems and curve["expected_backorders"].iloc[0] > params.number_of_systems:
             short.append(item.item_name)
-    in_range = allocation_range_checks(table, raised_precision=raised_precision)
+    held = any(_held(item) for item in params.items)
+    in_range = allocation_range_checks(table, raised_precision=raised_precision, stock_on_hand=held)
     if any(check.level == "warning" for check in findings):
         in_range = [check for check in in_range if check.level == "warning"]
     return [*in_range, *undefined_availability_checks(table, ", ".join(short) or "all items"), *findings]

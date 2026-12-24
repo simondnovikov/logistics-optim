@@ -356,3 +356,30 @@ def test_a_sheet_the_model_can_do_without_is_not_missing(applications):
     assert result.missing == ()
     assert result.can_run
     assert read_frames(spec, frames).applications == []
+
+
+@pytest.mark.parametrize("name", ["depot_multi_base_multi_lru", "depot_multi_base_multi_lru_multi_sru"])
+@pytest.mark.parametrize("base_stocks", ["absent", "empty"])
+def test_no_base_stocks_is_not_missing_and_one_without_its_base_is(name, base_stocks):
+    spec = get_model(name)
+    frames = spec.tabular.to_frames(spec.example)
+    given = frames.pop("base_stocks")
+    if base_stocks == "empty":
+        frames["base_stocks"] = given
+
+    assert spec.tabular.missing_inputs(frames) == []
+    result = by_model(frames)[name]
+    assert result.missing == () and result.can_run
+
+    row = {"item_name": spec.example.items[0].item_name, "stock_on_hand": 2}
+    result = by_model(frames | {"base_stocks": pd.DataFrame([row])})[name]
+    assert [(m.sheet, m.target, m.rows) for m in result.missing] == [("base_stocks", "base_name", (0,))]
+
+
+def test_the_stock_on_hand_of_model_2s_items_is_ignored_by_the_models_that_read_the_depots():
+    spec = get_model("depot_multi_base_multi_lru")
+    frames = spec.tabular.to_frames(spec.example)
+    frames["items"]["stock_on_hand"] = 4
+
+    assert read_frames(spec, frames) == spec.example
+    assert by_model(frames)[spec.name].can_run

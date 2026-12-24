@@ -6,9 +6,24 @@ from collections.abc import Iterable, Mapping
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...names import check_unique
-from ..depot_multi_base_multi_lru.schema import Stock, stock_column
+from ..depot_multi_base_multi_lru.schema import (
+    BaseStock,
+    Stock,
+    check_base_stocks,
+    stock_at_bases,
+    stock_column,
+)
 from ..depot_multi_base_single_lru.schema import DEPOT, Base
 from ..single_base_single_lru_multi_sru.schema import SRU
+
+
+class SRUStock(BaseModel):
+    """The spares of one SRU held at the depot."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    sru_name: str = Field(description="The SRU, one of the LRU's `srus`.")
+    stock_on_hand: int = Field(ge=0, description="Spares of the SRU already owned.")
 
 
 class LRUItem(BaseModel):
@@ -32,6 +47,33 @@ class LRUItem(BaseModel):
     max_item_cost: float = Field(
         gt=0, description="The most to spend on this LRU and its SRUs, at the depot and the bases together."
     )
+    depot_stock_on_hand: int = Field(
+        default=0, ge=0, description="Spares of this LRU already owned at the depot; the table starts there."
+    )
+    base_stocks: list[BaseStock] = Field(
+        default_factory=list, description="The same at the bases; a base not listed holds none."
+    )
+    sru_stocks: list[SRUStock] = Field(
+        default_factory=list, description="The spares of its SRUs already owned; an SRU not listed has none."
+    )
+
+    @property
+    def stock_on_hand(self) -> dict[str, int]:
+        """The spares already owned: the LRU's at the depot and at each
+        base, and each SRU's, by name."""
+        given = {row.sru_name: row.stock_on_hand for row in self.sru_stocks}
+        srus = {sru.sru_name: given.get(sru.sru_name, 0) for sru in self.srus}
+        return {DEPOT: self.depot_stock_on_hand} | stock_at_bases(self.bases, self.base_stocks) | srus
+
+    @model_validator(mode="after")
+    def _stocks_have_a_place(self) -> LRUItem:
+        check_base_stocks(self.item_name, self.bases, self.base_stocks)
+        names = [row.sru_name for row in self.sru_stocks]
+        check_unique(names, "sru_name", f"the sru_stocks of {self.item_name}")
+        unknown = set(names) - {sru.sru_name for sru in self.srus}
+        if unknown:
+            raise ValueError(f"{self.item_name}: its sru_stocks name {', '.join(sorted(unknown))}, not among its srus")
+        return self
 
 
 class DepotMultiBaseMultiLRUMultiSRUInput(BaseModel):

@@ -183,6 +183,17 @@ efficient solution is missed, a point the curve marks efficient can lie
 above the boundary of all solutions. The tests keep one case of each
 kind.
 
+### Least stocks
+
+The functions below with `least_stocks` take a stock by name (0 where it is
+left out): `depot`'s and each base's of the LRU, and each SRU's. Model 11
+sets it to the stock on hand; this model's own input has no such column. The
+three steps start at those stocks, at a cost of 0, no row holds less
+anywhere, and `cumulative_cost` and `cost_cap` count what is above them,
+while the `stock_level_*` columns are the whole stock. Step 2 still takes
+the bases to hold nothing, as the source has it, whatever their least stocks,
+which enter in Step 3. In `work` every table also has the rows below them.
+
 ### `lru_arrival_rate(params)`
 
 The bases' arrival rates added up: the rate at which defect LRUs reach the
@@ -198,7 +209,7 @@ The depot's workshop as Model 4's input, for Steps 1 and 2: the LRU (named
 `depot`) at the depot's price, with `depot_time` as its repair time, the
 SRUs and the cost cap, under METRIC.
 
-### `sru_solutions(params, *, raised_precision=False)`
+### `sru_solutions(params, *, raised_precision=False, least_stocks=None)`
 
 Step 1: Model 4's `sru_steps` on `workshop_input`, every SRU solution whose
 cost is within the cap, with Model 4's `sru_solutions` columns (index
@@ -220,10 +231,11 @@ distribution:
   backorders at or below zero in the arithmetic used (`postcheck`
   reports it).
 
-### `depot_curves(params, *, raised_precision=False)`
+### `depot_curves(params, *, raised_precision=False, least_stocks=None)`
 
 Step 2's curves: for each SRU solution in turn, a table over every depot
-stock the cap leaves for it, from 0 up, with no stock at the bases (a
+stock the cap leaves for it, from 0, or its least, up, with no stock at the
+bases (a
 generator). In doubles the depot's backorders are computed for many SRU
 solutions together (`logistics_optim.tails.grouped_backorders`), with the
 values `depot_lru_table` has. Columns:
@@ -236,7 +248,7 @@ values `depot_lru_table` has. Columns:
 - `sru_expected_backorders`, the SRU solution's summed backorders;
 - `depot_distribution`: `poisson` or `empty`.
 
-### `depot_solutions(params, *, raised_precision=False)`
+### `depot_solutions(params, *, raised_precision=False, least_stocks=None)`
 
 Step 2's convex hull: Model 4's `efficient_curve` over `depot_curves`,
 every point with `efficient`, whether it is one of Step 2's efficient
@@ -278,7 +290,7 @@ Poisson's variance, 0, in `number`s (`float` or `Decimal`), the form
 `logistics_optim.availability.fleet_systems` takes: a mean of 0 where the
 pipeline is empty.
 
-### `base_curve(params, depot_solution, *, raised_precision=False)`
+### `base_curve(params, depot_solution, *, raised_precision=False, least_stocks=None)`
 
 Step 3 for one of Step 2's solutions (a row of `depot_solutions`): Model
 2's `efficient_solutions` over `base_tables`, each base's spares at its own
@@ -292,7 +304,7 @@ the Step 2 solution's `depot_expected_backorders`,
 `sru_expected_backorders` and `depot_distribution`, and `base_distribution`
 (`poisson` or `empty`).
 
-### `restricted_curves(params, *, raised_precision=False)`
+### `restricted_curves(params, *, raised_precision=False, least_stocks=None)`
 
 Step 3's curves, gathered by SRU solution (a generator; in doubles the
 bases' tables of many of Step 2's solutions are computed together, with the
@@ -316,7 +328,7 @@ equal costs, by expected backorders (index `solution`), with `efficient`,
 whether it lies on the southwestern boundary of their convex hull, a vertex
 or on an edge.
 
-### `analytic_efficient_curve(params, *, raised_precision=False)`
+### `analytic_efficient_curve(params, *, raised_precision=False, least_stocks=None)`
 
 `efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`. It
 has the columns of `base_curve` and `efficient`, and every solution
@@ -448,7 +460,7 @@ the computation runs in doubles, with the largest pipeline mean, or, when
 asked, in decimal; and an `info` check naming the
 approximation, METRIC (`approximation_check()`).
 
-### `postcheck(params, table, *, raised_precision=False)`
+### `postcheck(params, table, *, raised_precision=False, least_stocks=None)`
 
 Gives a `warning` for each of:
 
@@ -471,7 +483,7 @@ the depot's or the bases' pipelines were taken as empty: `info` in doubles,
 where their mean is below the smallest positive double, and a `warning` at
 raised precision, whose recursions lose it sooner.
 
-### `table_rows(params, *, raised_precision=False)`
+### `table_rows(params, *, raised_precision=False, least_stocks=None)`
 
 An upper bound on the rows of `analytic_efficient_curve(params,
 raised_precision=raised_precision)`, computed without Step 3. The table has
@@ -499,7 +511,7 @@ of the cap buys at the cheapest base.
   stock, so Model 4's bound holds as well, and the lower of the two
   is given.
 
-### `work(params, *, raised_precision=False)`
+### `work(params, *, raised_precision=False, least_stocks=None)`
 
 An upper bound on the elementary steps `analytic_efficient_curve` takes at
 that precision, in Model 1's unit, known without running Step 3. Unlike the
@@ -562,7 +574,7 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   (many SRU solutions, few of them efficient); `STEPS_1_2_WORK_COMPUTED`
   keeps that to a few seconds.
 
-### `steps_1_2_work(params, *, in_decimal)`
+### `steps_1_2_work(params, *, in_decimal, least_stocks=None)`
 
 Bounds Steps 1 and 2: Model 4's `step_1_work` on `workshop_input`, and for
 each SRU solution, with B of the cap left, `DEPOT_CURVE_WORK` (1,000) and a

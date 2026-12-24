@@ -1,6 +1,6 @@
 [project]
 name = "logistics-optim"
-version = "0.28.4"
+version = "0.29.0"
 description = "Analytic spare-parts inventory optimization models"
 readme = "README.md"
 authors = [

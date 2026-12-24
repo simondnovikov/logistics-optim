@@ -1,10 +1,11 @@
 """Organization-facing input for Model 10, and its resolution into the
 model-ready `DepotMultiBaseMultiLRUInput`.
 
-Four sheets: `items` (one row per LRU: name, cost, repair time, and its
-reliability figures), `bases` (one row per base: its fleet and how much it
-flies), `arrivals` (optional: one row per LRU and base whose arrival rate is
-known) and `settings` (transport times, cost cap, approximation, fleet
+Five sheets: `items` (one row per LRU: name, cost, repair time, its
+reliability figures and its stock at the depot), `bases` (one row per base:
+its fleet and how much it flies), `arrivals` (optional: one row per LRU and
+base whose arrival rate is known), `base_stocks` (optional: one row per LRU
+and base that holds spares of it) and `settings` (transport times, cost cap, approximation, fleet
 size). Each time carries its own unit; `resolve()` converts them all via
 `logistics_optim.units`.
 """
@@ -27,7 +28,12 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import arrival_rate_path_checks, complete_paths
-from logistics_optim.names import default_cost_cap, refuse_repeated, refuse_reserved
+from logistics_optim.names import (
+    above_horizon,
+    default_cost_cap,
+    refuse_repeated,
+    refuse_reserved,
+)
 from logistics_optim.precision import rounded_sum
 from logistics_optim.units import TimeUnit, days
 
@@ -87,7 +93,15 @@ class ItemRawInput(BaseModel):
         ge=0,
         description=(
             "The most spares of this LRU to consider, at the depot and the bases together; if omitted, enough to "
-            "cover its pipelines with a wide margin."
+            "cover its pipelines with a wide margin, on top of its stock on hand."
+        ),
+    )
+    depot_stock_on_hand: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Spares of this LRU already owned at the depot; the list starts from them, and those of the base_stocks "
+            "sheet, and buys more."
         ),
     )
 
@@ -123,6 +137,24 @@ class ArrivalRawInput(BaseModel):
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
 
 
+class BaseStockRawInput(BaseModel):
+    """The spares of one LRU held at one base, as a row of the
+    `base_stocks` sheet."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    item_name: str = Field(description="The LRU, as on the items sheet.")
+    base_name: str = Field(description="The base, as on the bases sheet.")
+    stock_on_hand: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Spares of this LRU already owned at this base; the list starts from them and buys more. An LRU and base "
+            "without a row hold none."
+        ),
+    )
+
+
 # an LRU's `arrivals` rows by base
 Arrivals = dict[str, ArrivalRawInput]
 
@@ -149,6 +181,7 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
     items: list[ItemRawInput] = Field(min_length=2)
     bases: list[BaseRawInput] = Field(min_length=1)
     arrivals: list[ArrivalRawInput] = Field(default_factory=list)
+    base_stocks: list[BaseStockRawInput] = Field(default_factory=list)
     transport_time_base_to_depot: float = Field(
         ge=0, description="Time to send a defect unit from a base to the depot, in its _unit."
     )
@@ -164,7 +197,10 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
     cost_cap: float | None = Field(
         default=None,
         gt=0,
-        description="C^max; if omitted, the cost of every LRU's max_stock_level.",
+        description=(
+            "C^max, for what is bought; if omitted, the cost of buying every LRU from its stock on hand up to its "
+            "max_stock_level."
+        ),
     )
     approximation: Approximation = Field(
         default="vari-metric",
@@ -197,7 +233,13 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
 
     @model_validator(mode="after")
     def _sheets_agree(self) -> DepotMultiBaseMultiLRURawInput:
-        errors = [*self._shared_columns(), *arrival_errors(self), *pathless_errors(self)]
+        errors = [
+            *self._shared_columns(),
+            *arrival_errors(self),
+            *pathless_errors(self),
+            *base_stock_errors(self),
+            *self._above_horizon(),
+        ]
         if errors:
             # pydantic keeps these locations, each a row of one of the sheets
             raise ValidationError.from_exception_data(type(self).__name__, errors)
@@ -210,6 +252,18 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
             input_error("shared_stock_column", ("items", position[stock[0]], "item_name"), shared_column_message(stock, other), stock[0])
             for stock, other in shared.items()
         ]
+
+    def _above_horizon(self) -> list[InitErrorDetails]:
+        at_bases = base_stocks_by_item(self)
+        errors = []
+        for i, item in enumerate(self.items):
+            if item.max_stock_level is None:
+                continue
+            held = item.depot_stock_on_hand + sum(at_bases[item.item_name].values())
+            message = above_horizon(item.item_name, held, item.max_stock_level)
+            if message:
+                errors.append(input_error("stock_above_horizon", ("items", i), message, item))
+        return errors
 
     def arrivals_by_item(self) -> dict[str, Arrivals]:
         """Each LRU's `arrivals` rows by base."""
@@ -229,12 +283,13 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
 class LRUSheets(Protocol):
     """The sheets an LRU's arrival rate at each base comes from: `items`,
     rows with `ItemRawInput`'s `INPUT_PATHS` and arrival-rate columns, and
-    `bases` and `arrivals` as here. Model 10's raw input, and any other
-    with these three sheets."""
+    `bases` and `arrivals` as here; and `base_stocks`. Model 10's raw input,
+    and any other with these four sheets."""
 
     items: Sequence[Any]
     bases: Sequence[BaseRawInput]
     arrivals: Sequence[ArrivalRawInput]
+    base_stocks: Sequence[BaseStockRawInput]
 
 
 def arrivals_by_item(raw: LRUSheets) -> dict[str, Arrivals]:
@@ -243,6 +298,15 @@ def arrivals_by_item(raw: LRUSheets) -> dict[str, Arrivals]:
     for row in raw.arrivals:
         rows.setdefault(row.item_name, {})[row.base_name] = row
     return rows
+
+
+def base_stocks_by_item(raw: LRUSheets) -> dict[str, dict[str, int]]:
+    """Each LRU's stock on hand by base, where the `base_stocks` sheet gives some."""
+    stocks: dict[str, dict[str, int]] = {item.item_name: {} for item in raw.items}
+    for row in raw.base_stocks:
+        if row.stock_on_hand:
+            stocks.setdefault(row.item_name, {})[row.base_name] = row.stock_on_hand
+    return stocks
 
 
 def lru_paths(raw: LRUSheets, item: Any, arrivals: Arrivals) -> list[str]:
@@ -283,22 +347,30 @@ def lru_path_checks(raw: LRUSheets) -> list[Check]:
 def arrival_errors(raw: LRUSheets) -> list[InitErrorDetails]:
     """The `arrivals` rows naming an LRU or a base the other sheets do not
     have, and those repeating a pair, each at its row."""
+    return _pair_errors(raw, "arrivals", "repeated_arrival")
+
+
+def base_stock_errors(raw: LRUSheets) -> list[InitErrorDetails]:
+    """The same of the `base_stocks` rows."""
+    return _pair_errors(raw, "base_stocks", "repeated_base_stock")
+
+
+def _pair_errors(raw: LRUSheets, sheet: str, repeated: str) -> list[InitErrorDetails]:
     names = {
         "item_name": ("items", {item.item_name for item in raw.items}),
         "base_name": ("bases", {base.base_name for base in raw.bases}),
     }
     errors, seen = [], set()
-    for i, row in enumerate(raw.arrivals):
-        for column, (sheet, known) in names.items():
+    for i, row in enumerate(getattr(raw, sheet)):
+        for column, (listed, known) in names.items():
             name = getattr(row, column)
             if name not in known:
-                errors.append(
-                    input_error("unknown_arrivals_name", ("arrivals", i, column), f"{name} is not on the {sheet} sheet", name)
-                )
+                message = f"{name} is not on the {listed} sheet"
+                errors.append(input_error(f"unknown_{sheet}_name", (sheet, i, column), message, name))
         pair = (row.item_name, row.base_name)
         if pair in seen:
             message = f"{row.item_name} at {row.base_name} has more than one row"
-            errors.append(input_error("repeated_arrival", ("arrivals", i), message, row))
+            errors.append(input_error(repeated, (sheet, i), message, row))
         seen.add(pair)
     return errors
 
@@ -334,13 +406,15 @@ def input_error(kind: str, loc: tuple[int | str, ...], message: str, value: Any)
 def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
     """Derive the model-ready input with every rate and time in days. If
     omitted, an LRU's `max_stock_level` is Model 1's default horizon for its
-    whole fleet's pipeline with no stock at the depot (Model 3's default),
-    `cost_cap` the cost of every LRU's, and `number_of_systems` the bases'
-    added up when each base gives one."""
+    whole fleet's pipeline with no stock at the depot (Model 3's default)
+    plus its stock on hand: the horizon is one number for the depot and all
+    bases, and stock at one place is no spare at another. `cost_cap` is the
+    cost of buying every LRU from its stock on hand up to its horizon, and
+    `number_of_systems` the bases' added up when each base gives one."""
     to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
     to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
-    arrivals = arrivals_by_item(raw)
-    items = []
+    arrivals, base_stocks = arrivals_by_item(raw), base_stocks_by_item(raw)
+    items, to_buy = [], []
     for item in raw.items:
         name, given = item.item_name, arrivals[item.item_name]
         path = lru_paths(raw, item, given)[0]
@@ -355,23 +429,29 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
                 f"{name}: its arrival rates at the bases times the transport and repair times are not a finite "
                 "number once converted to a common time unit"
             )
+        at_bases = base_stocks[name]
+        held = item.depot_stock_on_hand + sum(at_bases.values())
+        max_stock_level = item.max_stock_level
+        if max_stock_level is None:
+            max_stock_level = default_max_stock_level(pipeline) + held
+        to_buy.append((name, max_stock_level - held, item.unit_cost))
         items.append(
             {
                 "item_name": name,
                 "unit_cost": item.unit_cost,
                 "mean_repair_time": mean_repair_time,
                 "bases": [{"base_name": base_name, "arrival_rate": rate} for base_name, rate in rates.items()],
-                "max_stock_level": default_max_stock_level(pipeline)
-                if item.max_stock_level is None
-                else item.max_stock_level,
+                "max_stock_level": max_stock_level,
+                "depot_stock_on_hand": item.depot_stock_on_hand,
+                "base_stocks": [
+                    {"base_name": base_name, "stock_on_hand": stock} for base_name, stock in at_bases.items()
+                ],
             }
         )
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        # at least one unit's cost, for a horizon of 0 on every LRU
-        cost_cap = default_cost_cap([(i["item_name"], i["max_stock_level"], i["unit_cost"]) for i in items]) or min(
-            i["unit_cost"] for i in items
-        )
+        # at least one unit's cost, for LRUs that start at their horizon
+        cost_cap = default_cost_cap(to_buy) or min(item.unit_cost for item in raw.items)
     number_of_systems = raw.number_of_systems
     if number_of_systems is None and all(base.number_of_systems is not None for base in raw.bases):
         number_of_systems = sum(base.number_of_systems for base in raw.bases)

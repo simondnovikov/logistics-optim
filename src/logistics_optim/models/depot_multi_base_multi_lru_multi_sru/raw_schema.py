@@ -1,11 +1,13 @@
 """Organization-facing input for Model 11, and its resolution into the
 model-ready `DepotMultiBaseMultiLRUMultiSRUInput`.
 
-Five sheets: Model 10's `items` (one row per LRU: name, cost, repair time,
-its reliability figures and the most to spend on it), `bases` (one row per
-base: its fleet and how much it flies) and `arrivals` (optional: one row
-per LRU and base whose arrival rate is known); Model 5's `srus`, with the
-LRU each SRU belongs to (one row per SRU, its arrival rate given directly
+Six sheets: Model 10's `items` (one row per LRU: name, cost, repair time,
+its reliability figures, the most to spend on it and its stock at the
+depot), `bases` (one row per base: its fleet and how much it flies),
+`arrivals` (optional: one row per LRU and base whose arrival rate is known)
+and `base_stocks` (optional: one row per LRU and base that holds spares of
+it); Model 5's `srus`, with the LRU each SRU belongs to and its stock (one
+row per SRU, its arrival rate given directly
 or as its share of its LRU's); and `settings` (transport times, cost cap,
 fleet size). Each time carries its own unit; `resolve()` converts them all
 via `logistics_optim.units`.
@@ -37,9 +39,12 @@ from logistics_optim.units import TimeUnit, days
 from ..depot_multi_base_multi_lru.raw_schema import (
     ArrivalRawInput,
     BaseRawInput,
+    BaseStockRawInput,
     arrival_errors,
     arrival_rate_at,
     arrivals_by_item,
+    base_stock_errors,
+    base_stocks_by_item,
     input_error,
     lru_path_checks,
     lru_paths,
@@ -96,14 +101,22 @@ class ItemRawInput(BaseModel):
         gt=0,
         description=(
             "The most to spend on this LRU and its SRUs; if omitted, the cost of enough spare LRUs to cover all its "
-            "pipelines with no stock anywhere."
+            "pipelines with no stock anywhere. It does not count the stock on hand."
+        ),
+    )
+    depot_stock_on_hand: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Spares of this LRU already owned at the depot; the list starts from them, those of the base_stocks "
+            "sheet and those of its SRUs, and buys more."
         ),
     )
 
 
 class SRURawInput(_Model5SRURawInput):
     """One SRU, as a row of the `srus` sheet: Model 5's, with the LRU it
-    belongs to."""
+    belongs to and its stock on hand."""
 
     share_of_lru_failures: float | None = Field(
         default=None,
@@ -114,6 +127,11 @@ class SRURawInput(_Model5SRURawInput):
         ),
     )
     item_name: str = Field(description="The LRU this SRU belongs to, as on the items sheet.")
+    stock_on_hand: int = Field(
+        default=0,
+        ge=0,
+        description="Spares of this SRU already owned, at the depot; the list starts from them and buys more.",
+    )
 
 
 class DepotMultiBaseMultiLRUMultiSRURawInput(BaseModel):
@@ -124,6 +142,7 @@ class DepotMultiBaseMultiLRUMultiSRURawInput(BaseModel):
     items: list[ItemRawInput] = Field(min_length=2)
     bases: list[BaseRawInput] = Field(min_length=1)
     arrivals: list[ArrivalRawInput] = Field(default_factory=list)
+    base_stocks: list[BaseStockRawInput] = Field(default_factory=list)
     srus: list[SRURawInput] = Field(min_length=1)
     transport_time_base_to_depot: float = Field(
         ge=0, description="Time to send a defect LRU from a base to the depot, in its _unit."
@@ -138,7 +157,7 @@ class DepotMultiBaseMultiLRUMultiSRURawInput(BaseModel):
         default="day", description="Time unit of transport_time_depot_to_base."
     )
     cost_cap: float | None = Field(
-        default=None, gt=0, description="C^max; if omitted, every LRU's max_item_cost added up."
+        default=None, gt=0, description="C^max, for what is bought; if omitted, every LRU's max_item_cost added up."
     )
     number_of_systems: int | None = Field(
         default=None,
@@ -180,6 +199,7 @@ class DepotMultiBaseMultiLRUMultiSRURawInput(BaseModel):
             *self._shared_columns(),
             *arrival_errors(self),
             *pathless_errors(self),
+            *base_stock_errors(self),
             *self._unknown_lrus(),
             *self._without_srus(),
         ]
@@ -270,7 +290,7 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
     one."""
     to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
     to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
-    arrivals = arrivals_by_item(raw)
+    arrivals, base_stocks = arrivals_by_item(raw), base_stocks_by_item(raw)
     srus = raw.srus_by_item()
     items = []
     for item in raw.items:
@@ -320,6 +340,15 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
                 "bases": [{"base_name": base_name, "arrival_rate": rate} for base_name, rate in rates.items()],
                 "srus": family_srus,
                 "max_item_cost": max_item_cost,
+                "depot_stock_on_hand": item.depot_stock_on_hand,
+                "base_stocks": [
+                    {"base_name": base_name, "stock_on_hand": stock} for base_name, stock in base_stocks[name].items()
+                ],
+                "sru_stocks": [
+                    {"sru_name": sru.sru_name, "stock_on_hand": sru.stock_on_hand}
+                    for sru in srus[name]
+                    if sru.stock_on_hand
+                ],
             }
         )
     cost_cap = raw.cost_cap

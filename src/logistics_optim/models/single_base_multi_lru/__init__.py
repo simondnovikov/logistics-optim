@@ -23,7 +23,7 @@ from .compute import (
 )
 from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_stock_levels_by_item
-from .raw_schema import SingleBaseMultiLRURawInput, resolve
+from .raw_schema import ItemRawInput, SingleBaseMultiLRURawInput, resolve
 from .schema import LRUItem, SingleBaseMultiLRUInput
 
 SPEC = ModelSpec(
@@ -45,6 +45,7 @@ SPEC = ModelSpec(
 __all__ = [
     "EXAMPLE",
     "SPEC",
+    "ItemRawInput",
     "LRUItem",
     "SingleBaseMultiLRUInput",
     "SingleBaseMultiLRURawInput",

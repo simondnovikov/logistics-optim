@@ -150,7 +150,7 @@ The name of the LRU's stock column.
 
 The SRUs' arrival rates added up.
 
-### `sru_tables(params, *, raised_precision=False)`
+### `sru_tables(params, *, raised_precision=False, least_stocks=None)`
 
 Model 1's `backorder_table` for each SRU's pipeline, for every stock up to
 one past `max_sru_stock`: the allocation can then take the step that
@@ -160,7 +160,7 @@ SRU whose table ran out. Its `expected_backorders` and
 the same pipeline and stock range share one table (Model 1's
 `backorder_tables`).
 
-### `sru_solutions(params, *, raised_precision=False)`
+### `sru_solutions(params, *, raised_precision=False, least_stocks=None)`
 
 The efficient SRU solutions: Model 2's `efficient_solutions` on
 `sru_tables`, for every step whose SRU cost is within the cap. One row per
@@ -173,7 +173,14 @@ step (index `sru_step`, step 0 buying nothing), with columns:
 - `expected_backorders` and `backorder_variance`, the SRUs' added up, read
   from the tables.
 
-### `sru_steps(params, tables)`
+With `least_stocks`, a stock by SRU name (0 for one left out), step 0 is
+those stocks at a cost of 0, no solution holds less of an SRU, and
+`cumulative_cost`, `cost_cap` and `max_sru_stock` count what is above them.
+`sru_tables`, `sru_steps` and `step_1_work` take the same argument, which
+Model 5 passes on; this model's own input has no such column, and its LRU
+stock always starts at 0.
+
+### `sru_steps(params, tables, *, least_stocks=None)`
 
 `sru_solutions` from given `sru_tables`, before its sums are rounded to
 doubles: at raised precision they keep the tables' `Decimal` values. Model
@@ -370,7 +377,7 @@ An upper bound on the elementary steps `analytic_efficient_curve` takes at
 that precision, in Model 1's unit, known without running it:
 
 - `RUN_WORK` (3,000);
-- `step_1_work(params, *, in_decimal)`: Model 1's table for each SRU
+- `step_1_work(params, *, in_decimal, least_stocks=None)`: Model 1's table for each SRU
   (`sru_levels` gives the prices and the levels the tables hold), and
   Model 2's allocation over them for at most Model 2's `allocation_steps`
   steps, each also summing every SRU's EBO_i and VBO_i (`STEP_SRU_WORK`,

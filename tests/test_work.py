@@ -14,10 +14,16 @@ from logistics_optim.availability import (
     fleet_systems_down_work,
 )
 from logistics_optim.models.depot_multi_base_multi_lru.schema import (
+    BaseStock,
+)
+from logistics_optim.models.depot_multi_base_multi_lru.schema import (
     LRUItem as Model10Item,
 )
 from logistics_optim.models.depot_multi_base_multi_lru_multi_sru.schema import (
     LRUItem as Model11Item,
+)
+from logistics_optim.models.depot_multi_base_multi_lru_multi_sru.schema import (
+    SRUStock,
 )
 from logistics_optim.models.depot_multi_base_single_lru.compute import (
     negative_binomial_columns,
@@ -56,6 +62,25 @@ RESIDUE_SRUS = [
     SRU(sru_name="cheap", arrival_rate=0.1, mean_repair_time=1.0, unit_cost=0.025),
     SRU(sru_name="dear", arrival_rate=1.0, mean_repair_time=10.0, unit_cost=1.0),
 ]
+
+
+def held(item: BaseModel, depot: int, bases: dict[str, int] | None = None, srus: dict[str, int] | None = None) -> BaseModel:
+    """An LRU of Model 10 or 11 with this stock on hand; Model 10's horizon is as far above it as it was above none."""
+    bases, srus = bases or {}, srus or {}
+    update = {
+        "depot_stock_on_hand": depot,
+        "base_stocks": [BaseStock(base_name=name, stock_on_hand=stock) for name, stock in bases.items()],
+    }
+    if isinstance(item, Model10Item):
+        update["max_stock_level"] = item.max_stock_level + depot + sum(bases.values())
+    else:
+        update["sru_stocks"] = [SRUStock(sru_name=name, stock_on_hand=stock) for name, stock in srus.items()]
+    return item.model_copy(update=update)
+
+
+def held_everywhere(item: BaseModel, stock: int) -> BaseModel:
+    srus = {sru.sru_name: stock for sru in getattr(item, "srus", [])}
+    return held(item, stock, {base.base_name: stock for base in item.bases}, srus)
 
 
 def model_1(p: BaseModel) -> list[Variant]:
@@ -107,6 +132,9 @@ def model_2(p: BaseModel) -> list[Variant]:
             for i in range(count)
         ]
 
+    def stocked(count: int, stock: int, more: int) -> list[BaseModel]:
+        return [item.model_copy(update={"stock_on_hand": stock, "max_stock_level": stock + more}) for item in items(count, 1)]
+
     # many cheap items run out of shortage probability long before the cap
     cheap = [
         LRUItem(item_name=f"c{i}", arrival_rate=0.01, mean_repair_time=1.0, unit_cost=0.001, max_stock_level=60)
@@ -127,6 +155,15 @@ def model_2(p: BaseModel) -> list[Variant]:
         ("residue", p.model_copy(update={"items": [*cheap, dear], "cost_cap": 1e4 + 30 * 60 * 0.001}), False),
         ("one cheap, 60 dear", p.model_copy(update={"items": [long, *dears], "cost_cap": 300.0}), False),
         ("example's items x 150", p.model_copy(update={"items": items(150, 1), "cost_cap": 3e4}), False),
+        # the tables hold the rows below the stock on hand too, and few steps are left to buy
+        ("much held, little bought", p.model_copy(update={"items": stocked(3, 150_000, 5)}), False),
+        ("much held, little bought, raised precision", p.model_copy(update={"items": stocked(3, 5_000, 5)}), True),
+        ("held of some items only", p.model_copy(update={"items": [*stocked(12, 2_000, 200), *items(24, 10)[12:]], "cost_cap": 5e6}), False),
+        (
+            "held of some items only, raised precision",
+            p.model_copy(update={"items": [*stocked(2, 1_000, 100), items(3, 10)[2]], "cost_cap": 5e6}),
+            True,
+        ),
     ]
 
 
@@ -528,6 +565,28 @@ def model_10(p: BaseModel) -> list[Variant]:
         ("one cheap LRU to its horizon, 10 dear", p.model_copy(update={"items": [cheap, *items(10, 3)], "cost_cap": 1e9}), False),
         # every curve is computed as far as the cap alone would buy, and few steps fit under it together
         ("30 LRUs, a cap of a few spares", p.model_copy(update={"items": items(30, 80), "cost_cap": 2e4}), False),
+        # every table has the rows below the stock on hand too: a base's again at every depot stock
+        ("much held, little bought", p.model_copy(update={"items": [held_everywhere(item, 20_000) for item in items(3, 4)]}), False),
+        (
+            "much held, little bought, raised precision",
+            p.model_copy(update={"items": [held_everywhere(item, 500) for item in items(3, 4)]}),
+            True,
+        ),
+        # the held rows alone, with nothing to buy
+        ("much held, nothing to buy", p.model_copy(update={"items": [held_everywhere(item, 500_000) for item in items(3, 0)]}), False),
+        (
+            "much held, nothing to buy, raised precision",
+            p.model_copy(update={"items": [held_everywhere(item, 2_000) for item in items(3, 0)]}),
+            True,
+        ),
+        # only some places' tables are longer, and the others' pipelines as they were
+        ("held at some places only", p.model_copy(update={"items": [held(item, 0, {"b1": 5_000}) for item in items(3, 20)]}), False),
+        ("held at the depot of one LRU only", p.model_copy(update={"items": [held(items(1, 20)[0], 5_000), *items(3, 20)[1:]]}), False),
+        (
+            "held at some places only, raised precision",
+            p.model_copy(update={"items": [held(item, 0, {"b1": 200}) for item in items(3, 12)]}),
+            True,
+        ),
     ]
 
 
@@ -580,6 +639,39 @@ def model_11(p: BaseModel) -> list[Variant]:
         ("2 families, 8 SRUs each", p.model_copy(update={"items": families(2, 4e5, srus=8)}), False),
         ("2 families, 8 SRUs each, raised precision", p.model_copy(update={"items": families(2, 2e5, srus=8)}), True),
         ("one cheap family to its horizon, 4 dear", p.model_copy(update={"items": [cheap, *families(4, 2e5)], "cost_cap": 1e9}), False),
+        # every table has the rows below the stock on hand too: the depot's at every SRU solution, a base's at
+        # every efficient solution of Step 2
+        ("much held, little bought", p.model_copy(update={"items": [held_everywhere(item, 5_000) for item in families(2, 1.5e5)]}), False),
+        (
+            "much held, little bought, raised precision",
+            p.model_copy(update={"items": [held_everywhere(item, 300) for item in families(2, 1.5e5)]}),
+            True,
+        ),
+        # the held rows alone, with nothing to buy
+        ("much held, nothing to buy", p.model_copy(update={"items": [held_everywhere(item, 1_000_000) for item in families(2, 1.0)]}), False),
+        (
+            "much held, nothing to buy, raised precision",
+            p.model_copy(update={"items": [held_everywhere(item, 3_000) for item in families(2, 1.0)]}),
+            True,
+        ),
+        # only some places' tables are longer, and the others' pipelines as they were
+        ("held at one base only", p.model_copy(update={"items": [held(item, 0, {"b1": 5_000}) for item in families(2, 3e5)]}), False),
+        ("held at the depot only", p.model_copy(update={"items": [held(item, 5_000) for item in families(2, 3e5)]}), False),
+        (
+            "held of one SRU only",
+            p.model_copy(update={"items": [held(item, 0, {}, {item.srus[0].sru_name: 100_000}) for item in families(2, 3e5)]}),
+            False,
+        ),
+        (
+            "held at one base only, raised precision",
+            p.model_copy(update={"items": [held(item, 0, {"b1": 300}) for item in families(2, 2e5)]}),
+            True,
+        ),
+        (
+            "held at the depot only, raised precision",
+            p.model_copy(update={"items": [held(item, 300) for item in families(2, 2e5)]}),
+            True,
+        ),
     ]
 
 
@@ -604,6 +696,9 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
     def spread(low: float, high: float) -> float:
         return 10 ** rng.uniform(low, high)
 
+    def some_stock(most: int = 30) -> int:
+        return rng.choice([0, 0, rng.randint(0, most)])
+
     if name == "single_base_single_lru":
         return p.model_copy(
             update={"arrival_rate": spread(-2, 2), "mean_repair_time": spread(-1, 2), "max_stock_level": rng.randint(1, 10_000)}
@@ -615,7 +710,8 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 arrival_rate=spread(-2, 1),
                 mean_repair_time=spread(-1, 2.5),
                 unit_cost=spread(0, 4),
-                max_stock_level=rng.randint(1, 2000),
+                max_stock_level=(level := rng.randint(1, 2000)),
+                stock_on_hand=some_stock(min(level, 30)),
             )
             for j in range(rng.randint(2, 40))
         ]
@@ -632,7 +728,7 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 mean_repair_time=spread(-1, 2),
                 unit_cost=spread(0, 4),
                 max_stock_level=(level := rng.randint(1, 2000)),
-                stock_on_hand=rng.choice([0, 0, rng.randint(0, min(level, 30))]),
+                stock_on_hand=some_stock(min(level, 30)),
             )
             for j in range(rng.randint(1, 30))
         ]
@@ -659,12 +755,16 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
     if name == MODEL_10:
         bases = [f"b{j}" for j in range(rng.randint(1, 6))]
         items = [
-            Model10Item(
-                item_name=f"i{i}",
-                unit_cost=spread(0, 3),
-                mean_repair_time=spread(-1, 1.5),
-                bases=[Base(base_name=base, arrival_rate=spread(-2, 0.7)) for base in bases],
-                max_stock_level=rng.randint(0, 40),
+            held(
+                Model10Item(
+                    item_name=f"i{i}",
+                    unit_cost=spread(0, 3),
+                    mean_repair_time=spread(-1, 1.5),
+                    bases=[Base(base_name=base, arrival_rate=spread(-2, 0.7)) for base in bases],
+                    max_stock_level=rng.randint(0, 40),
+                ),
+                some_stock(),
+                {base: some_stock() for base in bases},
             )
             for i in range(rng.randint(2, 8))
         ]
@@ -692,6 +792,10 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 max_item_cost=spread(1, 4.5),
             )
             for i in range(rng.randint(2, 6))
+        ]
+        items = [
+            held(item, some_stock(), {base: some_stock() for base in bases}, {sru.sru_name: some_stock() for sru in item.srus})
+            for item in items
         ]
         return p.model_copy(
             update={
@@ -1034,6 +1138,46 @@ def test_work_beyond_a_double_is_infinite_where_table_rows_is_not():
 
     assert spec.table_rows(params) == 10**400 + 1
     assert spec.work(params) == math.inf
+
+
+def with_stock(params: BaseModel, place: str, stock: int) -> BaseModel:
+    """The first item with this stock on hand: at the depot, its first base or of its first SRU, or of the item itself."""
+    first, *others = params.items
+    if place == "item":
+        first = first.model_copy(update={"stock_on_hand": stock, "max_stock_level": stock + 1})
+    elif place == "depot":
+        first = held(first, stock)
+    elif place == "base":
+        first = held(first, 0, {first.bases[0].base_name: stock})
+    else:
+        first = held(first, 0, {}, {first.srus[0].sru_name: stock})
+    return params.model_copy(update={"items": [first, *others]})
+
+
+STOCK_PLACES = [
+    ("single_base_multi_lru", "item"),
+    *((name, place) for name in (MODEL_10, MODEL_11) for place in ("depot", "base")),
+    (MODEL_11, "sru"),
+]
+
+
+@pytest.mark.parametrize("raised", [False, True])
+@pytest.mark.parametrize("cost_cap", [None, 1e200, 1.7e308])
+@pytest.mark.parametrize(("name", "place"), STOCK_PLACES)
+def test_work_of_a_huge_stock_on_hand_is_infinite_at_once(name, place, cost_cap, raised):
+    spec = get_model(name)
+    params = with_stock(spec.resolve(spec.example), place, 10**400)
+    if cost_cap:
+        params = params.model_copy(update={"cost_cap": cost_cap})
+
+    start = time.perf_counter()
+    work = spec.work(params, raised_precision=raised)
+
+    # Model 11 stops at the first family, which holds the stock, before it computes any first steps
+    assert time.perf_counter() - start < 0.1
+    assert work == math.inf
+    # what is held is no row: only what is bought above it is
+    assert 0 < spec.table_rows(params, raised_precision=raised) < 1e300
 
 
 TINY = 1e-300

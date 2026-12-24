@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ...names import check_unique
+from ...names import check_unique, check_within_horizon
 
 
 class LRUItem(BaseModel):
@@ -24,6 +24,12 @@ class LRUItem(BaseModel):
         ge=0,
         description="Highest stock level to tabulate this item's quotients up to.",
     )
+    stock_on_hand: int = Field(default=0, ge=0, description="Spares already owned; the table starts there.")
+
+    @model_validator(mode="after")
+    def _starts_within_its_table(self) -> LRUItem:
+        check_within_horizon(self.item_name, self.stock_on_hand, self.max_stock_level)
+        return self
 
 
 class SingleBaseMultiLRUInput(BaseModel):
