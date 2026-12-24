@@ -1,4 +1,4 @@
-"""Which tests a change runs (`scripts/model_tests.py`, and `--models` of tests/conftest.py), on a made-up
+"""Which tests a change runs, and how (`scripts/model_tests.py`, and `--models` of tests/conftest.py), on a made-up
 repository: what the real models are built on is theirs to change."""
 
 import importlib.util
@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -184,6 +185,163 @@ def test_several_changes(repo: Path) -> None:
     assert _plan(repo, f"{MODELS}leaf/compute.py", "uv.lock") == (EVERY, [], [])
 
 
+# goes over every model, and marks a test as timed
+WORK = (
+    "import pytest\nfrom logistics_optim.tails import tail\nfrom raw_examples import RAW_EXAMPLES\n"
+    "@pytest.mark.timed\ndef test_run_time(): ...\n"
+)
+# every model that reaches `tails`
+OF_TAILS = ["first", "second"]
+
+
+@pytest.mark.parametrize(
+    ("paths", "untimed_whole", "models"),
+    [
+        # files of models and test files alone: the timed cases are those of the models that the others are of
+        ([f"{MODELS}leaf/compute.py"], False, ["leaf"]),
+        ([f"{MODELS}first/compute.py"], False, ["first", "second"]),
+        ([f"{MODELS}leaf/compute.py", "tests/test_leaf.py"], False, ["leaf"]),
+        # a module that is no model's: every untimed case, and the timed ones of the models that import it
+        ([f"{PACKAGE}tails.py"], True, OF_TAILS),
+        ([f"{PACKAGE}registry.py"], True, ["first", "second"]),
+        ([f"{PACKAGE}tails.py", f"{MODELS}leaf/compute.py"], True, ["first", "leaf", "second"]),
+        # a test file that the timed tests do not import changes nothing for them
+        ([f"{PACKAGE}tails.py", "tests/test_leaf.py"], True, OF_TAILS),
+        # the file of the timed tests, or a test file it imports: every timed case
+        (["tests/test_work.py"], True, None),
+        (["tests/raw_examples.py"], True, None),
+        ([f"{MODELS}leaf/compute.py", "tests/test_work.py"], True, None),
+        ([f"{PACKAGE}tails.py", "tests/test_work.py"], True, None),
+        ([f"{PACKAGE}tails.py", "tests/raw_examples.py"], True, None),
+        # nothing imports these: every test
+        (["uv.lock"], True, None),
+        (["tests/conftest.py"], True, None),
+        ([f"{PACKAGE}tails.py", "uv.lock"], True, None),
+    ],
+)
+def test_which_timed_cases_a_change_runs(repo: Path, paths: list[str], untimed_whole: bool, models: list[str] | None) -> None:
+    _write(repo, {"tests/test_work.py": WORK})
+
+    planned = model_tests.plan(paths, repo)
+    ran = [part for part in model_tests.parts(planned, repo) if "tests/test_work.py" in part.files]
+
+    assert "tests/test_work.py" in (planned.whole if untimed_whole else planned.narrowed)
+    # the timed ones last, of that file alone
+    assert [part.timed for part in ran] == [False, True]
+    assert ran[0].models == (None if untimed_whole else tuple(models))
+    assert ran[1].files == ("tests/test_work.py",)
+    assert ran[1].models == (None if models is None else tuple(models))
+    # finding none is right only where cases were left out
+    assert ran[1].may_be_empty == (models is not None)
+
+
+def test_a_module_that_no_model_imports_runs_the_timed_cases_of_no_model(repo: Path) -> None:
+    _write(repo, {"tests/test_work.py": WORK + "from logistics_optim.eligibility import check\n"})
+
+    timed = model_tests.parts(model_tests.plan([f"{PACKAGE}eligibility.py"], repo), repo)[-1]
+
+    assert (timed.timed, timed.files, timed.models) == (True, ("tests/test_work.py",), ())
+    assert "--models=none" in timed.command()
+
+
+@pytest.mark.parametrize(
+    ("content", "timed"),
+    [
+        ("import pytest\n@pytest.mark.timed\ndef test(): ...\n", True),
+        ("import pytest\npytestmark = pytest.mark.timed\n", True),
+        ("from pytest import mark\n@mark.timed\ndef test(): ...\n", True),
+        ("def (:\n", True),
+        # a string, another mark, another thing of that name
+        ("CASES = 'pytest.mark.timed'\n", False),
+        ("import pytest\n@pytest.mark.slow\ndef test(): ...\n", False),
+        ("plan.timed\n", False),
+    ],
+)
+def test_the_files_that_mark_a_test_as_timed(repo: Path, content: str, timed: bool) -> None:
+    _write(repo, {"tests/test_work.py": content})
+
+    assert model_tests.has_timed("tests/test_work.py", repo) == timed
+
+
+def test_every_test_is_in_one_part_with_all(pytestconfig: pytest.Config) -> None:
+    whole = tuple(model_tests.test_files())
+    untimed, timed = model_tests.parts(model_tests.Plan(whole=whole))
+
+    assert (untimed.files, untimed.models, timed.models) == (whole, None, None)
+    assert "tests/test_work.py" in timed.files
+    # each other's opposite, by a marker that is registered
+    assert untimed.command()[5:11] == ["-m", "not timed", "-n", "6", "--dist", "loadgroup"]
+    assert timed.command()[5:] == ["-m", "timed", *timed.files]
+    assert any(marker.startswith("timed:") for marker in pytestconfig.getini("markers"))
+
+
+TWO_FILES = model_tests.Plan(whole=("tests/test_tails.py", "tests/test_work.py"))
+NARROWED = model_tests.Plan(narrowed=("tests/test_work.py",), models=("single_base_single_lru",))
+
+
+@pytest.mark.parametrize(
+    ("planned", "untimed", "timed", "result"),
+    [
+        (TWO_FILES, 0, 0, 0),
+        # either part's failure is the script's, and the other is run all the same
+        (TWO_FILES, 1, 0, 1),
+        (TWO_FILES, 0, 1, 1),
+        # test_tails.py has untimed tests, and test_work.py timed ones: finding none is a failure
+        (TWO_FILES, 5, 0, 1),
+        (TWO_FILES, 0, 5, 1),
+        # a file may hold timed tests alone
+        (model_tests.Plan(whole=("tests/test_work.py",)), 5, 0, 0),
+        # the models left in may have no timed case
+        (NARROWED, 0, 5, 0),
+        (NARROWED, 0, 4, 1),
+    ],
+)
+def test_the_scripts_result(
+    monkeypatch: pytest.MonkeyPatch, planned: model_tests.Plan, untimed: int, timed: int, result: int
+) -> None:
+    ran = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess:
+        ran.append(command)
+        status = 0 if "pytest" not in command else timed if "timed" in command else untimed
+        return subprocess.CompletedProcess(command, status)
+
+    monkeypatch.setattr(model_tests, "changed", list)
+    monkeypatch.setattr(model_tests, "plan", lambda paths: planned)
+    monkeypatch.setattr(model_tests, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setattr(sys, "argv", ["model_tests.py"])
+
+    assert model_tests.main() == result
+    # sync, lint, the untimed and then the timed
+    assert ["pytest" in command for command in ran] == [False, False, True, True]
+    assert ["timed" in command for command in ran[2:]] == [False, True]
+
+
+def test_a_change_whose_files_have_no_timed_test_runs_no_timed_part(repo: Path) -> None:
+    ran = model_tests.parts(model_tests.plan(["tests/test_leaf.py"], repo), repo)
+
+    assert [(part.files, part.timed) for part in ran] == [(("tests/test_leaf.py",), False)]
+
+
+def test_list_says_which_files_and_models_run_and_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setattr(model_tests, "changed", list)
+    monkeypatch.setattr(model_tests, "plan", lambda paths: NARROWED)
+    monkeypatch.setattr(model_tests, "subprocess", None)
+    monkeypatch.setattr(sys, "argv", ["model_tests.py", "--list"])
+
+    assert model_tests.main() == 0
+    said = capsys.readouterr().out.splitlines()
+    every = len(model_tests.test_files())
+    assert said == [
+        f"1 of {every} test files, the cases of single_base_single_lru, on 6 workers, but for the timed tests:",
+        "  tests/test_work.py",
+        f"1 of {every} test files, the cases of single_base_single_lru, their timed tests, after the others and by themselves:",
+        "  tests/test_work.py",
+    ]
+
+
 @pytest.mark.parametrize(
     "line",
     ["__import__('logistics_optim.models.second.unused')", "import pytest\npytest.importorskip('logistics_optim.models.second.unused')"],
@@ -332,6 +490,9 @@ def test_models_keeps_the_cases_of_those_models_and_the_cases_that_name_none(tmp
     ]
     both = [line for line in _collect(tmp_path, f"--models={asked},{another}").stdout.splitlines() if "::" in line]
     assert len(both) == len(kept) + 3
+    # of no model
+    neither = [line for line in _collect(tmp_path, "--models=none").stdout.splitlines() if "::" in line]
+    assert neither == kept[3:]
 
 
 @pytest.mark.parametrize("asked", ["", "no_such_model", "Model7"])

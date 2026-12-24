@@ -22,5 +22,12 @@ build-backend = "uv_build"
 dev = [
     "openpyxl>=3.1.5",
     "pytest>=9.1.1",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.16.1",
+]
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers"
+markers = [
+    "timed: asserts a measured time, so scripts/model_tests.py runs it after the others, in one process without workers",
 ]
