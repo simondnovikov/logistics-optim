@@ -27,6 +27,7 @@ Every number is finite.
 | `bases` | list of at least two `Base` | Model 3 `Base`s (`base_name`, `arrival_rate`), names unique and none `depot` or `pooled system` (`POOLED`, the pooled system's label in the checks). |
 | `cost_cap` | float, above 0 | As in Model 3. |
 | `number_of_systems` | int above 0, optional | As in Model 3. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether the table starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
 
 There is no `approximation`: the source's bounds are VARI-METRIC's.
 `as_model_3()` gives Model 3's input for the same depot and bases, under
@@ -39,7 +40,8 @@ Model 3's three sheets, with the same row classes (`ItemRawInput`,
 `BaseRawInput`) and column names:
 
 - `items` — exactly one row: `item_name`, `unit_cost`, `mean_repair_time`,
-  `mean_repair_time_unit`, `quantity_per_system`.
+  `mean_repair_time_unit`, `quantity_per_system`,
+  `start_at_pipeline_mean`.
 - `bases` — at least two rows: `base_name` and the arrival rate in any of
   Model 1's four ways (`INPUT_PATHS` is Model 1's).
 - `settings` — one row: both of Model 3's transport times and
@@ -57,6 +59,7 @@ Base names must differ (`repeated_base_name`) and none may be `depot` or
 | `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
+| `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect arrivals at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
@@ -209,6 +212,26 @@ Model 3's.
 
 ## Range, precision and checks
 
+With `start_at_pipeline_mean` on, the depot starts at the mean number of units
+on their way to it or in repair there, the bases' arrival rates added up times
+the transport and repair times, and each base at the mean number on their way
+to it from the depot, its own arrival rate times that transport time, each
+rounded down. These are Model 3's starts: a lateral shipment changes none of
+them.
+
+That stock is bought: `cumulative_cost` counts it in every row, and so do the
+limits on the cost. At every total stock from there on, the row is the best
+split with no less at any place. The pooled system's row there is that of the
+same total stock. Solutions with less stock at any place are not listed, and
+one of them may meet a target for less: where the first row already meets one,
+`logistics_optim.pipeline_start.restart_below_start` gives the input to
+compute the table again from without the option.
+
+Where the start costs `cost_cap` or more, the table starts as with the option
+off. `precompute` then records a `warning` naming the limit, and otherwise an
+`info` check with the number of spares bought for the start and their cost.
+`table_rows` and `work` count from the start.
+
 With a `quantity_per_system` above 1 the installed units are one pooled
 item: each base's arrival rate, as given, is that of all its units, and a
 backorder is a unit missing from any system there. `availability` is still
@@ -263,12 +286,12 @@ source's model, not an input error. S = 0 with T = 0 is computed.
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
-Records the bases' input paths; the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`); the arithmetic (Model 3's
+Records the bases' input paths; the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`); the checks of the start at the pipelines' means; the arithmetic (Model 3's
 `precision_checks`, with the pooled system); an `info` check on the bounds;
 an `info` check with S, R, D, A, T and F (or, at T = 0, that F is 0); an
 `info` check on the range of total stock the source's cases covered
 (`FITTED_STOCK_OVER_PIPELINE`, 0.72 to 1.44 times the pooled pipeline:
-every total stock is computed, and outside that range the two bounds
+every total stock, from the start on, is computed, and outside that range the two bounds
 approach each other); and, unless T = 0, a `warning` for each input outside
 the fitted range, or one `info` check saying every input is within it.
 

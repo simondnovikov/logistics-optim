@@ -22,6 +22,7 @@ from ...availability import (
     single_lru_availability,
 )
 from ...checks import Check, out_of_range
+from ...pipeline_start import PipelineStart, after_start, start_checks
 from ...precision import check_pipelines_computable, rounding_checks
 from ..depot_multi_base_single_lru import compute as model_3
 from ..depot_multi_base_single_lru.compute import (  # noqa: F401 - re-exported, generic over table shape
@@ -78,13 +79,19 @@ ROUNDING_ULPS = 64
 ROW_WORK = 3.0
 
 
+def pipeline_start(params: DepotMultiBaseSingleLRULateralInput) -> PipelineStart:
+    """Where the curve starts: Model 3's `pipeline_start`."""
+    return model_3.pipeline_start(params.as_model_3())
+
+
 def max_total_stock(params: DepotMultiBaseSingleLRULateralInput) -> int:
     """Model 3's s^max: the most spares, depot and bases together, that `cost_cap` buys."""
-    return model_3.max_total_stock(params.as_model_3())
+    model, start, _ = after_start(params.as_model_3(), pipeline_start(params))
+    return sum(start.values()) + model_3.max_total_stock(model)
 
 
 def table_rows(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> int:
-    """Rows `analytic_lateral_curve` will have: Model 3's, one per total stock 0..s^max."""
+    """Rows `analytic_lateral_curve` will have: Model 3's, one per total stock 0..s^max, or from its start on."""
     return model_3.table_rows(params.as_model_3())
 
 
@@ -278,15 +285,27 @@ def precompute(
     raw: object, params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False
 ) -> list[Check]:
     """How this input's table will be computed, as a record: the bases'
-    input paths, the arithmetic, the bounds, the interpolation and each
-    input outside the range the source fitted it on (a `warning`: the fit
-    is not known to hold there). `ValueError` if it cannot be computed at
-    all (`check_computable`)."""
+    input paths, the start at the pipelines' means (`start_checks`), the
+    arithmetic, the bounds, the interpolation and each input outside the
+    range the source fitted it on (a `warning`: the fit is not known to hold
+    there). `ValueError` if it cannot be computed at all
+    (`check_computable`)."""
     check_computable(params, raised_precision=raised_precision)
     paths = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
     pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
-    precision = model_3.precision_checks(pipeline_means(params), raised_precision=raised_precision)
-    return [*paths, *pooled, *precision, _bounds_check(), _interpolation_check(params), *_range_checks(params)]
+    start = pipeline_start(params)
+    precision = model_3.precision_checks(
+        pipeline_means(params), raised_precision=raised_precision, started=bool(start.on)
+    )
+    return [
+        *paths,
+        *pooled,
+        *start_checks(start, params.item_name),
+        *precision,
+        _bounds_check(),
+        _interpolation_check(params),
+        *_range_checks(params, started=bool(start.on)),
+    ]
 
 
 def _bounds_check() -> Check:
@@ -334,15 +353,16 @@ def _input_values(params: DepotMultiBaseSingleLRULateralInput) -> dict[str, floa
     }
 
 
-def _range_checks(params: DepotMultiBaseSingleLRULateralInput) -> list[Check]:
+def _range_checks(params: DepotMultiBaseSingleLRULateralInput, *, started: bool) -> list[Check]:
     low, high = FITTED_STOCK_OVER_PIPELINE
     stock = Check(
         "precompute",
         "all",
         f"The source's cases had total stock between {low:g} and {high:g} times the system's pipeline, "
         f"here {pooled_pipeline_mean(params):g} units.",
-        "Every total stock is computed. Outside that range the two bounds approach each other (equal at no "
-        "stock, both near zero at much stock), and the source found lateral supply of little use there.",
+        f"Every total stock{' from the start on' if started else ''} is computed. Outside that range the two bounds "
+        "approach each other (equal at no stock, both near zero at much stock), and the source found lateral supply of "
+        "little use there.",
         "info",
     )
     decision = (
@@ -411,7 +431,9 @@ def postcheck(
                 f"the first at {rises.idxmax()}."
             )
     empty = model_3.empty_findings(model, table)
-    checks = rounding_checks(findings, table, in_decimal=raised_precision, empty=empty) + below_zero_checks(table, "all")
+    started = bool(pipeline_start(params).on)
+    checks = rounding_checks(findings, table, in_decimal=raised_precision, empty=empty, stock_on_hand=started)
+    checks += below_zero_checks(table, "all")
     upper = table["expected_backorders_without_laterals"].astype(float)
     lower = table["expected_backorders_pooled"].astype(float)
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)

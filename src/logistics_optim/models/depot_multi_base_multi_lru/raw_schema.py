@@ -34,6 +34,7 @@ from logistics_optim.names import (
     refuse_repeated,
     refuse_reserved,
 )
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.precision import rounded_sum
 from logistics_optim.units import TimeUnit, days
 
@@ -104,6 +105,7 @@ class ItemRawInput(BaseModel):
             "sheet, and buys more."
         ),
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
 
 class BaseRawInput(BaseModel):
@@ -443,6 +445,7 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
                 "bases": [{"base_name": base_name, "arrival_rate": rate} for base_name, rate in rates.items()],
                 "max_stock_level": max_stock_level,
                 "depot_stock_on_hand": item.depot_stock_on_hand,
+                "start_at_pipeline_mean": item.start_at_pipeline_mean,
                 "base_stocks": [
                     {"base_name": base_name, "stock_on_hand": stock} for base_name, stock in at_bases.items()
                 ],

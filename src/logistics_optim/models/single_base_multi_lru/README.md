@@ -27,6 +27,7 @@ stock on hand:
 | `unit_cost` | float, above 0 | `c_j`, the cost of one spare. |
 | `max_stock_level` | int, at least 0 | How far to tabulate this item. |
 | `stock_on_hand` | int, at least 0, default 0, at most `max_stock_level` | The spares already owned, where the table starts. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether this item starts at the mean of each of its pipelines, rounded down, instead of at the stock on hand (see the range below). |
 
 ## Raw input (`raw_schema.py`)
 
@@ -57,6 +58,7 @@ and `stock_on_hand`, and `settings`, a single optional row holding `cost_cap` an
 | `items` | `unit_cost` | Cost per spare unit (required). | cost |
 | `items` | `max_stock_level` | The item's tabulation horizon; Model 1's default, or `stock_on_hand` if that is more, when blank. One below `stock_on_hand` is refused (`stock_above_horizon`). | stock level |
 | `items` | `stock_on_hand` | Spares already owned; the table starts from them and buys more; 0 when blank. | units |
+| `items` | `start_at_pipeline_mean` | TRUE to start this item at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `settings` | `cost_cap` | `C^max`, for what is bought; auto-computed if omitted (see `resolve()`). | cost |
 | `settings` | `number_of_systems` | Shared fleet size, for the availability column and targets. | systems |
 
@@ -166,7 +168,8 @@ target is met at them.
 ### `analytic_efficient_solutions(params, *, raised_precision=False)`
 
 Convenience wrapper: `efficient_solutions` of the `item_tables`, with the
-input's `cost_cap` and `number_of_systems`, from the items' `stock_on_hand`;
+input's `cost_cap` and `number_of_systems`, from the items' `stock_on_hand`,
+or with `start_at_pipeline_mean` their pipelines' means;
 this is `SPEC.core_table`.
 
 ### `least_levels(least_stocks, places)`
@@ -199,6 +202,25 @@ while stocks (4, 1, 1) reach it for 11.
 
 ## Range, precision and checks
 
+With `start_at_pipeline_mean` on, an item starts at the mean number of its
+units in repair, its arrival rate times its repair time, rounded down. An item
+starts from its stock on hand at a place where that is more, and the items
+with the option off start there.
+
+That stock is bought: `cumulative_cost` counts it in every row, above the
+stock on hand, and so do the limits on the cost. From there the allocation
+goes on as from the same stock on hand. Solutions with less stock at any place
+are not listed, and one of them may meet a target for less: where the first
+row already meets one, `logistics_optim.pipeline_start.restart_below_start`
+gives the input to compute the table again from without the option.
+
+An item whose start is above its `max_stock_level` starts as with the option
+off. Where the others' starts together cost `cost_cap` or more, every item
+starts as with its option off. `precompute` records a `warning` naming each
+limit that a start is beyond, and, where some item does start at its means, an
+`info` check with the number of spares bought for the start and their cost.
+`table_rows` and `work` count from the start.
+
 With a `quantity_per_system` above 1 an item's installed units are one
 pooled item: its arrival rate, as given, is that of all of them, and a
 backorder is a unit missing from any system. `availability` is still the
@@ -225,14 +247,16 @@ makes step 0, at a cost of 0, its basket.
 Every item's Model 1 checks, starting with the item's input path checks
 (at raised precision with `decimal_values`, since the item tables keep
 their `Decimal` values), then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`) for each item, then
-`stock_on_hand_checks`, then one for the total; raises Model 1's
+`stock_on_hand_checks`, those of the start at the pipelines' means and one for the total; raises Model 1's
 `ValueError` for an item beyond its range, like `item_tables` does.
 
-### `stock_on_hand_checks(held, costs="cumulative_cost and cost_cap")`
+### `stock_on_hand_checks(held, costs="cumulative_cost and cost_cap", *, started=False)`
 
 With any of the stocks `held` above 0, one `info` check: the table starts at
 the stock on hand and no row holds less, the `costs` count what is bought
-above it, and how many spares are held in all. It names no item. Models 10
+above it, and how many spares are held in all. With `started`, where some
+item starts at its pipeline's mean, it does not say that the table starts at
+the stock on hand. It names no item. Models 10
 and 11 use it too.
 
 ### `postcheck(params, table, *, raised_precision=False)`
@@ -251,8 +275,8 @@ With none of these findings it gives one `info` check. When `availability` is Na
 ### `table_rows(params, *, raised_precision=False)`
 
 The most rows `analytic_efficient_solutions` can have, without computing
-it: step 0, and at most one step per stock level of every item above its
-stock on hand and at most
+it: step 0, and at most one step per stock level of every item above the
+stock it starts from and at most
 `allocation_steps` steps under `cost_cap` (the units the cap buys cheapest
 first, plus the step that crosses the cap and one more for rounding).
 

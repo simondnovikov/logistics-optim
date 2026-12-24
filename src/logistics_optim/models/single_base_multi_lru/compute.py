@@ -20,6 +20,13 @@ from ...availability import (
     pooled_units_checks,
 )
 from ...checks import Check, out_of_range
+from ...pipeline_start import (
+    ItemStart,
+    PipelineStart,
+    pay_for_start,
+    start_checks,
+    starting_stocks,
+)
 from ...precision import DECIMAL_DIGITS, decimal_context, rounded_sum
 from ..single_base_single_lru.compute import (
     as_work,
@@ -47,9 +54,39 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
     )
 
 
+def _start(params: SingleBaseMultiLRUInput) -> PipelineStart:
+    return starting_stocks(
+        [
+            ItemStart(
+                item.item_name,
+                on=item.start_at_pipeline_mean,
+                means={item.item_name: item.arrival_rate * item.mean_repair_time},
+                unit_costs={item.item_name: item.unit_cost},
+                held={item.item_name: item.stock_on_hand},
+                max_stock_level=item.max_stock_level,
+            )
+            for item in params.items
+        ],
+        params.cost_cap,
+    )
+
+
+def _from_start(params: SingleBaseMultiLRUInput) -> tuple[SingleBaseMultiLRUInput, float]:
+    """This input with the stock the table starts from as its stock on hand
+    and `cost_cap` less what that stock costs, and that cost."""
+    start = _start(params)
+    if not start.on:
+        return params, 0.0
+    items = [
+        item.model_copy(update={"stock_on_hand": start.stocks[item.item_name][item.item_name]}) for item in params.items
+    ]
+    return params.model_copy(update={"items": items, "cost_cap": params.cost_cap - start.cost}), start.cost
+
+
 def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_efficient_solutions` can have, known without
-    computing it (`allocation_rows` over the levels above the stock on hand)."""
+    computing it (`allocation_rows` over the levels above the stock it starts from)."""
+    params, _ = _from_start(params)
     return allocation_rows([item.unit_cost for item in params.items], _levels_to_buy(params), params.cost_cap)
 
 
@@ -144,6 +181,7 @@ def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> 
     Model 1's `tables_work` for the items' tables (one per distinct
     pipeline), and `allocation_work`
     for at most `allocation_steps` steps."""
+    params, _ = _from_start(params)
     levels = [as_work(level) for level in _levels_to_buy(params)]
     tables = tables_work([_as_model_1(item) for item in params.items], raised_precision=raised_precision)
     steps = allocation_steps([item.unit_cost for item in params.items], levels, params.cost_cap)
@@ -153,8 +191,8 @@ def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> 
 def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's result will be computed, as a record: every item's
     Model 1 decision, the stock on hand it starts from (`stock_on_hand_checks`),
-    then how the total is taken. `ValueError` if an item cannot be computed
-    at all."""
+    the start at the pipelines' means (`start_checks`), then how the total
+    is taken. `ValueError` if an item cannot be computed at all."""
     raw_items = getattr(raw, "items", [None] * len(params.items))
     checks = [
         check
@@ -168,7 +206,9 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
         for raw_item in getattr(raw, "items", [])
         for check in pooled_units_checks(raw_item.item_name, raw_item.quantity_per_system, params.number_of_systems)
     ]
-    checks += stock_on_hand_checks(item.stock_on_hand for item in params.items)
+    start = _start(params)
+    checks += stock_on_hand_checks((item.stock_on_hand for item in params.items), started=bool(start.on))
+    checks += start_checks(start)
     if raised_precision:
         total = Check(
             "precompute",
@@ -189,9 +229,12 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
     return [*checks, total]
 
 
-def stock_on_hand_checks(held: Iterable[int], costs: str = "cumulative_cost and cost_cap") -> list[Check]:
+def stock_on_hand_checks(
+    held: Iterable[int], costs: str = "cumulative_cost and cost_cap", *, started: bool = False
+) -> list[Check]:
     """One `info` record where any of the stocks on hand is above 0: where
-    the table starts, and what `costs` count."""
+    the table starts, and what `costs` count. `started`: some item starts at
+    its pipeline's mean, which `start_checks` records."""
     total = sum(held)
     if not total:
         return []
@@ -200,8 +243,8 @@ def stock_on_hand_checks(held: Iterable[int], costs: str = "cumulative_cost and 
             "precompute",
             "all items",
             f"There is stock on hand, {total:,} {'spare' if total == 1 else 'spares'} in all.",
-            "The table starts at the stock on hand, at a cumulative_cost of 0, and no row holds less at any place. "
-            f"{costs} count what is bought above it.",
+            f"{'No' if started else 'The table starts at the stock on hand, at a cumulative_cost of 0, and no'} row "
+            f"holds less at any place. {costs} count what is bought above it.",
             "info",
         )
     ]
@@ -211,7 +254,7 @@ def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_pr
     """What the computed table shows that its reader has to know:
     `allocation_range_checks`, and the steps without an availability
     (`aircraft_availability`'s NaN)."""
-    held = any(item.stock_on_hand for item in params.items)
+    held = any(item.stock_on_hand for item in params.items) or bool(_start(params).on)
     in_range = allocation_range_checks(table, raised_precision=raised_precision, stock_on_hand=held)
     return in_range + undefined_availability_checks(table)
 
@@ -517,13 +560,16 @@ def _purchases_in_turn(
 
 def analytic_efficient_solutions(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`efficient_solutions` of the `item_tables`, from the items' stock on
-    hand, at raised precision if asked."""
-    return efficient_solutions(
+    hand, or with `start_at_pipeline_mean` their pipelines' means, that
+    stock bought first, at raised precision if asked."""
+    params, start_cost = _from_start(params)
+    table = efficient_solutions(
         item_tables(params, raised_precision=raised_precision),
         params.cost_cap,
         params.number_of_systems,
         least_stocks={item.item_name: item.stock_on_hand for item in params.items},
     )
+    return pay_for_start(table, start_cost)
 
 
 def optimal_solution(table: pd.DataFrame, backorder_cost: float) -> pd.Series:

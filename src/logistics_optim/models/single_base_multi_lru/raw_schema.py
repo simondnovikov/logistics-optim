@@ -126,6 +126,7 @@ def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
                 # Model 1's default may be below the stock on hand; one that is given is not
                 max_stock_level=max(item.max_stock_level, raw_item.stock_on_hand),
                 stock_on_hand=raw_item.stock_on_hand,
+                start_at_pipeline_mean=raw_item.start_at_pipeline_mean,
             )
         )
 

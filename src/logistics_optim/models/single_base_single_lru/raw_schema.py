@@ -22,6 +22,7 @@ from logistics_optim.input_paths import (
     complete_path,
     complete_paths,
 )
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days, per_day
 
 from .compute import default_max_stock_level
@@ -131,6 +132,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
         ge=0,
         description="Tabulation horizon; auto-computed from the resolved arrival rate/repair time if omitted.",
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @model_validator(mode="after")
     def _check_input_paths(self) -> SingleBaseSingleLRURawInput:
@@ -207,4 +209,5 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
         max_stock_level=max_stock_level,
         item_name=raw.item_name,
         number_of_systems=raw.number_of_systems,
+        start_at_pipeline_mean=raw.start_at_pipeline_mean,
     )

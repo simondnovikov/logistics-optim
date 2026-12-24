@@ -27,6 +27,14 @@ from ...availability import (
 )
 from ...checks import Check, out_of_range
 from ...input_paths import PATHS_AGREE_WITHIN
+from ...pipeline_start import (
+    ItemStart,
+    PipelineStart,
+    after_start,
+    pay_for_start,
+    start_checks,
+    starting_stocks,
+)
 from ...precision import (
     check_pipelines_computable,
     decimal_context,
@@ -106,6 +114,26 @@ def _least_stocks(params: DepotMultiBaseSingleLRUMultiSRUInput, least_stocks: Ma
     return least_levels(least_stocks, places)
 
 
+def pipeline_start(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, least_stocks: Mapping[str, int] | None = None
+) -> PipelineStart:
+    """Where the curve starts (`logistics_optim.pipeline_start`), by `depot`,
+    base and SRU name, with `least_stocks` on hand: the depot's pipeline is
+    the units on their way to it or being repaired, with no wait for an SRU,
+    and a base's those on their way to it, with no wait at the depot."""
+    held = _least_stocks(params, least_stocks)
+    time = params.transport_time_depot_to_base
+    means = {DEPOT: lru_arrival_rate(params) * depot_time(params)}
+    means |= {base.base_name: base.arrival_rate * time for base in params.bases}
+    means |= {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
+    prices = {DEPOT: params.depot_unit_cost} | {base.base_name: base.unit_cost for base in params.bases}
+    prices |= {sru.sru_name: sru.unit_cost for sru in params.srus}
+    return starting_stocks(
+        [ItemStart(params.item_name, on=params.start_at_pipeline_mean, means=means, unit_costs=prices, held=held)],
+        params.cost_cap,
+    )
+
+
 def _of_srus(params: DepotMultiBaseSingleLRUMultiSRUInput, least: Mapping[str, int]) -> dict[str, int]:
     return {sru.sru_name: least[sru.sru_name] for sru in params.srus}
 
@@ -143,9 +171,9 @@ def table_rows(
     efficient can differ within rounding. With one LRU price everywhere a
     cost is a total LRU stock, and Model 4's bound holds too. Every count
     is of what is bought above `least_stocks`, which decide only what Step
-    2 is computed to. `ValueError` where Step 2 is computed and
-    `check_computable` refuses."""
-    least = _least_stocks(params, least_stocks)
+    2 is computed to, or above the start of `start_at_pipeline_mean`.
+    `ValueError` where Step 2 is computed and `check_computable` refuses."""
+    params, least, _ = after_start(params, pipeline_start(params, least_stocks))
     step_2_rows = _workshop_table_rows(workshop_input(params))
     if not _steps_1_2_computed(params, step_2_rows, least, raised_precision=raised_precision):
         bound = step_2_rows * (_most_base_spares(params, params.cost_cap) + 1)
@@ -292,6 +320,7 @@ def work(
     *,
     raised_precision: bool = False,
     least_stocks: Mapping[str, int] | None = None,
+    started: bool = False,
 ) -> float:
     """An upper bound, up to the constants measured for it, on the
     elementary steps `analytic_efficient_curve(params,
@@ -305,16 +334,22 @@ def work(
     `allocation_steps` steps at the cheapest base's price, each a point,
     and the run's `RUN_WORK` (Model 4's) is added; otherwise every point of
     Step 2 is given a curve (`_every_point_work`). From `least_stocks`
-    every table also has the rows below them."""
+    every table also has the rows below them, and so with
+    `start_at_pipeline_mean` those below the start. With it, or `started`,
+    where `least_stocks` are such a start, the bound without Steps 1 and 2
+    has only to be above `steps_1_2_work` for them to be computed: a start
+    lowers it more than the run, and the bound is not to grow by it."""
     in_decimal = raised_precision
-    least = _least_stocks(params, least_stocks)
+    start = pipeline_start(params, least_stocks)
+    pay_off = 1.0 if started or start.on else STEPS_1_2_PAY_OFF
+    params, least, _ = after_start(params, start)
     workshop = workshop_input(params)
     step_1 = step_1_work(workshop, in_decimal=in_decimal, least_stocks=_of_srus(params, least))
     every_point = step_1 + _every_point_work(params, least, in_decimal=in_decimal)
     steps_1_2 = steps_1_2_work(params, in_decimal=in_decimal, least_stocks=least)
     if (
         not math.isfinite(every_point)
-        or not every_point >= STEPS_1_2_PAY_OFF * steps_1_2
+        or not every_point >= pay_off * steps_1_2
         or not _steps_1_2_computed(params, _workshop_table_rows(workshop), least, raised_precision=raised_precision)
     ):
         return finite_or_inf(every_point)
@@ -438,15 +473,18 @@ def precompute(
 ) -> list[Check]:
     """How this input's table will be computed, as a record: the bases' and
     the SRUs' input paths, whether the SRUs' rates add up to the LRU's,
-    the prices and the cost cap taken by default,
-    the arithmetic and the pipeline distributions. `ValueError` if it
-    cannot be computed at all (`check_computable`)."""
+    the prices and the cost cap taken by default, the start at the
+    pipelines' means (`start_checks`), the arithmetic and the pipeline
+    distributions. `ValueError` if it cannot be computed at all
+    (`check_computable`)."""
     check_computable(params, raised_precision=raised_precision)
+    start = pipeline_start(params)
     return [
         *_path_checks(raw, params),
         *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
         *_default_checks(raw, params),
-        *_precision_checks(params, raised_precision=raised_precision),
+        *start_checks(start, params.item_name),
+        *_precision_checks(params, raised_precision=raised_precision, started=bool(start.on)),
         approximation_check(),
     ]
 
@@ -513,11 +551,14 @@ def _default_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -
     return checks
 
 
-def _precision_checks(params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool) -> list[Check]:
+def _precision_checks(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, *, raised_precision: bool, started: bool
+) -> list[Check]:
     return pipeline_precision_checks(
         pipeline_means(params),
         raised_precision=raised_precision,
         computed="The SRUs', the depot's and the bases' recursions and the totals of expected backorders",
+        started=started,
     )
 
 
@@ -545,8 +586,8 @@ def postcheck(
     price everywhere, with the total LRU stock on one SRU solution's curve,
     the rows where a pipeline was taken as empty, and an `availability`
     that is not what it has to be (`availability_findings`), with what
-    would remove them: a lower cost_cap only without `least_stocks`, where
-    the table starts whatever the cap."""
+    would remove them: a lower cost_cap only without `least_stocks` or a
+    start at the pipelines' means, where the table starts whatever the cap."""
     findings = out_of_range(
         table,
         {
@@ -593,7 +634,8 @@ def postcheck(
         )
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
-    held = any(_least_stocks(params, least_stocks).values())
+    start = pipeline_start(params, least_stocks)
+    held = bool(start.on) or any(start.stocks[params.item_name].values())
     return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_rows, stock_on_hand=held)
 
 
@@ -1057,13 +1099,14 @@ def analytic_efficient_curve(
     input cannot be (`check_computable`). With `least_stocks`, by `depot`,
     base and SRU name, the curve starts there at a cost of 0 and holds no
     less anywhere: its costs and `cost_cap` count the spares bought above
-    them."""
+    them. With `start_at_pipeline_mean` it starts from `pipeline_start`'s
+    stocks, which its costs and `cost_cap` count too."""
     check_computable(params, raised_precision=raised_precision)
-    least = _least_stocks(params, least_stocks)
+    params, least, start_cost = after_start(params, pipeline_start(params, least_stocks))
     table = efficient_points(_stacked(_restricted_curves(params, least, raised_precision=raised_precision)))
-    if params.number_of_systems is None:
-        return table
-    return insert_availability(table, _fleet(params, table, raised_precision=raised_precision)["availability"])
+    if params.number_of_systems is not None:
+        table = insert_availability(table, _fleet(params, table, raised_precision=raised_precision)["availability"])
+    return pay_for_start(table, start_cost)
 
 
 def systems_down(

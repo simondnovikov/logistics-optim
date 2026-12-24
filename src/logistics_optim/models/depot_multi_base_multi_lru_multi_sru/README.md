@@ -42,8 +42,10 @@ arrival rates. Every number is finite.
 | `depot_stock_on_hand` | int, at least 0, default 0 | Spares of this LRU already owned at the depot. |
 | `base_stocks` | list of Model 10's `BaseStock`, default empty | The same at the bases: a `base_name`, one of the LRU's `bases` and in one row only, and its `stock_on_hand` (int, at least 0). A base not listed holds none. |
 | `sru_stocks` | list of `SRUStock`, default empty | Spares of its SRUs already owned, all at the depot: an `sru_name`, one of the LRU's `srus` and in one row only, and its `stock_on_hand` (int, at least 0). An SRU not listed has none. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether this LRU, with its SRUs, starts at the mean of each of its pipelines, rounded down, instead of at the stock on hand (see the range below). |
 
-The table starts at the stock on hand, which nothing bounds from above. An
+The table starts at the stock on hand, which nothing bounds from above, unless
+`start_at_pipeline_mean` is on. An
 LRU's property `stock_on_hand` is the stock at each place by name: `depot`,
 the bases and the SRUs.
 
@@ -105,6 +107,7 @@ blank.
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `max_item_cost` | The most to spend on the LRU and its SRUs, for what is bought; when blank, see `resolve()`. | cost |
 | `items` | `depot_stock_on_hand` | Spares of the LRU already owned at the depot; 0 when blank. | spares |
+| `items` | `start_at_pipeline_mean` | TRUE to start this LRU, with its SRUs, at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
 | `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
@@ -247,7 +250,8 @@ nothing; the stock columns say what is held.
 ### `analytic_total_efficient_curve(params, *, raised_precision=False)`
 
 `total_efficient_curve` of the `efficient_rows` of the `family_curves`, with
-each family's `cost_cap_allowance`; this is `SPEC.core_table`. One row per
+each family's `cost_cap_allowance`, from the stock on hand or, with
+`start_at_pipeline_mean`, the pipelines' means; this is `SPEC.core_table`. One row per
 step (index `step`, step 0 at the stock on hand and a cost of 0), with
 columns:
 
@@ -303,6 +307,28 @@ cost per availability, so another stock can reach a target for less.
 
 ## Range, precision and checks
 
+With `start_at_pipeline_mean` on, each SRU of an LRU starts at the mean number
+of its units in repair, and the LRU at the depot and at each base as in Model
+10: at the depot the mean number on their way to it or in repair there when no
+SRU is waited for, at a base the mean number on their way to it when the depot
+has one to send, each rounded down. An item starts from its stock on hand at a
+place where that is more, and the items with the option off start there.
+
+That stock is bought: `cumulative_cost` counts it in every row, above the
+stock on hand, and so do the limits on the cost. From there the curve goes on
+as from the same stock on hand, `cost_cap` and each `max_item_cost` less what
+the starts cost. Solutions with less stock at any place are not listed, and
+one of them may meet a target for less: where the first row already meets one,
+`logistics_optim.pipeline_start.restart_below_start` gives the input to
+compute the table again from without the option.
+
+An LRU whose start, its SRUs' included, costs more than its `max_item_cost`
+starts as with the option off. Where the others' starts together cost
+`cost_cap` or more, every item starts as with its option off. `precompute`
+records a `warning` naming each limit that a start is beyond, and, where some
+item does start at its means, an `info` check with the number of spares bought
+for the start and their cost. `table_rows` and `work` count from the start.
+
 The `availability` takes a family's backorders to be spread at random over
 the whole fleet, wherever the system is based, and independently of the
 other families', as Model 10's. With one family it would not be Model 5's
@@ -340,7 +366,7 @@ computed.
 
 Records, when `raw` is given, the raw input's `path_checks()` and the
 `quantity_per_system` warnings; with stock on hand, Model 2's
-`stock_on_hand_checks`; for each family, Model 5's `warning`, under
+`stock_on_hand_checks`; the checks of the start at the pipelines' means; for each family, Model 5's `warning`, under
 the LRU's name, when its SRUs' arrival rates add up to more than 1% away
 from its LRU's (`sru_rate_checks`); an `info` check naming the LRUs whose
 `max_item_cost` was left blank, with the cost each was given, and one for a
@@ -365,7 +391,7 @@ the table did.
 
 The most rows the table can have: step 0, and one for each row past the
 first of every family's curve, of which Model 5's `table_rows`, from the
-stock on hand, is the bound. It computes what Model 5's `table_rows` computes, Steps 1 and 2 of a
+stock it starts from, is the bound. It computes what Model 5's `table_rows` computes, Steps 1 and 2 of a
 family where they are small, and raises where it raises.
 
 ### `work(params, *, raised_precision=False)`

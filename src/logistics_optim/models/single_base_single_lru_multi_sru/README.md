@@ -23,6 +23,7 @@ SRUs' arrival rates. Every number is finite.
 | `cost_cap` | float, above 0 | Only solutions costing at most this are computed. |
 | `approximation` | `vari-metric` (default) or `metric` | The distribution taken for the number of LRUs in repair (see `lru_table`). |
 | `number_of_systems` | int above 0, optional | Fleet size, used only for the `availability` column and its target lookups. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether the table starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
 
 ## Raw input (`raw_schema.py`)
 
@@ -42,6 +43,7 @@ three sheets:
       first complete way.
     - `number_of_systems` is the fleet the LRU is installed across, and
       `quantity_per_system` the LRU's units on each system.
+    - `start_at_pipeline_mean` holds for the LRU and its SRUs.
 - `srus` — one `SRURawInput` row per SRU: `sru_name`, `unit_cost`,
   `mean_repair_time` and its unit, and the SRU's arrival rate in one of two
   ways (`INPUT_PATHS`, below).
@@ -66,6 +68,7 @@ blank.
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals of the LRU per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
+| `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `items` | `number_of_systems` | Fleet size the LRU is installed across. | systems |
 | `srus` | `sru_name` | Label of the SRU (required). | — |
 | `srus` | `unit_cost` | Cost per spare unit of this SRU (required). | cost |
@@ -213,10 +216,11 @@ summed backorders. The distribution:
   and the SRUs' backorders at or below zero in the arithmetic used
   (`postcheck` reports it).
 
-### `restricted_curves(params, *, raised_precision=False)`
+### `restricted_curves(params, *, raised_precision=False, least_stocks=None)`
 
 For each SRU solution in turn, a table over every LRU stock the cap leaves
-for it, from 0 up (a generator). Columns:
+for it, from 0 up (a generator), or from `least_stocks`, by the LRU's and
+SRUs' names, counting the cost of what is above them. Columns:
 
 - `stock_level_<item_name>` and one `stock_level_<sru_name>` per SRU;
 - `sru_step`, the SRU solution's step;
@@ -267,6 +271,23 @@ with its `stock_level` column renamed to `solution`: for each target, the
 cheapest computed solution that meets it, which need not be efficient.
 
 ## Range, precision and checks
+
+With `start_at_pipeline_mean` on, each SRU starts at the mean number of its
+units in repair, its arrival rate times its repair time, and the LRU at the
+mean number in repair when no SRU is waited for, its arrival rate times its
+own repair time, each rounded down.
+
+That stock is bought: `cumulative_cost` counts it in every row, and so do the
+limits on the cost. The solutions are the source's heuristic's from there on.
+Solutions with less stock at any place are not listed, and one of them may
+meet a target for less: where the first row already meets one,
+`logistics_optim.pipeline_start.restart_below_start` gives the input to
+compute the table again from without the option.
+
+Where the start costs `cost_cap` or more, the table starts as with the option
+off. `precompute` then records a `warning` naming the limit, and otherwise an
+`info` check with the number of spares bought for the start and their cost.
+`table_rows` and `work` count from the start.
 
 With a `quantity_per_system` above 1 the installed LRUs are one pooled
 item: the LRU's arrival rate, as given, is that of all of them, and an LRU
@@ -339,7 +360,7 @@ Raises the `ValueError` above. `analytic_efficient_curve`,
 Records, when `raw` has them, Model 1's input path checks for the LRU's
 arrival rate (when it gives one) and each SRU's path checks, and a
 `warning` when the SRUs' rates add up to more than 1% away from the LRU's
-own: the SRUs' sum is used. Then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), one `info` check saying the computation
+own: the SRUs' sum is used. Then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), the checks of the start at the pipelines' means, one `info` check saying the computation
 runs in doubles, with the largest pipeline mean, or, when asked, in
 decimal; and an `info` check naming the approximation.
 

@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import check_input_paths, complete_path
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -92,6 +93,7 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         gt=0,
         description="Most depot repair channels a design may have; if omitted, set from the depot's load.",
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @model_validator(mode="after")
     def _check_input_paths(self) -> FiniteFleetRepairChannelsRawInput:
@@ -233,5 +235,6 @@ def resolve(raw: FiniteFleetRepairChannelsRawInput) -> FiniteFleetRepairChannels
         unit_cost=raw.unit_cost,
         base_channel_cost=raw.base_channel_cost,
         depot_channel_cost=raw.depot_channel_cost,
+        start_at_pipeline_mean=raw.start_at_pipeline_mean,
         **default_bounds(raw),
     )

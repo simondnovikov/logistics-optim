@@ -19,6 +19,14 @@ from ...availability import (
     pooled_units_checks,
 )
 from ...checks import Check
+from ...pipeline_start import (
+    ItemStart,
+    PipelineStart,
+    no_start,
+    pay_for_start,
+    start_checks,
+    starting_stocks,
+)
 from ...precision import (
     check_pipelines_computable,
     pipeline_precision_checks,
@@ -41,7 +49,47 @@ from ..single_base_single_lru.compute import (
     basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     finite_or_inf,
 )
-from .schema import DepotMultiBaseMultiLRUInput, LRUItem, stock_column
+from .schema import BaseStock, DepotMultiBaseMultiLRUInput, LRUItem, stock_column
+
+
+def pipeline_start(params: DepotMultiBaseMultiLRUInput) -> PipelineStart:
+    """Where the table starts (`logistics_optim.pipeline_start`), by LRU, and
+    `depot` and base name: at the pipelines of Model 3's `pipeline_start`."""
+    if not any(item.start_at_pipeline_mean for item in params.items):
+        return no_start({item.item_name: item.stock_on_hand for item in params.items})
+    depot_time = params.transport_time_base_to_depot
+    items = []
+    for item in params.items:
+        held = item.stock_on_hand
+        means = {DEPOT: rounded_sum([base.arrival_rate for base in item.bases]) * (depot_time + item.mean_repair_time)}
+        means |= {base.base_name: base.arrival_rate * params.transport_time_depot_to_base for base in item.bases}
+        items.append(
+            ItemStart(
+                item.item_name,
+                on=item.start_at_pipeline_mean,
+                means=means,
+                unit_costs=dict.fromkeys(means, item.unit_cost),
+                held=held,
+                max_stock_level=item.max_stock_level,
+            )
+        )
+    return starting_stocks(items, params.cost_cap)
+
+
+def _from_start(params: DepotMultiBaseMultiLRUInput, start: PipelineStart) -> DepotMultiBaseMultiLRUInput:
+    """This input with the stock the table starts from as its stock on hand,
+    and `cost_cap` less what that stock costs."""
+    if not start.on:
+        return params
+    items = []
+    for item in params.items:
+        depot, *bases = start.stocks[item.item_name].values()
+        held = [
+            BaseStock(base_name=base.base_name, stock_on_hand=stock)
+            for base, stock in zip(item.bases, bases, strict=True)
+        ]
+        items.append(item.model_copy(update={"depot_stock_on_hand": depot, "base_stocks": held}))
+    return params.model_copy(update={"items": items, "cost_cap": params.cost_cap - start.cost})
 
 
 def most_spares(params: DepotMultiBaseMultiLRUInput, item: LRUItem) -> int:
@@ -205,9 +253,14 @@ def total_efficient_curve(
 
 def analytic_total_efficient_curve(params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
     """`total_efficient_curve` of the `item_curves`, at raised precision if
-    asked; this is the model's core table."""
+    asked; this is the model's core table. An LRU with
+    `start_at_pipeline_mean` starts from `pipeline_start`'s stocks, which the
+    costs and `cost_cap` count."""
+    check_computable(params, raised_precision=raised_precision)
+    start = pipeline_start(params)
+    params = _from_start(params, start)
     curves = {item.item_name: curve for item, _, curve in item_curves(params, raised_precision=raised_precision)}
-    return total_efficient_curve(curves, params.cost_cap, params.number_of_systems)
+    return pay_for_start(total_efficient_curve(curves, params.cost_cap, params.number_of_systems), start.cost)
 
 
 def _most_steps(params: DepotMultiBaseMultiLRUInput) -> float:
@@ -218,7 +271,8 @@ def _most_steps(params: DepotMultiBaseMultiLRUInput) -> float:
 def table_rows(params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False) -> int:
     """The most rows the core table can have, known without computing it:
     step 0 and, each step buying at least one spare, one for every spare
-    above the stock on hand within the curves' ends and `cost_cap`."""
+    above the stock it starts from within the curves' ends and `cost_cap`."""
+    params = _from_start(params, pipeline_start(params))
     levels = sum(_most_bought(params, item) for item in params.items)
     steps = _most_steps(params)
     return min(levels, math.floor(steps)) + 1 if math.isfinite(steps) else levels + 1
@@ -229,7 +283,9 @@ def work(params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False)
     elementary steps of `precompute`, `analytic_total_efficient_curve` and
     `postcheck`, known without running them: Model 3's `work` for each LRU's
     curve twice, as `postcheck` computes it again, and Model 2's
-    `allocation_work` for the steps over the LRUs."""
+    `allocation_work` for the steps over the LRUs, from the stock the table
+    starts from."""
+    params = _from_start(params, pipeline_start(params))
     curves = sum(
         model_3.work(as_model_3(params, item), raised_precision=raised_precision, least_stocks=item.stock_on_hand)
         for item in params.items
@@ -239,13 +295,14 @@ def work(params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False)
 
 def precompute(raw: object, params: DepotMultiBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's table will be computed, as a record: the LRUs'
-    input paths and units per system, the stock on hand the table starts
-    from, the LRUs whose horizon ends their curve, the arithmetic and the
-    bases' pipeline distribution. `ValueError` if it cannot be computed at
-    all (`check_computable`)."""
+    input paths and units per system, the stock the table starts from, on
+    hand or at the pipelines' means (`start_checks`), the LRUs whose horizon
+    ends their curve, the arithmetic and the bases' pipeline distribution.
+    `ValueError` if it cannot be computed at all (`check_computable`)."""
     check_computable(params, raised_precision=raised_precision)
     raw_items = getattr(raw, "items", [])
     held = [_held(item) for item in params.items]
+    start = pipeline_start(params)
     return [
         *(raw.path_checks() if raw_items else []),
         *(
@@ -253,12 +310,14 @@ def precompute(raw: object, params: DepotMultiBaseMultiLRUInput, *, raised_preci
             for item in raw_items
             for check in pooled_units_checks(item.item_name, item.quantity_per_system, params.number_of_systems)
         ),
-        *stock_on_hand_checks(held),
-        *_horizon_checks(params),
+        *stock_on_hand_checks(held, started=bool(start.on)),
+        *start_checks(start),
+        *_horizon_checks(_from_start(params, start)),
         *pipeline_precision_checks(
             pipeline_means(params),
             raised_precision=raised_precision,
             stock_on_hand=any(held),
+            started=bool(start.on),
             computed="Every pipeline's recursion and each LRU's expected backorders, added up over the bases,",
         ),
         model_3.approximation_check(params),
@@ -294,6 +353,8 @@ def postcheck(
     checks of an allocation's steps, the LRUs short where the availability
     is blank among them, and Model 3's findings on each LRU's own curve,
     computed again for them, under the LRU's name."""
+    started = bool((start := pipeline_start(params)).on)
+    params = _from_start(params, start)
     findings: list[Check] = []
     short = []
     for item, alone, curve in item_curves(params, raised_precision=raised_precision):
@@ -301,12 +362,12 @@ def postcheck(
         empty = model_3.empty_findings(alone, curve)
         if found or empty:
             checks = rounding_checks(
-                found, curve, in_decimal=raised_precision, empty=empty, stock_on_hand=_held(item) > 0
+                found, curve, in_decimal=raised_precision, empty=empty, stock_on_hand=started or _held(item) > 0
             )
             findings += [replace(check, item=item.item_name) for check in checks]
         if params.number_of_systems and curve["expected_backorders"].iloc[0] > params.number_of_systems:
             short.append(item.item_name)
-    held = any(_held(item) for item in params.items)
+    held = started or any(_held(item) for item in params.items)
     in_range = allocation_range_checks(table, raised_precision=raised_precision, stock_on_hand=held)
     if any(check.level == "warning" for check in findings):
         in_range = [check for check in in_range if check.level == "warning"]

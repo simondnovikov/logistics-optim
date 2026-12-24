@@ -995,6 +995,38 @@ def test_plots_return_figures():
     ]
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+@pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
+def test_from_the_pipelines_means_the_curve_is_the_best_split_with_no_less_anywhere(approximation, raised_precision):
+    # 3.2 units on their way to the depot or in repair, 2 and 1.2 on their way to the bases
+    params = small(approximation, cost_cap=11.0).model_copy(update={"transport_time_depot_to_base": 4.0})
+    ebo = {
+        (depot, base.base_name, s): direct_base_ebo(params, depot, base, s)
+        for depot in range(3, 9)
+        for base in params.bases
+        for s in range(1, 9)
+    }
+    best = [
+        min(
+            ebo[depot, "a", s] + ebo[depot, "b", total - depot - s]
+            for depot in range(3, total - 2)
+            for s in range(2, total - depot)
+        )
+        for total in range(6, 12)
+    ]
+
+    table = analytic_efficient_curve(
+        params.model_copy(update={"start_at_pipeline_mean": True}), raised_precision=raised_precision
+    )
+
+    assert table.index.tolist() == list(range(6, 12)) == table["cumulative_cost"].tolist()
+    assert table[["stock_level_depot", "stock_level_a", "stock_level_b"]].iloc[0].tolist() == [3, 2, 1]
+    assert table["expected_backorders"].tolist() == pytest.approx(best, rel=1e-9)
+    for _, row in table.iterrows():
+        depot, s_a, s_b = (int(row[f"stock_level_{place}"]) for place in ("depot", "a", "b"))
+        assert row["expected_backorders"] == pytest.approx(ebo[depot, "a", s_a] + ebo[depot, "b", s_b], rel=1e-9)
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> depot and base tables, the
     allocation for every depot stock and the efficient curve -> outputs,

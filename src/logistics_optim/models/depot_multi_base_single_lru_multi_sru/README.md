@@ -32,6 +32,7 @@ arrival rates. Every number is finite.
 | `srus` | list of at least one `SRU` | Model 4's `SRU`: `sru_name`, `arrival_rate` of its defects, `mean_repair_time` of one of its defect units (above 0) and `unit_cost` of one spare. |
 | `cost_cap` | float, above 0 | Only solutions costing at most this are computed. |
 | `number_of_systems` | int above 0, optional | Fleet size across all bases, used only for the `availability` column and its target lookups. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether the table starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
 
 Base names and SRU names are each unique, no base shares a name with an
 SRU, and none is `depot`, since each names a stock column of the result.
@@ -43,8 +44,8 @@ four sheets, each one a sheet other models have too, with the same
 columns:
 
 - `items` — exactly one `ItemRawInput` row, the LRU: `item_name`,
-  `unit_cost`, `mean_repair_time`, `mean_repair_time_unit` and
-  `quantity_per_system`. Here
+  `unit_cost`, `mean_repair_time`, `mean_repair_time_unit`,
+  `quantity_per_system` and `start_at_pipeline_mean`. Here
   `mean_repair_time` may be 0, as in Model 4, and `unit_cost` is the price
   of a spare LRU wherever no other is given. The LRU's own arrival-rate
   columns of Models 1 and 4 are not read: the bases give it.
@@ -71,6 +72,7 @@ blank.
 | `items` | `mean_repair_time` | Time to repair a defect LRU at the depot given a spare of its SRU (required, may be 0). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
+| `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect LRUs at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
@@ -384,6 +386,24 @@ its index as `solution`.
 
 ## Range, precision and checks
 
+With `start_at_pipeline_mean` on, each SRU starts at the mean number of its
+units in repair, and the LRU at the depot and at each base as in Model 3: at
+the depot the mean number on their way to it or in repair there when no SRU is
+waited for, at a base the mean number on their way to it when the depot has
+one to send, each rounded down.
+
+That stock is bought: `cumulative_cost` counts it in every row, and so do the
+limits on the cost. The solutions are the source's heuristic's from there on.
+Solutions with less stock at any place are not listed, and one of them may
+meet a target for less: where the first row already meets one,
+`logistics_optim.pipeline_start.restart_below_start` gives the input to
+compute the table again from without the option.
+
+Where the start costs `cost_cap` or more, the table starts as with the option
+off. `precompute` then records a `warning` naming the limit, and otherwise an
+`info` check with the number of spares bought for the start and their cost.
+`table_rows` and `work` count from the start.
+
 With a `quantity_per_system` above 1 the installed LRUs are one pooled
 item: each base's arrival rate, as given, is that of all its units, and a
 backorder is a unit missing from any system there. `availability` is still
@@ -455,7 +475,8 @@ as the workshop's arrival rate, and each SRU's own rate for its pipeline;
 and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`).
 It records as `info` each price of a spare LRU left blank, at the depot or
 at a base, and taken from the item's `unit_cost`, and a `cost_cap` left
-blank with the value it was given. Then one `info` check saying
+blank with the value it was given. Then the checks of the start at the
+pipelines' means, one `info` check saying
 the computation runs in doubles, with the largest pipeline mean, or, when
 asked, in decimal; and an `info` check naming the
 approximation, METRIC (`approximation_check()`).
@@ -511,7 +532,7 @@ of the cap buys at the cheapest base.
   stock, so Model 4's bound holds as well, and the lower of the two
   is given.
 
-### `work(params, *, raised_precision=False, least_stocks=None)`
+### `work(params, *, raised_precision=False, least_stocks=None, started=False)`
 
 An upper bound on the elementary steps `analytic_efficient_curve` takes at
 that precision, in Model 1's unit, known without running Step 3. Unlike the
@@ -540,7 +561,10 @@ other models' `work`, it may compute Steps 1 and 2, and then raises where
   least `STEPS_1_2_PAY_OFF` (10) times `steps_1_2_work` and finite (an
   infinite one is returned as it is); below that it
   is already within 10 times of the bound on Steps 1 and 2, and
-  computing them would cost about as much as the run. Step 3 is then
+  computing them would cost about as much as the run. With
+  `start_at_pipeline_mean`, or `started` where `least_stocks` are such a
+  start (Model 11's), once is enough: the start lowers the bound without
+  Steps 1 and 2 more than the run, and `work` is not to grow by it. Step 3 is then
   counted on Step 2's efficient solutions alone, in a constant time
   each: with b of the cap left for the bases, `CURVE_WORK` (1,500),
   and per base `CURVE_BASE_WORK` (60) and a table of at most (b +

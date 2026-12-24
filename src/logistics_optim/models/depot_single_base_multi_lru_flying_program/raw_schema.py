@@ -25,6 +25,7 @@ from logistics_optim.input_paths import (
     complete_paths,
 )
 from logistics_optim.names import default_cost_cap, refuse_repeated
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, convert_duration
 
 from ..single_base_single_lru.compute import default_max_stock_level
@@ -101,6 +102,7 @@ class ItemRawInput(BaseModel):
         ge=0,
         description="Highest total stock (depot and base) to tabulate; if omitted, from the item's pipelines.",
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @model_validator(mode="after")
     def _check_input_paths(self) -> ItemRawInput:
@@ -251,6 +253,7 @@ def resolve(raw: DepotSingleBaseMultiLRUFlyingProgramRawInput) -> DepotSingleBas
             order_and_ship_time=raw_item.days("order_and_ship_time"),
             depot_repair_time=raw_item.days("depot_repair_time"),
             max_stock_level=0,
+            start_at_pipeline_mean=raw_item.start_at_pipeline_mean,
         )
         max_stock_level = raw_item.max_stock_level
         if max_stock_level is None:

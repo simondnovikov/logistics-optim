@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...names import check_unique
+from ...pipeline_start import START_DESCRIPTION
 from ..depot_multi_base_multi_lru.schema import (
     BaseStock,
     Stock,
@@ -56,6 +57,7 @@ class LRUItem(BaseModel):
     sru_stocks: list[SRUStock] = Field(
         default_factory=list, description="The spares of its SRUs already owned; an SRU not listed has none."
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @property
     def stock_on_hand(self) -> dict[str, int]:

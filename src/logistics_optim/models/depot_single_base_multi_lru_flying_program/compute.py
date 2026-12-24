@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_right
+from collections.abc import Mapping
 from decimal import Decimal, localcontext
 from itertools import accumulate, pairwise
 
@@ -21,6 +22,13 @@ import pandas as pd
 
 from ...availability import in_range_check
 from ...checks import Check, out_of_range
+from ...pipeline_start import (
+    ItemStart,
+    PipelineStart,
+    pay_for_start,
+    start_checks,
+    starting_stocks,
+)
 from ...precision import DECIMAL_DIGITS, DECIMALS_RESOLVE_UP_TO, decimal_context
 from ...tails import levels_beyond, log_at_most, negative_binomial_backorder_moments
 from ..depot_multi_base_single_lru.compute import (
@@ -31,7 +39,11 @@ from ..depot_multi_base_single_lru.compute import (
     negative_binomial_table,
     variance_below_mean,
 )
-from ..single_base_multi_lru.compute import allocation_rows, allocation_steps
+from ..single_base_multi_lru.compute import (
+    allocation_rows,
+    allocation_steps,
+    least_levels,
+)
 from ..single_base_single_lru.compute import (
     DECIMAL_TABLE_ROW_WORK,
     LEVEL_BEYOND_WORK,
@@ -143,6 +155,19 @@ def largest_pipeline_mean(item: LRUItem, hours: ProgramHours, day: int) -> float
     largest mean of any distribution the item's tables start from; inf
     where it is beyond a double."""
     return _total(pipeline_means(item, hours, day))
+
+
+def pipeline_start(params: Params) -> PipelineStart:
+    """Where the list starts (`logistics_optim.pipeline_start`), by item
+    name: an item's total stock, which its table splits between the depot
+    and the base."""
+    hours = ProgramHours(params.flying_program)
+    items = []
+    for item in params.items:
+        name, on = item.item_name, item.start_at_pipeline_mean
+        mean = largest_pipeline_mean(item, hours, params.evaluation_day) if on else 0.0
+        items.append(ItemStart(name, on, {name: mean}, {name: item.unit_cost}, max_stock_level=item.max_stock_level))
+    return starting_stocks(items, params.cost_cap)
 
 
 def _check_mean(item: LRUItem, mean: float, day: int, *, raised_precision: bool) -> None:
@@ -480,8 +505,15 @@ def expected_systems_down(log_at_most: np.ndarray) -> float:
     return float(np.sum(-np.expm1(np.asarray(log_at_most, dtype=float))))
 
 
-def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, cost_cap: float) -> pd.DataFrame:
-    """The greedy ENMCS heuristic (Section 4.2.2): from no spares, buy one
+def shopping_list(
+    item_tables: dict[str, pd.DataFrame],
+    number_of_systems: int,
+    cost_cap: float,
+    *,
+    least_stocks: Mapping[str, int] | None = None,
+) -> pd.DataFrame:
+    """The greedy ENMCS heuristic (Section 4.2.2): from no spares, or the
+    stocks of `least_stocks` by item name, buy one
     spare at a time of the item with the largest B_j / c_j, where B_j =
     sum over D of W_D x (ln Pr(NMCS_j <= D | s_j + 1) - ln Pr(NMCS_j <= D |
     s_j)) (4-19) and W_D = Pr(NMCS <= D) for the spares bought so far
@@ -502,7 +534,8 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
     `marginal_value`. Each item's changes in its logarithms from one spare
     to the next are formed in decimal and rounded once.
 
-    One row per step (index `step`, step 0 buying nothing):
+    `cumulative_cost` and `cost_cap` count what is bought above
+    `least_stocks`. One row per step (index `step`, step 0 buying nothing):
     `item_purchased`, `marginal_value` (its B_j / c_j, formed in
     logarithms, ln |B_j| being the scaled benefit's plus ln Pr(NMCS <=
     NAC), and exponentiated last: 0 only where it is smaller in magnitude
@@ -521,6 +554,12 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
         raise ValueError("cost_cap must be positive")
     if not item_tables:
         raise ValueError("item_tables must not be empty")
+    least = least_levels(least_stocks, item_tables)
+    for name, table in item_tables.items():
+        if least[name] >= len(table):
+            raise ValueError(f"{name}: its least stock, {least[name]}, is above its table's last, {len(table) - 1}")
+    # an item's table from its least stock on is that of an item starting there
+    item_tables = {name: table.iloc[least[name] :] for name, table in item_tables.items()}
     columns = log_confidence_columns(number_of_systems)
     names = list(item_tables)
     values = [table[columns].to_numpy() for table in item_tables.values()]
@@ -609,7 +648,7 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
     )
     depot = {name: table_["depot_stock_level"].to_numpy(dtype=int) for name, table_ in item_tables.items()}
     stocks = pd.DataFrame(
-        {f"stock_level_{name}": stock_levels[:, j] for j, name in enumerate(names)}
+        {f"stock_level_{name}": least[name] + stock_levels[:, j] for j, name in enumerate(names)}
         | {f"depot_stock_{name}": depot[name][stock_levels[:, j]] for j, name in enumerate(names)},
         index=table.index,
     )
@@ -619,19 +658,30 @@ def shopping_list(item_tables: dict[str, pd.DataFrame], number_of_systems: int, 
 def analytic_shopping_list(params: Params, *, raised_precision: bool = False) -> pd.DataFrame:
     """`shopping_list(item_tables(params), params.number_of_systems,
     params.cost_cap)`, at raised precision if asked; `ValueError` before
-    anything is computed if the input cannot be (`check_computable`)."""
-    return shopping_list(
-        item_tables(params, raised_precision=raised_precision), params.number_of_systems, params.cost_cap
-    )
+    anything is computed if the input cannot be (`check_computable`). An
+    item with `start_at_pipeline_mean` starts from `pipeline_start`'s stock,
+    which the costs and `cost_cap` count."""
+    tables = item_tables(params, raised_precision=raised_precision)
+    start = pipeline_start(params)
+    least = {name: start.stocks[name][name] for name in tables}
+    table = shopping_list(tables, params.number_of_systems, params.cost_cap - start.cost, least_stocks=least)
+    return pay_for_start(table, start.cost)
 
 
 def table_rows(params: Params, *, raised_precision: bool = False) -> int:
     """The most rows `analytic_shopping_list` can have, known without
     computing it: Model 2's `allocation_rows`, as the list buys one spare per
-    step under the same rule for stopping."""
-    return allocation_rows(
-        [item.unit_cost for item in params.items], [item.max_stock_level for item in params.items], params.cost_cap
-    )
+    step under the same rule for stopping, above the stocks it starts from."""
+    levels, budget = _levels_to_buy(params)
+    return allocation_rows([item.unit_cost for item in params.items], levels, budget)
+
+
+def _levels_to_buy(params: Params) -> tuple[list[int], float]:
+    """How many spares of each item the list can buy, and what `cost_cap`
+    leaves for them after the start."""
+    start = pipeline_start(params)
+    levels = [item.max_stock_level - start.stocks[item.item_name][item.item_name] for item in params.items]
+    return levels, params.cost_cap - start.cost
 
 
 # In the unit of Model 1's `work`, measured on one machine: building a base
@@ -709,10 +759,9 @@ def work(params: Params, *, raised_precision: bool = False) -> float:
         distinct.setdefault(_table_key(item, means), (item, means))
     items = sum(_item_work(params, item, means, raised_precision) for item, means in distinct.values())
     items += (len(params.items) - len(distinct)) * ITEM_WORK
-    levels = [as_work(item.max_stock_level) for item in params.items]
-    steps = min(
-        allocation_steps([item.unit_cost for item in params.items], levels, params.cost_cap), sum(levels) + 1
-    )
+    levels, budget = _levels_to_buy(params)
+    levels = [as_work(level) for level in levels]
+    steps = min(allocation_steps([item.unit_cost for item in params.items], levels, budget), sum(levels) + 1)
     benefits = len(params.items) * (as_work(params.number_of_systems) + 1)
     per_step = STEP_WORK + BENEFIT_WORK * benefits
     if raised_precision:
@@ -724,7 +773,8 @@ def work(params: Params, *, raised_precision: bool = False) -> float:
 def precompute(raw: object, params: Params, *, raised_precision: bool = False) -> list[Check]:
     """How this input's table will be computed, as a record: each item's
     failure-rate path, its pipelines on the evaluation day and the
-    arithmetic, then the approximation. `ValueError` if it cannot be
+    arithmetic, then the start at the pipelines' means (`start_checks`) and
+    the approximation. `ValueError` if it cannot be
     computed at all (`check_computable`)."""
     means = item_pipeline_means(params, raised_precision=raised_precision)
     paths = [check for item in getattr(raw, "items", []) for check in item.path_checks()]
@@ -735,6 +785,7 @@ def precompute(raw: object, params: Params, *, raised_precision: bool = False) -
             for item in params.items
             for check in _item_checks(params, item, means[item.item_name], raised_precision=raised_precision)
         ),
+        *start_checks(pipeline_start(params)),
         _approximation_check(params),
     ]
 
@@ -848,7 +899,8 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 f"These steps lie below what the item tables' recursions resolve even in {DECIMAL_DIGITS}-digit "
                 "arithmetic, or below a double's resolution of availability near 1. Computed without raised "
                 "precision, the tables' rows are summed from their definitions, which resolve them; or read them as "
-                "no backorders and full availability, or lower cost_cap."
+                "no backorders and full availability"
+                f"{'' if pipeline_start(params).on else ', or lower cost_cap'}."
             )
             checks += [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
         else:

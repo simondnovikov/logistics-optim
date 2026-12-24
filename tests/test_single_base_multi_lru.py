@@ -1105,6 +1105,48 @@ def test_least_stocks_of_no_table_or_beyond_one_are_refused(params):
         efficient_solutions(tables, 100.0, least_stocks={"engine": -1})
 
 
+@pytest.mark.parametrize("raised_precision", [False, True])
+def test_from_the_pipelines_means_the_list_is_that_of_the_same_stock_on_hand_and_paid_for(params, raised_precision):
+    # pipelines of 3.4, 1.5 and 2.0; more of the pump is on hand than its mean
+    stocks = {"engine": 3, "pump": 4, "sensor": 2}
+    engine, pump, sensor = params.items
+    items = [engine.model_copy(update={"mean_repair_time": 1.7}), pump.model_copy(update={"stock_on_hand": 4}), sensor]
+    off = params.model_copy(update={"items": items, "number_of_systems": 30})
+    on = off.model_copy(update={"items": [item.model_copy(update={"start_at_pipeline_mean": True}) for item in items]})
+    cost = 3 * 100.0 + 2 * 20.0
+    held = off.model_copy(
+        update={
+            "items": [item.model_copy(update={"stock_on_hand": stocks[item.item_name]}) for item in items],
+            "cost_cap": off.cost_cap - cost,
+        }
+    )
+
+    table = analytic_efficient_solutions(on, raised_precision=raised_precision)
+
+    expected = analytic_efficient_solutions(held, raised_precision=raised_precision)
+    pd.testing.assert_frame_equal(
+        table, expected.assign(cumulative_cost=expected["cumulative_cost"] + cost), check_exact=True
+    )
+    assert table.filter(like="stock_level_").iloc[0].tolist() == list(stocks.values())
+
+
+def test_the_list_from_the_pipelines_means_joins_the_one_without_the_option(params):
+    off = params.model_copy(update={"number_of_systems": 30})
+    items = [item.model_copy(update={"start_at_pipeline_mean": True}) for item in off.items]
+    on = analytic_efficient_solutions(off.model_copy(update={"items": items}))
+    columns = [*(f"stock_level_{item.item_name}" for item in items), "expected_backorders", "availability"]
+    without = analytic_efficient_solutions(off)
+
+    joined = without[(without[columns[:3]] >= on[columns[:3]].iloc[0]).all(axis=1)]
+
+    assert on[columns[:3]].iloc[0].tolist() == [3, 1, 2] and len(joined) > 5
+    # the list without the option bought more than the start of some items before the last item held its own
+    first = int((on[columns[:3]] == joined[columns[:3]].iloc[0]).all(axis=1).idxmax())
+    assert on.loc[first:, columns[:3]].to_numpy().tolist() == joined[columns[:3]].to_numpy().tolist()
+    for column in columns[3:]:
+        assert on.loc[first:, column].tolist() == pytest.approx(joined[column].tolist(), rel=1e-12)
+
+
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> per-item tables + marginal
     allocation -> outputs, written to real files for hand inspection."""

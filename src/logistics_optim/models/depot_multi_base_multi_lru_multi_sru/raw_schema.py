@@ -33,6 +33,7 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import complete_path
 from logistics_optim.names import refuse_repeated, refuse_reserved
+from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.precision import rounded_sum
 from logistics_optim.units import TimeUnit, days
 
@@ -112,6 +113,7 @@ class ItemRawInput(BaseModel):
             "sheet and those of its SRUs, and buys more."
         ),
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
 
 class SRURawInput(_Model5SRURawInput):
@@ -341,6 +343,7 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
                 "srus": family_srus,
                 "max_item_cost": max_item_cost,
                 "depot_stock_on_hand": item.depot_stock_on_hand,
+                "start_at_pipeline_mean": item.start_at_pipeline_mean,
                 "base_stocks": [
                     {"base_name": base_name, "stock_on_hand": stock} for base_name, stock in base_stocks[name].items()
                 ],

@@ -5,6 +5,7 @@ from collections.abc import Iterable, Sequence
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...names import check_unique, check_within_horizon
+from ...pipeline_start import START_DESCRIPTION
 from ..depot_multi_base_single_lru.schema import DEPOT, Approximation, Base
 
 
@@ -37,6 +38,7 @@ class LRUItem(BaseModel):
     base_stocks: list[BaseStock] = Field(
         default_factory=list, description="The same at the bases; a base not listed holds none."
     )
+    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @property
     def stock_on_hand(self) -> dict[str, int]:

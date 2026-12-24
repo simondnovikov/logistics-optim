@@ -35,6 +35,41 @@ baskets = spec.availability_baskets(table, [0.80, 0.90, 0.95])
 figures = {name: plot(table) for name, plot in spec.plots.items()}
 ```
 
+Every model's `items` sheet has a column `start_at_pipeline_mean`, off when
+blank. On for an item, the table starts from a stock of it, at every place
+that holds it, of the mean number of units in that place's pipeline, rounded
+down, instead of from the stock on hand or none. That stock is bought, and
+solutions with less are not in the table. Where the first row already meets
+an availability target, less stock may meet it too, so a caller looking up
+targets computes the table again without the option:
+
+```python
+from logistics_optim.pipeline_start import restart_below_start
+
+targets = [0.80, 0.90, 0.95]
+if (restart := restart_below_start(params, table, targets)) is not None:
+    params_without, warning = restart      # params with the option off on every item
+    try:
+        again = spec.precompute(raw, params_without)
+        table = spec.core_table(params_without)
+    except ValueError:
+        pass                               # refused without that stock: keep the table there is
+    else:
+        params, before = params_without, [*again, warning]
+        after = spec.postcheck(params, table)
+baskets = spec.availability_baskets(table, targets)
+```
+
+Model 8 can refuse the input without the option although it computed the one
+with it: with less stock an item can have more backorders than the aircraft
+have slots. The caller then keeps the table it has.
+
+The first row is all that `restart_below_start` looks at. A target met only
+further down can also cost less without the option, where the cheapest
+solution that reaches it holds less than the start at some place: nothing
+reports that. In Model 7 it is the likely case, since its first row has one
+channel in each workshop, whatever the spares.
+
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.
 
@@ -148,6 +183,13 @@ in the package itself:
   (`pipeline_backorders`, and `grouped_backorders` for a loop's pipelines,
   a bounded number of rows at a time), the share of systems up from
   them (`share_up`) and the logarithm of P(X <= s) (`log_at_most`);
+- `logistics_optim.pipeline_start` — starting a table at the pipelines'
+  means, `start_at_pipeline_mean`: the stocks to start from, within the
+  input's limits (`ItemStart`, `starting_stocks`, a `PipelineStart`; or
+  `no_start`), the checks that record them (`start_checks`), their cost in
+  the table (`pay_for_start`, and `after_start` for a model of one item),
+  the input with the option off (`without_start`), and the input to compute
+  again when the first row meets a target (`restart_below_start`, above);
 - `logistics_optim.input_paths` — alternative ways of giving one quantity;
 - `logistics_optim.names` — names that must differ, or that the results
   reserve, prices against the cost cap, and the cost cap's default
@@ -338,7 +380,7 @@ steps of an allocation by total expected backorders, not every stock.
   and its shopping list buys by that availability per dollar, so a
   target's basket is the cheapest of the list's steps reaching it. Its
   fleet is the subtypes' aircraft, always given, so its table always has
-  the column. Where an item's backorders at its stock on hand exceed its
+  the column. Where an item's backorders at the stock it starts from exceed its
   installed units, the model is refused rather than given NaN.
 - **Model 9** has several LRUs on every system and, as its source
   (Slay et al. 1996) assumes, full cannibalization: parts are moved so
