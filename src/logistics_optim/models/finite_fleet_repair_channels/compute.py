@@ -501,7 +501,12 @@ def table_rows(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool
     `analytic_efficient_designs` can have, known without computing them:
     the sum over y of min(max_base_channels, M + y) * min(max_depot_channels,
     M + y), in closed form."""
-    first = params.number_of_systems + _least_spares(params)
+    return _designs(params, _least_spares(params))
+
+
+def _designs(params: FiniteFleetRepairChannelsInput, least: int) -> int:
+    """The designs of the box with at least `least` spares."""
+    first = params.number_of_systems + least
     stock, *channels = box(params)
     low, high = sorted(channels)
 
@@ -575,7 +580,8 @@ def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = Fal
         sums = DECIMAL_TERM_WORK * sum_terms(params) + DECIMAL_FACTOR_WORK * decimal_factors(params)
     else:
         sums = LOG_TERM_WORK * sum_terms(params)
-    designs = as_work(table_rows(params))
+    # the whole box is computed, whatever spares the table starts from
+    designs = as_work(_designs(params, 0))
     _, base_max, depot_max = box(params)
     pairs = as_work(base_max) * as_work(depot_max)
     return finite_or_inf(

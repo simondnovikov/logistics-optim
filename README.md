@@ -64,11 +64,15 @@ Model 8 can refuse the input without the option although it computed the one
 with it: with less stock an item can have more backorders than the aircraft
 have slots. The caller then keeps the table it has.
 
-The first row is all that `restart_below_start` looks at. A target met only
-further down can also cost less without the option, where the cheapest
-solution that reaches it holds less than the start at some place: nothing
-reports that. In Model 7 it is the likely case, since its first row has one
-channel in each workshop, whatever the spares.
+It returns `None` where nothing was bought for the start, since the table
+without the option is the same, and where no target is met by the first row. A
+target met only further down can still cost less without the option, wherever
+the cheapest solution that reaches it holds less than the start at some place.
+That happens in any model, on several of the package's own examples too, most
+of all where the first row falls just short of a target, and in Model 7, whose
+first row has one channel in each workshop whatever the spares. Nothing
+reports it for a given table: to know that a basket is the cheapest the model
+finds, look it up in the table without the option.
 
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.

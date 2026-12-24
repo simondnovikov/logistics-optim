@@ -22,6 +22,7 @@ from ...checks import Check, out_of_range
 from ...pipeline_start import (
     ItemStart,
     PipelineStart,
+    no_start,
     pay_for_start,
     start_checks,
     starting_stocks,
@@ -57,6 +58,8 @@ def _as_model_1(item: Item, max_stock_level: int | None = None) -> SingleBaseSin
 
 def pipeline_start(params: AircraftAvailabilityInput) -> PipelineStart:
     """Where the list starts (`logistics_optim.pipeline_start`), by item name."""
+    if not any(item.start_at_pipeline_mean for item in params.items):
+        return no_start({item.item_name: {item.item_name: item.stock_on_hand} for item in params.items})
     return starting_stocks(
         [
             ItemStart(
@@ -341,28 +344,33 @@ def check_slots(
     installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
     factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
     stock = {item.item_name: item.stock_on_hand for item in params.items}
-    problems, unstarted = [], False
-    not_started = {item.item_name for item in params.items if not item.start_at_pipeline_mean}
+    problems, refused = [], set()
     with localcontext(decimal_context()):
         for a in params.applications:
             name = a.item_name
             share = factors[name, a.subtype_name] * backorders[name] / installed[name]
             if share > 1:
-                unstarted |= name in not_started
+                refused.add(name)
                 problems.append(
                     f"{name} on {a.subtype_name}: at stock level {stock[name]}, U * EBO / T = {_text(share)} "
                     f"(use factor {_text(factors[name, a.subtype_name])}, {_text(backorders[name])} expected "
                     f"backorders, {_text(installed[name])} installed units)"
                 )
     if problems:
+        off = any(item.item_name in refused and not item.start_at_pipeline_mean for item in params.items)
+        start = pipeline_start(params)
+        on = {item.item_name for item in params.items if item.start_at_pipeline_mean}
+        # a start that a limit has no room for: its record is not returned with a refusal
+        not_made = " ".join(part for limit in start.beyond for part in limit) if refused & on - set(start.on) else ""
         raise ValueError(
             "The product formula (O'Malley, eq. 2.4) needs the probability that an installed slot waits for a spare, "
             "U * EBO / T, to be at most 1, and it is above 1 for: "
             + "; ".join(problems)
             + ". More units are expected to be waiting than the subtype's share of the installed units. Raise "
             "stock_on_hand, if that stock is owned, until it is at most 1, "
-            + ("or start from a stock that is bought, with start_at_pipeline_mean, " if unstarted else "")
+            + ("or start from a stock that is bought, with start_at_pipeline_mean, " if off else "")
             + "or check the arrival rate, repair time, qpa and application_share."
+            + (f" start_at_pipeline_mean is on, but not every start is made. {not_made}" if not_made else "")
         )
 
 

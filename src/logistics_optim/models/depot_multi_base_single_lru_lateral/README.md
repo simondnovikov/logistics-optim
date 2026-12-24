@@ -225,7 +225,8 @@ split with no less at any place. The pooled system's row there is that of the
 same total stock. Solutions with less stock at any place are not listed, and
 one of them may meet a target for less: where the first row already meets one,
 `logistics_optim.pipeline_start.restart_below_start` gives the input to
-compute the table again from without the option.
+compute the table again from without the option. Nothing checks a target met
+only further down.
 
 Where the start costs `cost_cap` or more, the table starts as with the option
 off. `precompute` then records a `warning` naming the limit, and otherwise an

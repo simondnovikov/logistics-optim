@@ -420,6 +420,8 @@ def test_a_target_met_by_the_first_row_restarts_the_table_without_the_option(nam
 
     assert restart_below_start(params, table, [min(1.0, first + 1e-9)]) is None
     assert restart_below_start(params, table, []) is None
+    # met exactly
+    assert restart_below_start(params, table, [first + 1e-9, first])[0] == off
     again, warning = restart_below_start(params, table, [first + 1e-9, first, 0.01])
 
     assert warning.level == "warning" and f"{first:.6g}" in warning.finding and "target of 0.01" in warning.finding
@@ -429,6 +431,51 @@ def test_a_target_met_by_the_first_row_restarts_the_table_without_the_option(nam
     assert restart_below_start(params, table.drop(columns="availability"), [0.01]) is None
     blank = table.assign(availability=[math.nan, *table["availability"].iloc[1:]])
     assert restart_below_start(params, blank, [0.01]) is None
+
+
+def with_low_demand(name: str) -> BaseModel:
+    """The example with every mean below 1."""
+    if name == "depot_single_base_multi_lru_flying_program":
+        p = example(name)
+        items = [i.model_copy(update={"base_repair_time": 0.0, "order_and_ship_time": 0.0, "depot_repair_time": 0.0}) for i in p.items]
+        return with_items(p, *items)
+    return scaled(example(name), 1e-3)
+
+
+def scaled(model: BaseModel, factor: float) -> BaseModel:
+    """`model` with every arrival and failure rate in it times `factor`."""
+    update = {}
+    for field in type(model).model_fields:
+        value = getattr(model, field)
+        if field in ("arrival_rate", "failure_rate"):
+            update[field] = value * factor
+        elif isinstance(value, list) and value and isinstance(value[0], BaseModel):
+            update[field] = [scaled(row, factor) for row in value]
+    return model.model_copy(update=update)
+
+
+@EACH_MODEL
+def test_a_start_that_buys_nothing_restarts_nothing(name):
+    spec, off = SPECS[name], with_low_demand(name)
+    params = switched(off)
+    table = spec.core_table(params)
+
+    assert "0 spares are bought" in option_checks(name, params)[0].decision
+    assert_same(table, spec.core_table(off))
+    assert table["availability"].iloc[0] > 0
+    assert restart_below_start(params, table, [0.0]) is None
+
+
+@pytest.mark.parametrize(
+    "name", ["single_base_multi_lru", "depot_multi_base_multi_lru", "depot_multi_base_multi_lru_multi_sru"]
+)
+def test_a_target_met_by_the_stock_on_hand_restarts_nothing_where_the_start_is_not_made(name):
+    off = cases(name)["stock on hand"].model_copy(update={"cost_cap": 1.0})
+    params = switched(off)
+    table = SPECS[name].core_table(params)
+
+    assert option_checks(name, params)[0].level == "warning" and table["availability"].iloc[0] > 0
+    assert restart_below_start(params, table, [0.0]) is None
 
 
 @EACH_MODEL
@@ -508,6 +555,23 @@ def test_model_8_refused_at_its_stock_on_hand_runs_from_its_start():
     again, _ = restart_below_start(params, table, [0.0])
     with pytest.raises(ValueError, match=FIELD):
         spec.core_table(again)
+
+
+@pytest.mark.parametrize(
+    ("limit", "update", "caps"),
+    [("cost_cap", {}, {"cost_cap": 11_000.0}), ("max_stock_level", {"max_stock_level": 100}, {})],
+)
+def test_model_8_refused_where_the_start_is_not_made_names_the_limit(limit, update, caps):
+    spec = get_model("single_base_multi_lru_aircraft_availability")
+    p = spec.resolve(spec.example)
+    crowded = items_with(p, {"arrival_rate": 6.0, "max_stock_level": 400, "unit_cost": 100.0} | update)
+    name = crowded.items[0].item_name
+    params = switched(crowded.model_copy(update=caps), name)
+
+    for refused in (lambda: spec.precompute(None, params), lambda: spec.core_table(params)):
+        with pytest.raises(ValueError, match=f"{name} on .*{FIELD} is on.* a higher {limit} makes room") as caught:
+            refused()
+        assert "or start from a stock that is bought" not in str(caught.value)
 
 
 def test_model_8_does_not_advise_a_started_item_to_lower_its_highest_stock_level():

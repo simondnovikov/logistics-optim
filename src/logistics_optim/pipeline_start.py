@@ -143,7 +143,8 @@ def start_checks(start: PipelineStart, item: str = "all items") -> list[Check]:
                 "pipeline at each place, rounded down, or at the stock on hand where that is more. "
                 f"{_count(start.spares)} {'is' if start.spares == 1 else 'are'} bought for the start, for "
                 f"{start.cost:,.15g} in all, which cumulative_cost counts in every row. Solutions with less stock at "
-                "any place are not listed.",
+                "any place are not listed"
+                f"{', and one of them may reach a target for less' if start.spares else ''}.",
                 "info",
             )
         )
@@ -181,13 +182,19 @@ def without_start(params: Any) -> Any:
 def restart_below_start(
     params: Any, table: pd.DataFrame, availability_targets: Sequence[float]
 ) -> tuple[Any, Check] | None:
-    """For any model's final input and its core table: where the option is on
-    for some item and the table's first row already has an `availability` at
-    or above one of the targets, so that less stock may meet it too, the
-    input to compute again, with the option off on every item, and the
-    `warning` that says so. None where the table answers every target, or
-    has no availability in its first row."""
+    """For any model's final input and its core table: where some stock was
+    bought for the start and the table's first row already has an
+    `availability` at or above one of the targets, so that less stock may
+    meet it too, the input to compute again, with the option off on every
+    item, and the `warning` that says so. None where no target is met there
+    or it has no availability, although a target met further down may cost
+    less without the option; and where nothing was bought, since the table
+    without the option is the same."""
     if not any(getattr(row, FIELD) for row in _rows(params)) or "availability" not in table.columns:
+        return None
+    # Model 7's first row also pays for its channels, and has its spares in a column of their own
+    bought = table["stock_level"] if "stock_level" in table.columns else table["cumulative_cost"]
+    if not bought.iloc[0] > 0:
         return None
     first = float(table["availability"].iloc[0])
     met = [target for target in availability_targets if first >= target]

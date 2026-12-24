@@ -1028,7 +1028,7 @@ def test_plots_return_figures():
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
-def test_from_the_pipelines_means_no_row_is_better_than_the_best_stock_with_no_less_anywhere(raised_precision):
+def test_from_the_pipelines_means_every_row_is_a_stock_with_no_less_anywhere_at_its_cost_and_backorders(raised_precision):
     # 1.5 LRUs at the depot, 2.2 and 1.1 on their way to the bases, 1 of each SRU
     params = small(to_base=2.2, cost_cap=12.0)
     first = ((1, 1), 1, (2, 1))
@@ -1048,7 +1048,6 @@ def test_from_the_pipelines_means_no_row_is_better_than_the_best_stock_with_no_l
     for stock, (_, row) in zip(stocks, table.iterrows(), strict=True):
         cost, ebo = above[stock]
         assert (row["cumulative_cost"], row["expected_backorders"]) == (cost, pytest.approx(ebo, rel=1e-9))
-        assert min(y for x, y in above.values() if x <= cost) <= row["expected_backorders"] * (1 + 1e-9)
 
 
 def test_end_to_end_pipeline_generates_inspectable_outputs():

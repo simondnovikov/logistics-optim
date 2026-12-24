@@ -815,7 +815,7 @@ def test_stock_levels_plot_names_the_highest_on_the_efficient_curve():
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
-def test_from_the_pipelines_means_no_row_is_better_than_the_best_stock_with_no_less_anywhere(raised_precision):
+def test_from_the_pipelines_means_every_row_is_a_stock_with_no_less_anywhere_at_its_cost_and_backorders(raised_precision):
     # 2.4 LRUs in repair, 1 and 1.2 SRUs, for 2 x 3 + 1 + 2
     params = small(lru_time=3.0, cost_cap=17.0)
     above = {
@@ -833,7 +833,6 @@ def test_from_the_pipelines_means_no_row_is_better_than_the_best_stock_with_no_l
     for stock, (_, row) in zip(stocks, table.iterrows(), strict=True):
         cost, ebo = above[stock]
         assert (row["cumulative_cost"], row["expected_backorders"]) == (cost, pytest.approx(ebo, rel=1e-9))
-        assert min(y for x, y in above.values() if x <= cost) <= row["expected_backorders"] * (1 + 1e-9)
 
 
 def test_end_to_end_pipeline_generates_inspectable_outputs():

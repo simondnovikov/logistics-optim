@@ -255,7 +255,8 @@ stock on hand, and so do the limits on the cost. From there the curve goes on
 as from the same stock on hand. Solutions with less stock at any place are not
 listed, and one of them may meet a target for less: where the first row
 already meets one, `logistics_optim.pipeline_start.restart_below_start` gives
-the input to compute the table again from without the option.
+the input to compute the table again from without the option. Nothing checks a
+target met only further down.
 
 An LRU whose starts add up to more than its `max_stock_level` starts as with
 the option off. Where the others' starts together cost `cost_cap` or more,

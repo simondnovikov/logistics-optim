@@ -292,7 +292,7 @@ against spares.
 Where the start is above `max_stock_level`, the designs start at no spares as
 with the option off. `precompute` then records a `warning` naming the limit,
 and otherwise an `info` check with the number of spares bought for the start
-and their cost. `table_rows` and `work` count from the start.
+and their cost. `table_rows` counts from the start, `work` the whole box.
 
 With a `quantity_per_system` Q above 1, `failure_rate` is that of a
 system's Q units together, as the rate columns give it. The model takes a
@@ -369,7 +369,7 @@ terms of the convolutions,
 distinct sums per design, the two halves of the normalizing constant and
 the backorders) at `LOG_TERM_WORK` (0.012), or `DECIMAL_TERM_WORK` (0.2)
 at raised precision with `DECIMAL_FACTOR_WORK` (6) for each factor
-exponentiated (`decimal_factors(params)`), plus `DESIGN_WORK` (0.5) per design,
+exponentiated (`decimal_factors(params)`), plus `DESIGN_WORK` (0.5) per design of the box,
 `DEPOT_CHANNEL_WORK` (160) per number of depot channels and
 `CHANNEL_PAIR_WORK` (12) per pair of numbers of base and depot channels
 (each costs a few array operations, however few its terms), and `RUN_WORK`

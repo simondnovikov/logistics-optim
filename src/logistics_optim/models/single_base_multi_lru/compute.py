@@ -23,6 +23,7 @@ from ...checks import Check, out_of_range
 from ...pipeline_start import (
     ItemStart,
     PipelineStart,
+    no_start,
     pay_for_start,
     start_checks,
     starting_stocks,
@@ -55,6 +56,8 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
 
 
 def _start(params: SingleBaseMultiLRUInput) -> PipelineStart:
+    if not any(item.start_at_pipeline_mean for item in params.items):
+        return no_start({item.item_name: {item.item_name: item.stock_on_hand} for item in params.items})
     return starting_stocks(
         [
             ItemStart(

@@ -320,7 +320,8 @@ as from the same stock on hand, `cost_cap` and each `max_item_cost` less what
 the starts cost. Solutions with less stock at any place are not listed, and
 one of them may meet a target for less: where the first row already meets one,
 `logistics_optim.pipeline_start.restart_below_start` gives the input to
-compute the table again from without the option.
+compute the table again from without the option. Nothing checks a target met
+only further down.
 
 An LRU whose start, its SRUs' included, costs more than its `max_item_cost`
 starts as with the option off. Where the others' starts together cost
