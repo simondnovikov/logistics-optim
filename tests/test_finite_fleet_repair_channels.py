@@ -776,23 +776,6 @@ def test_plots_return_figures():
     assert len(plot_availability(table).axes[0].get_lines()) == 2
 
 
-@pytest.mark.parametrize("raised_precision", [False, True])
-def test_from_the_pipelines_mean_the_designs_are_the_efficient_ones_with_no_fewer_spares(raised_precision):
-    # 3 x 0.7 failures a day, each 0.48 days at the base and 1.045 at the depot: 3.2 units
-    params = small(max_stock_level=6)
-    on = params.model_copy(update={"start_at_pipeline_mean": True})
-    designs = design_table(params, raised_precision=raised_precision)
-    designs = designs[designs["stock_level"] >= 3]
-
-    table = analytic_efficient_designs(on, raised_precision=raised_precision)
-
-    pd.testing.assert_frame_equal(table, efficient_designs(designs), check_exact=True)
-    first = table.iloc[0]
-    assert (first["stock_level"], first["base_channels"], first["depot_channels"]) == (3, 1, 1)
-    assert first["cumulative_cost"] == 3 * 5.0 + 2.0 + 3.0
-    assert table_rows(on) == len(designs) < table_rows(params)
-
-
 def test_end_to_end_pipeline_generates_inspectable_outputs():
     """Mandatory final test: raw -> resolve -> every design of the box, the
     efficient ones, the availability baskets and the source's cheapest

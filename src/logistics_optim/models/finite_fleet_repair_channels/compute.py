@@ -19,7 +19,6 @@ import pandas as pd
 
 from ...availability import single_lru_availability
 from ...checks import Check, out_of_range
-from ...pipeline_start import ItemStart, PipelineStart, start_checks, starting_stocks
 from ...poisson import decimal_log_integers
 from ...precision import DECIMAL_DIGITS, decimal_context
 from ..single_base_single_lru.compute import (
@@ -43,36 +42,6 @@ def box(params: FiniteFleetRepairChannelsInput) -> tuple[int, int, int]:
     out (`_valid`)."""
     ceiling = params.number_of_systems + params.max_stock_level
     return params.max_stock_level, min(params.max_base_channels, ceiling), min(params.max_depot_channels, ceiling)
-
-
-def pipeline_mean(params: FiniteFleetRepairChannelsInput) -> float:
-    """The mean number of LRUs in repair at both workshops with every system
-    operating and a channel free for every LRU: `repair_loads` added up."""
-    failures = params.failure_rate * as_work(params.number_of_systems)
-    alpha, beta = params.share_to_base_repair, params.share_base_repair_to_depot
-    at_base = failures * alpha * params.base_mean_repair_time
-    return at_base + failures * (1 - alpha + alpha * beta) * params.depot_mean_repair_time
-
-
-def pipeline_start(params: FiniteFleetRepairChannelsInput) -> PipelineStart:
-    """Where the designs start (`logistics_optim.pipeline_start`): the least
-    spares of one, from `pipeline_mean`. Channels start at 1 whatever it is."""
-    name = params.item_name
-    return starting_stocks(
-        [
-            ItemStart(
-                name,
-                on=params.start_at_pipeline_mean,
-                means={name: pipeline_mean(params)},
-                unit_costs={name: params.unit_cost},
-                max_stock_level=params.max_stock_level,
-            )
-        ]
-    )
-
-
-def _least_spares(params: FiniteFleetRepairChannelsInput) -> int:
-    return pipeline_start(params).stocks[params.item_name][params.item_name]
 
 
 # numpy refuses an array from a little below sys.maxsize bytes ("array is too
@@ -393,12 +362,8 @@ def efficient_designs(designs: pd.DataFrame) -> pd.DataFrame:
 
 
 def analytic_efficient_designs(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> pd.DataFrame:
-    """`efficient_designs(design_table(params))`, at raised precision if
-    asked, and with `start_at_pipeline_mean` of the designs with at least
-    `pipeline_start`'s spares."""
-    designs = design_table(params, raised_precision=raised_precision)
-    least = _least_spares(params)
-    return efficient_designs(designs[designs["stock_level"] >= least] if least else designs)
+    """`efficient_designs(design_table(params))`, at raised precision if asked."""
+    return efficient_designs(design_table(params, raised_precision=raised_precision))
 
 
 def cheapest_designs(
@@ -496,17 +461,11 @@ def basket_for_availability_targets(table: pd.DataFrame, availability_targets: l
 
 
 def table_rows(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> int:
-    """The number of designs `design_table` holds, from `pipeline_start`'s
-    spares on, the most rows
+    """The number of designs `design_table` holds, the most rows
     `analytic_efficient_designs` can have, known without computing them:
     the sum over y of min(max_base_channels, M + y) * min(max_depot_channels,
     M + y), in closed form."""
-    return _designs(params, _least_spares(params))
-
-
-def _designs(params: FiniteFleetRepairChannelsInput, least: int) -> int:
-    """The designs of the box with at least `least` spares."""
-    first = params.number_of_systems + least
+    systems = params.number_of_systems
     stock, *channels = box(params)
     low, high = sorted(channels)
 
@@ -520,12 +479,12 @@ def _designs(params: FiniteFleetRepairChannelsInput, least: int) -> int:
         }[power]
         return totals(last) - totals(first - 1)
 
-    # t = M + y runs over first..M + stock; below `low` both workshops are capped by t
-    last = params.number_of_systems + stock
+    # t = M + y runs over M..M + stock; below `low` both workshops are capped by t
+    last = systems + stock
     return (
-        sum_of(2, first, min(last, low - 1))
-        + low * sum_of(1, max(first, low), min(last, high - 1))
-        + low * high * max(0, last - max(first, high) + 1)
+        sum_of(2, systems, min(last, low - 1))
+        + low * sum_of(1, max(systems, low), min(last, high - 1))
+        + low * high * max(0, last - max(systems, high) + 1)
     )
 
 
@@ -580,8 +539,7 @@ def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = Fal
         sums = DECIMAL_TERM_WORK * sum_terms(params) + DECIMAL_FACTOR_WORK * decimal_factors(params)
     else:
         sums = LOG_TERM_WORK * sum_terms(params)
-    # the whole box is computed, whatever spares the table starts from
-    designs = as_work(_designs(params, 0))
+    designs = as_work(table_rows(params))
     _, base_max, depot_max = box(params)
     pairs = as_work(base_max) * as_work(depot_max)
     return finite_or_inf(
@@ -595,13 +553,11 @@ def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = Fal
 
 def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's table will be computed, as a record: the raw
-    input's paths and defaults, the start at the pipeline's mean
-    (`start_checks`), the x weighing the states, the designs left
+    input's paths and defaults, the x weighing the states, the designs left
     out and the arithmetic. `ValueError` if the box cannot be held
     (`check_computable`); every other input can be computed."""
     check_computable(params)
     checks = raw.precompute_checks() if hasattr(raw, "precompute_checks") else []
-    checks += start_checks(pipeline_start(params), params.item_name)
     log_x = log_relative_utilizations(params)
 
     def shown(node: str, value: float) -> str:

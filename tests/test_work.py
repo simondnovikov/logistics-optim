@@ -927,7 +927,12 @@ def from_the_pipelines_means(params: BaseModel) -> BaseModel:
     return params.model_copy(update={"items": [item.model_copy(update=on) for item in params.items]})
 
 
-def started_variants(p: BaseModel) -> list[Variant]:
+WITH_A_START = [spec.name for spec in list_models() if FIELD in set(spec.tabular.column_docs()["column"])]
+
+
+def started_variants(name: str, p: BaseModel) -> list[Variant]:
+    if name not in WITH_A_START:
+        return []
     params = from_the_pipelines_means(p)
     return [("from the pipelines' means", params, False), ("from the pipelines' means, raised precision", params, True)]
 
@@ -959,7 +964,8 @@ def test_work_bounds_the_run_time(name):
     spec = get_model(name)
     example = spec.resolve(spec.example)
     above = []
-    for label, params, raised in [*VARIANTS[name](example), *started_variants(example), *random_variants(name, example)]:
+    variants = [*VARIANTS[name](example), *started_variants(name, example), *random_variants(name, example)]
+    for label, params, raised in variants:
         seconds = fastest_of_three(name, params, raised)
         work = spec.work(params, raised_precision=raised)
         if not label.startswith("random"):
@@ -973,7 +979,7 @@ def test_work_bounds_the_run_time(name):
     assert not above
 
 
-@pytest.mark.parametrize("name", list(VARIANTS))
+@pytest.mark.parametrize("name", WITH_A_START)
 def test_a_start_at_the_pipelines_means_adds_no_work_and_no_rows(name):
     spec = get_model(name)
     example = spec.resolve(spec.example)

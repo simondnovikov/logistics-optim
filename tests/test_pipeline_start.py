@@ -1,16 +1,17 @@
-"""The option `start_at_pipeline_mean`, for every model alike: where the
+"""The option `start_at_pipeline_mean`, for every model that has it alike: where the
 table starts, what it costs, its limits, its records and the restart. What
 each model computes from the start on is in its own test file."""
 
 import math
 from collections.abc import Callable
-from typing import NamedTuple
+from typing import NamedTuple, get_args
 
 import numpy as np
 import pandas as pd
 import pytest
 from pydantic import BaseModel
 
+from logistics_optim.eligibility import read_frames
 from logistics_optim.pipeline_start import (
     FIELD,
     START_DESCRIPTION,
@@ -21,10 +22,12 @@ from logistics_optim.pipeline_start import (
     starting_stocks,
     without_start,
 )
-from logistics_optim.registry import get_model, list_models
+from logistics_optim.registry import ModelSpec, get_model, list_models
 from logistics_optim.tabular import TabularInputError
 
-SPECS = {spec.name: spec for spec in list_models()}
+# its designs with fewer spares and more channels are what a start would leave out
+WITHOUT_THE_OPTION = "finite_fleet_repair_channels"
+SPECS = {spec.name: spec for spec in list_models() if spec.name != WITHOUT_THE_OPTION}
 
 
 class Place(NamedTuple):
@@ -89,13 +92,6 @@ def of_lrus_at_bases(p: BaseModel) -> list[Place]:
     return places
 
 
-def of_a_finite_fleet(p: BaseModel) -> list[Place]:
-    failures = p.number_of_systems * p.failure_rate
-    to_depot = (1 - p.share_to_base_repair) + p.share_to_base_repair * p.share_base_repair_to_depot
-    mean = failures * (p.share_to_base_repair * p.base_mean_repair_time + to_depot * p.depot_mean_repair_time)
-    return [Place(p.item_name, "stock_level", mean, p.unit_cost)]
-
-
 def of_a_flying_program(p: BaseModel) -> list[Place]:
     """The means after a long time of the same hours every day, the only program these tests use."""
     (period,) = p.flying_program
@@ -114,7 +110,6 @@ PLACES: dict[str, Callable[[BaseModel], list[Place]]] = {
     "single_base_single_lru_multi_sru": of_an_lru_and_its_srus,
     "depot_multi_base_single_lru_multi_sru": of_one_lru_at_bases,
     "depot_multi_base_single_lru_lateral": of_one_lru_at_bases,
-    "finite_fleet_repair_channels": of_a_finite_fleet,
     "single_base_multi_lru_aircraft_availability": of_items,
     "depot_single_base_multi_lru_flying_program": of_a_flying_program,
     "depot_multi_base_multi_lru": of_lrus_at_bases,
@@ -221,6 +216,40 @@ def test_every_model_has_its_places_here():
     assert set(PLACES) == set(SPECS)
 
 
+def test_every_model_but_one_has_the_option():
+    def has_it(spec: ModelSpec) -> set[bool]:
+        """Whether its guide, its template and its final input have the column."""
+        final = spec.final_input.model_fields
+        rows = get_args(final["items"].annotation)[0].model_fields if "items" in final else final
+        items = spec.tabular.template_frames()["items"]
+        return {FIELD in set(spec.tabular.column_docs()["column"]), FIELD in items.columns, FIELD in rows}
+
+    assert {spec.name: has_it(spec) for spec in list_models()} == {
+        spec.name: {spec.name != WITHOUT_THE_OPTION} for spec in list_models()
+    }
+
+
+def test_the_model_without_the_option_reads_the_column_as_another_models():
+    spec = get_model(WITHOUT_THE_OPTION)
+    frames = spec.tabular.to_frames(spec.example)
+    given = frames | {"items": frames["items"].assign(**{FIELD: True})}
+
+    assert read_frames(spec, given) == read_frames(spec, frames) == spec.example
+    with pytest.raises(TabularInputError) as caught:
+        spec.tabular.from_frames(given)
+    assert [(p.sheet, p.column, p.kind) for p in caught.value.problems] == [("items", FIELD, "unknown_column")]
+
+
+def test_the_model_without_the_option_never_restarts():
+    spec = get_model(WITHOUT_THE_OPTION)
+    params = spec.resolve(spec.example)
+    table = spec.core_table(params)
+    first = float(table["availability"].iloc[0])
+
+    for targets in ([0.0], [first], [0.8, 0.9, 0.95], []):
+        assert restart_below_start(params, table, targets) is None
+
+
 @AT_BOTH_PRECISIONS
 @pytest.mark.parametrize(("name", "case"), CASES)
 def test_the_table_starts_at_the_mean_of_every_pipeline_and_pays_for_it(name, case, raised):
@@ -236,8 +265,6 @@ def test_the_table_starts_at_the_mean_of_every_pipeline_and_pays_for_it(name, ca
     assert (held >= expected).all(axis=None)
     bought = held - [place.held for place in places]
     costs = (bought * [place.price for place in places]).sum(axis=1)
-    if name == "finite_fleet_repair_channels":
-        costs += table["base_channels"] * off.base_channel_cost + table["depot_channels"] * off.depot_channel_cost
     assert table["cumulative_cost"].tolist() == pytest.approx(costs.tolist(), rel=1e-12)
     assert len(table) > 1
     assert len(table) <= spec.table_rows(params, raised_precision=raised) <= spec.table_rows(off, raised_precision=raised)
@@ -316,7 +343,7 @@ def test_no_check_advises_to_lower_a_limit_that_the_start_is_bought_within(name)
             lower = any("lower cost_cap" in check.decision or "lower max_stock_level" in check.decision for check in checks)
             advised |= lower
             assert not (lower and params is not off)
-    assert advised or name == "finite_fleet_repair_channels"
+    assert advised
 
 
 def capped(params: BaseModel, places: list[Place], less: float) -> BaseModel:
@@ -443,11 +470,11 @@ def with_low_demand(name: str) -> BaseModel:
 
 
 def scaled(model: BaseModel, factor: float) -> BaseModel:
-    """`model` with every arrival and failure rate in it times `factor`."""
+    """`model` with every arrival rate in it times `factor`."""
     update = {}
     for field in type(model).model_fields:
         value = getattr(model, field)
-        if field in ("arrival_rate", "failure_rate"):
+        if field == "arrival_rate":
             update[field] = value * factor
         elif isinstance(value, list) and value and isinstance(value[0], BaseModel):
             update[field] = [scaled(row, factor) for row in value]

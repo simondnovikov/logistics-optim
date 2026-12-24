@@ -35,13 +35,14 @@ baskets = spec.availability_baskets(table, [0.80, 0.90, 0.95])
 figures = {name: plot(table) for name, plot in spec.plots.items()}
 ```
 
-Every model's `items` sheet has a column `start_at_pipeline_mean`, off when
-blank. On for an item, the table starts from a stock of it, at every place
-that holds it, of the mean number of units in that place's pipeline, rounded
-down, instead of from the stock on hand or none. That stock is bought, and
-solutions with less are not in the table. Where the first row already meets
-an availability target, less stock may meet it too, so a caller looking up
-targets computes the table again without the option:
+The `items` sheet of every model but Model 7 has a column
+`start_at_pipeline_mean`, off when blank. On for an item, the table starts
+from a stock of it, at every place that holds it, of the mean number of units
+in that place's pipeline, rounded down, instead of from the stock on hand or
+none. That stock is bought, and solutions with less are not in the table.
+Where the first row already meets an availability target, less stock may meet
+it too, so a caller looking up targets computes the table again without the
+option:
 
 ```python
 from logistics_optim.pipeline_start import restart_below_start
@@ -65,14 +66,18 @@ with it: with less stock an item can have more backorders than the aircraft
 have slots. The caller then keeps the table it has.
 
 It returns `None` where nothing was bought for the start, since the table
-without the option is the same, and where no target is met by the first row. A
-target met only further down can still cost less without the option, wherever
-the cheapest solution that reaches it holds less than the start at some place.
-That happens in any model, on several of the package's own examples too, most
-of all where the first row falls just short of a target, and in Model 7, whose
-first row has one channel in each workshop whatever the spares. Nothing
-reports it for a given table: to know that a basket is the cheapest the model
-finds, look it up in the table without the option.
+without the option is the same, where no target is met by the first row, and
+for Model 7. A target met only further down can still cost less without the
+option, wherever the cheapest solution that reaches it holds less than the
+start at some place. That can happen in any model of several places or items,
+and does on some of the package's own examples, most of all where the first
+row falls just short of a target. Nothing reports it for a given table: to
+know that a basket is the cheapest the model finds, look it up in the table
+without the option.
+
+Model 7 does not have the option: it computes every design of its box whatever
+the start, and a start at more spares would leave out the designs with fewer
+spares and more channels.
 
 A `ModelSpec` only points at the model's own classes and functions; each
 model's README documents them.

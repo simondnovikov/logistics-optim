@@ -23,7 +23,7 @@ from .precision import rounded_sum
 
 FIELD = "start_at_pipeline_mean"
 
-# the column's description, the same in every model
+# the column's description, the same in every model that has it
 START_DESCRIPTION = (
     "TRUE to start from a stock of this item, at every place that holds it, of the mean number of units in that "
     "place's pipeline, rounded down (or of the stock on hand where that is more). That stock is bought, and solutions "
@@ -168,7 +168,8 @@ def after_start(params: Any, start: PipelineStart) -> tuple[Any, Mapping[str, in
 
 
 def _rows(params: Any) -> list:
-    return [params] if FIELD in type(params).model_fields else params.items
+    """What the option is given on; nothing for a model that does not have it."""
+    return [params] if FIELD in type(params).model_fields else getattr(params, "items", [])
 
 
 def without_start(params: Any) -> Any:
@@ -188,13 +189,12 @@ def restart_below_start(
     meet it too, the input to compute again, with the option off on every
     item, and the `warning` that says so. None where no target is met there
     or it has no availability, although a target met further down may cost
-    less without the option; and where nothing was bought, since the table
-    without the option is the same."""
+    less without the option; where nothing was bought, since the table
+    without the option is the same; and for a model that does not have the
+    option."""
     if not any(getattr(row, FIELD) for row in _rows(params)) or "availability" not in table.columns:
         return None
-    # Model 7's first row also pays for its channels, and has its spares in a column of their own
-    bought = table["stock_level"] if "stock_level" in table.columns else table["cumulative_cost"]
-    if not bought.iloc[0] > 0:
+    if not table["cumulative_cost"].iloc[0] > 0:
         return None
     first = float(table["availability"].iloc[0])
     met = [target for target in availability_targets if first >= target]

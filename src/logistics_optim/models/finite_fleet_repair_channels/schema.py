@@ -1,7 +1,5 @@
 from pydantic import BaseModel, ConfigDict, Field
 
-from ...pipeline_start import START_DESCRIPTION
-
 
 class FiniteFleetRepairChannelsInput(BaseModel):
     """Inputs for Model 7: a finite fleet of systems, one repairable LRU per
@@ -32,4 +30,3 @@ class FiniteFleetRepairChannelsInput(BaseModel):
     max_stock_level: int = Field(ge=0, description="Most spares a design may hold (the bound on y).")
     max_base_channels: int = Field(gt=0, description="Most repair channels a design may have at the base (the bound on c_B).")
     max_depot_channels: int = Field(gt=0, description="Most repair channels a design may have at the depot (the bound on c_D).")
-    start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)

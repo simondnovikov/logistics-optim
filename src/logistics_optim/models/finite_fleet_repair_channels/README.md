@@ -40,7 +40,6 @@ the code implements are the source's; this file only names them.
 | `max_stock_level` | int, at least 0 | The box's bound on `y`. |
 | `max_base_channels` | int, above 0 | The box's bound on `c_B`. |
 | `max_depot_channels` | int, above 0 | The box's bound on `c_D`. |
-| `start_at_pipeline_mean` | bool, default `False` | Whether the table starts at the mean of each of its pipelines, rounded down, instead of at no spares (see the range below). |
 | `item_name` | text, default `item` | The LRU's label in tables and plots. |
 
 Times are exponential; transport is not modelled. A design costs `k_y y +
@@ -90,7 +89,6 @@ blank.
 | `items` | `max_stock_level` | Most spares a design may hold; when blank, see `default_bounds`. | stock level |
 | `items` | `max_base_channels` | Most base repair channels a design may have; when blank, see `default_bounds`. | channels |
 | `items` | `max_depot_channels` | Most depot repair channels a design may have; when blank, see `default_bounds`. | channels |
-| `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 
 `INPUT_PATHS` (Model 1's), each giving the fleet's failure rate while
 every system operates:
@@ -248,8 +246,7 @@ that design and every dearer one.
 
 ### `analytic_efficient_designs(params, *, raised_precision=False)`
 
-`efficient_designs(design_table(params))`, with `start_at_pipeline_mean` of
-the designs from the start on; this is `SPEC.core_table`.
+`efficient_designs(design_table(params))`; this is `SPEC.core_table`.
 
 ### `cheapest_designs(params, targets, *, systems_operating=None, also_required=None, raised_precision=False)`
 
@@ -270,29 +267,6 @@ The cheapest efficient design reaching each availability target, one row
 per target, from the table's `availability` column.
 
 ## Range, precision and checks
-
-With `start_at_pipeline_mean` on, the designs have at least as many spares as
-the mean number of LRUs in repair at both workshops together, with every
-system operating and a channel free for every LRU, rounded down. Channels
-start at 1 as without it.
-
-That stock is bought: `cumulative_cost` counts it in every row. The rows are
-the efficient designs among those; the whole box is computed either way.
-Solutions with less stock at any place are not listed, and one of them may
-meet a target for less: where the first row already meets one,
-`logistics_optim.pipeline_start.restart_below_start` gives the input to
-compute the table again from without the option.
-
-It does not notice a target met further down. The first row has one channel
-in each workshop, so its availability can be far below every target, while a
-design with fewer spares than the start and more channels reaches one for
-less: compare with the table without the option where channels are cheap
-against spares.
-
-Where the start is above `max_stock_level`, the designs start at no spares as
-with the option off. `precompute` then records a `warning` naming the limit,
-and otherwise an `info` check with the number of spares bought for the start
-and their cost. `table_rows` counts from the start, `work` the whole box.
 
 With a `quantity_per_system` Q above 1, `failure_rate` is that of a
 system's Q units together, as the rate columns give it. The model takes a
@@ -322,8 +296,7 @@ instead, so check `table_rows` first. `expectations`, `design_table`,
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
-The raw input's `precompute_checks()` when there is a raw input; the
-checks of the start at the pipeline's mean; the `x`
+The raw input's `precompute_checks()` when there is a raw input; the `x`
 used, and when `share_to_base_repair` is 0 why it is not the source's (the
 base's channels then change nothing, so every efficient design has one);
 an `info` check when a channel bound exceeds M, saying that designs with
@@ -333,8 +306,7 @@ the same design with `M + y` costs less: the source's bound, p. 14); an
 `info` check when no LRU reaches the depot; and the arithmetic.
 `ValueError` for a box that cannot be held (`check_computable`); every
 other input is computed, and its own checks are all `info` (only
-another complete failure-rate path that disagrees or cannot be computed, and
-a start above `max_stock_level`, are
+another complete failure-rate path that disagrees or cannot be computed is
 a warning): the log-domain arithmetic has
 no range to run out of.
 
@@ -356,7 +328,7 @@ when nearly the whole fleet is down.
 
 ### `table_rows(params, *, raised_precision=False)`
 
-The number of designs in the box, from the start on, `sum over y of min(c_B max, M + y) *
+The number of designs in the box, `sum over y of min(c_B max, M + y) *
 min(c_D max, M + y)`, in closed form, which is the most rows the core
 table can have.
 
@@ -369,7 +341,7 @@ terms of the convolutions,
 distinct sums per design, the two halves of the normalizing constant and
 the backorders) at `LOG_TERM_WORK` (0.012), or `DECIMAL_TERM_WORK` (0.2)
 at raised precision with `DECIMAL_FACTOR_WORK` (6) for each factor
-exponentiated (`decimal_factors(params)`), plus `DESIGN_WORK` (0.5) per design of the box,
+exponentiated (`decimal_factors(params)`), plus `DESIGN_WORK` (0.5) per design,
 `DEPOT_CHANNEL_WORK` (160) per number of depot channels and
 `CHANNEL_PAIR_WORK` (12) per pair of numbers of base and depot channels
 (each costs a few array operations, however few its terms), and `RUN_WORK`
