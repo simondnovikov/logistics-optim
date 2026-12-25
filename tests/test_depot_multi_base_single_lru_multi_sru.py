@@ -1,5 +1,6 @@
 import itertools
 import math
+import random
 import tracemalloc
 from decimal import Decimal
 from functools import partial
@@ -26,6 +27,7 @@ from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
     depot_curves,
     depot_lru_table,
     depot_solutions,
+    efficient_curve,
     lru_cost,
     postcheck,
     precompute,
@@ -44,6 +46,7 @@ from logistics_optim.models.single_base_single_lru_multi_sru import SRU
 from logistics_optim.models.single_base_single_lru_multi_sru import (
     sru_solutions as model_4_sru_solutions,
 )
+from logistics_optim.pipeline_start import after_start, pay_for_start
 from logistics_optim.registry import get_model
 from logistics_optim.tabular import TabularInputError
 
@@ -1017,6 +1020,150 @@ def test_least_stocks_of_none_change_nothing():
         assert compute.work(params, least_stocks={place: 100_000}) > compute.work(params), place
     with pytest.raises(ValueError, match="least_stocks names rotor"):
         analytic_efficient_curve(params, least_stocks={"rotor": 1})
+
+
+def every_curves_table(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, least_stocks: dict[str, int] | None = None
+) -> pd.DataFrame:
+    """The core table from the public step functions, which leave no depot stock out."""
+    params, least, start_cost = after_start(params, compute.pipeline_start(params, least_stocks))
+    return pay_for_start(efficient_curve(restricted_curves(params, least_stocks=least)), start_cost)
+
+
+def counted(monkeypatch, name: str) -> list[int]:
+    """[0], and in it from now on how often `compute`'s function `name` is called."""
+    calls, original = [0], getattr(compute, name)
+
+    def call(*arguments, **keywords):
+        calls[0] += 1
+        return original(*arguments, **keywords)
+
+    monkeypatch.setattr(compute, name, call)
+    return calls
+
+
+KINDS = ["one price", "several prices", "no transport", "far below the means", "least stocks", "from the means", "a few spares"]
+
+
+def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUMultiSRUInput, dict[str, int] | None]:
+    """An input of this kind, and the least stocks to start it from."""
+    price = rng.choice([0.1, 7.0, 8500.0])
+    # with the largest scale every spare lowers the backorders by one wherever it is, and depot stocks tie but for rounding
+    scale = 1e4 if kind == "far below the means" else 1.0
+    bases = [
+        Base(
+            base_name=f"b{j}",
+            arrival_rate=scale * rng.choice([0.05, 0.3, 1.0, 10 ** rng.uniform(-2, 0.5)]),
+            unit_cost=price * rng.choice([0.4, 1.7, 3.0]) if kind == "several prices" else price,
+        )
+        for j in range(rng.randint(1, 5))
+    ]
+    srus = [
+        SRU(
+            sru_name=f"s{i}",
+            arrival_rate=scale * 10 ** rng.uniform(-1.5, 0),
+            mean_repair_time=rng.uniform(0.5, 10),
+            unit_cost=price * rng.choice([0.2, 0.5, 1.0, rng.uniform(0.1, 2)]),
+        )
+        for i in range(rng.randint(1, 3))
+    ]
+    params = DepotMultiBaseSingleLRUMultiSRUInput(
+        item_name="engine",
+        depot_unit_cost=price,
+        mean_repair_time=rng.uniform(0, 5),
+        transport_time_base_to_depot=rng.choice([0.0, 2.0]),
+        transport_time_depot_to_base=0.0 if kind == "no transport" else rng.choice([0.01, 1.0, rng.uniform(0.1, 8)]),
+        bases=bases,
+        srus=srus,
+        cost_cap=price * (rng.randint(1, 4) if kind == "a few spares" else rng.randint(15, 50)),
+        start_at_pipeline_mean=kind == "from the means",
+    )
+    if kind == "from the means":
+        start = compute.pipeline_start(params.model_copy(update={"cost_cap": 1e9}))
+        params = params.model_copy(update={"cost_cap": params.cost_cap + start.cost})
+    places = ["depot", *(base.base_name for base in bases), *(sru.sru_name for sru in srus)]
+    return params, {place: rng.randint(0, 9) for place in places} if kind == "least stocks" else None
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_depot_stocks_left_out_change_nothing(monkeypatch, kind):
+    rng = random.Random(kind)
+    curves, bounds = counted(monkeypatch, "_base_curve"), counted(monkeypatch, "_least_backorders")
+    left_out = bounded = 0
+    for _ in range(12):
+        params, least = random_case(kind, rng)
+        curves[0] = bounds[0] = 0
+        table = analytic_efficient_curve(params, least_stocks=least)
+        made, curves[0] = curves[0], 0
+
+        pd.testing.assert_frame_equal(table, every_curves_table(params, least), check_exact=True)
+        left_out += curves[0] - made
+        # at most once, and `restricted_curves` never needs it
+        assert bounds[0] <= 1 and (bounds[0] == 1 or made == curves[0])
+        bounded += bounds[0]
+    if kind == "several prices":
+        assert left_out == bounded == 0
+    elif kind == "far below the means":
+        # some curves gain nothing there, for rounding alone, but a later one still may
+        assert left_out == 0 < bounded
+    elif kind != "a few spares":
+        assert left_out > 0
+
+
+@pytest.mark.parametrize("kind", [kind for kind in KINDS if kind != "several prices"])
+def test_no_base_curve_has_fewer_backorders_than_the_bases_with_the_least_wait_at_the_depot(kind):
+    rng = random.Random(kind)
+    for _ in range(4):
+        params, least = random_case(kind, rng)
+        params, least, _ = after_start(params, compute.pipeline_start(params, least))
+        step_2 = depot_solutions(params, least_stocks=least)
+        efficient = step_2[step_2["efficient"]]
+        at_least = compute._least_backorders(params, efficient.to_dict("records"), least)
+        for _, solution in efficient.iterrows():
+            curve = base_curve(params, solution, least_stocks=least)
+            assert (curve["expected_backorders"].to_numpy() >= at_least[: len(curve)]).all()
+
+
+@pytest.mark.parametrize("kind", ["one price", "far below the means", "a few spares"])
+def test_the_least_backorders_are_computed_only_where_a_depot_stock_gained_nothing(monkeypatch, kind):
+    rng = random.Random(kind)
+    bounds = counted(monkeypatch, "_least_backorders")
+    needed = []
+    for _ in range(6):
+        params, _ = random_case(kind, rng)
+        bounds[0] = 0
+        analytic_efficient_curve(params)
+
+        step_2 = depot_solutions(params)
+        gained_nothing = False
+        for _, solutions in step_2[step_2["efficient"]].groupby("sru_step"):
+            fewest: dict[float, float] = {}
+            # with the last depot stock there is nothing left to stop
+            for _, solution in solutions.sort_values("stock_level_depot").iloc[:-1].iterrows():
+                curve = base_curve(params, solution)
+                points = dict(zip(curve["cumulative_cost"], curve["expected_backorders"], strict=True))
+                gained_nothing |= all(ebo >= fewest.get(cost, math.inf) for cost, ebo in points.items())
+                fewest |= {cost: min(ebo, fewest.get(cost, math.inf)) for cost, ebo in points.items()}
+        assert bounds[0] == gained_nothing
+        needed.append(gained_nothing)
+    assert all(needed) if kind == "one price" else not all(needed)
+
+
+def test_the_example_stops_early_only_with_one_price_and_in_doubles(monkeypatch):
+    example = resolve(EXAMPLE).model_copy(update={"number_of_systems": None})
+    one_price = example.model_copy(
+        update={"bases": [base.model_copy(update={"unit_cost": example.depot_unit_cost}) for base in example.bases]}
+    )
+    curves = counted(monkeypatch, "_base_curve")
+
+    def left_out(params: DepotMultiBaseSingleLRUMultiSRUInput, raised_precision: bool) -> int:
+        curves[0] = 0
+        analytic_efficient_curve(params, raised_precision=raised_precision)
+        return depot_solutions(params, raised_precision=raised_precision)["efficient"].sum() - curves[0]
+
+    assert left_out(one_price, False) > 0
+    assert left_out(one_price, True) == 0
+    assert left_out(example, False) == 0
 
 
 def test_plots_return_figures():

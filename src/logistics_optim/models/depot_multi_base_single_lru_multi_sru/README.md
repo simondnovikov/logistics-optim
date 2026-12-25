@@ -441,6 +441,24 @@ depot or of any SRU.
   where 50 digits do not resolve the recursions' subtractions:
   `check_computable` raises `ValueError` naming the depot, the SRU or the
   base, before anything is computed.
+- With one price of a spare LRU at the depot and every base, in doubles,
+  `analytic_efficient_curve` takes an SRU solution's depot stocks in turn
+  only as far as one can still give a row of its table; `restricted_curves`
+  goes through them all. One cost is then one total LRU stock, of which a
+  larger depot stock leaves fewer spares for the bases. No base waits less for
+  the depot than where the depot has its fewest backorders, so with any depot
+  stock a number of base spares leaves at least the backorders that it leaves
+  with that wait (`_least_backorders`, over Model 3's
+  `least_base_backorders`). Once that least is at or above the fewest
+  backorders found, at every total LRU stock from the next depot stock on, no
+  later one has fewer anywhere, and of equal rows the first is kept (Model 3's
+  `FewestBackorders`). For rounding the least is lowered first, as in Model 3.
+  It is computed at most once, and only when a depot stock has gained nothing.
+  Every depot stock is gone through with several prices, as the 96 of the
+  example are, since a later one can then hold a cost that no earlier one
+  has; where each one gains a row; with stocks far below the pipelines'
+  means; and at raised precision. With the depot's price at its bases too,
+  the example goes through 72 of its 96. `work` counts them all.
 - The table has at most a row per SRU solution and cost, but
   the work grows with the number of Step 2's efficient solutions times
   the LRU spares left for each, and with the number of bases, each of

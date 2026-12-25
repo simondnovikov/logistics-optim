@@ -638,6 +638,7 @@ def model_11(p: BaseModel) -> list[Variant]:
         ("40 families of a few spares", p.model_copy(update={"items": families(40, 6e4), "cost_cap": 2e6}), False),
         ("2 families of nothing", p.model_copy(update={"items": families(2, 1.0)}), False),
         ("2 families, 12 bases", p.model_copy(update={"items": families(2, 5e5, 12)}), False),
+        # the least backorders of the later depot stocks are computed, and nearly every depot stock is gone through all the same
         ("2 families, 30 bases", p.model_copy(update={"items": families(2, 3e5, 30)}), False),
         ("2 families, 8 SRUs each", p.model_copy(update={"items": families(2, 4e5, srus=8)}), False),
         ("2 families, 8 SRUs each, raised precision", p.model_copy(update={"items": families(2, 2e5, srus=8)}), True),

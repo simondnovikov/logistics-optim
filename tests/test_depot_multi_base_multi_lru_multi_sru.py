@@ -41,6 +41,12 @@ from logistics_optim.models.depot_multi_base_single_lru import Base
 from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
     analytic_efficient_curve,
     cost_cap_allowance,
+    depot_solutions,
+    efficient_curve,
+    restricted_curves,
+)
+from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
+    compute as model_5_compute,
 )
 from logistics_optim.models.depot_multi_base_single_lru_multi_sru import (
     table_rows as model_5_table_rows,
@@ -1072,6 +1078,55 @@ def test_the_final_input_refuses_stock_of_what_the_lru_lacks():
     twice = [SRUStock(sru_name="seal", stock_on_hand=1)] * 2
     with pytest.raises(ValidationError, match="sru_name must be unique across the sru_stocks of pump"):
         LRUItem(**{name: getattr(pump, name) for name in LRUItem.model_fields} | {"sru_stocks": twice})
+
+
+def passes_of_step_3(monkeypatch, *, sooner: int = 0) -> list[tuple[int, int]]:
+    """From now on, for each SRU solution in turn, how many of its depot stocks Model 5's Step 3 goes through and how
+    many there are; where it stops before the last, `sooner` passes sooner."""
+    passes, original = [], model_5_compute._base_curves
+
+    def base_curves(params, solutions, least, at_least):
+        solutions = list(solutions)
+        curves = list(original(params, iter(solutions), least, at_least))
+        if len(curves) < len(solutions):
+            curves = curves[: max(len(curves) - sooner, 1)]
+        passes.append((len(curves), len(solutions)))
+        return iter(curves)
+
+    monkeypatch.setattr(model_5_compute, "_base_curves", base_curves)
+    return passes
+
+
+def every_curves_table(params: DepotMultiBaseMultiLRUMultiSRUInput, item: LRUItem) -> pd.DataFrame:
+    """A family's curve from Model 5's public step functions, which leave no depot stock out."""
+    return efficient_curve(restricted_curves(as_model_5(params, item), least_stocks=item.stock_on_hand))
+
+
+def test_the_depot_stocks_left_out_on_the_example_change_no_familys_curve(monkeypatch):
+    params = resolve(EXAMPLE)
+    passes = passes_of_step_3(monkeypatch)
+
+    curves = [curve for *_, curve in family_curves(params)]
+
+    made, there = (sum(column) for column in zip(*passes, strict=True))
+    step_2 = [depot_solutions(as_model_5(params, item)) for item in params.items]
+    assert there == sum(int(table["efficient"].sum()) for table in step_2)
+    assert made < 0.6 * there
+    for item, curve in zip(params.items, curves, strict=True):
+        pd.testing.assert_frame_equal(curve, every_curves_table(params, item), check_exact=True)
+
+    passes.clear()
+    analytic_total_efficient_curve(params, raised_precision=True)
+    assert all(made == there for made, there in passes) and sum(there for _, there in passes) > 100
+
+
+def test_a_loop_over_depot_stocks_that_stops_three_passes_sooner_changes_every_familys_curve(monkeypatch):
+    params = resolve(EXAMPLE)
+    passes_of_step_3(monkeypatch, sooner=3)
+
+    for item, _, curve in family_curves(params):
+        with pytest.raises(AssertionError):
+            pd.testing.assert_frame_equal(curve, every_curves_table(params, item), check_exact=True)
 
 
 def test_plots_name_every_lru_place_and_sru():
