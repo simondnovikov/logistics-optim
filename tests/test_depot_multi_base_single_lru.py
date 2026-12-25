@@ -46,6 +46,7 @@ from logistics_optim.models.single_base_single_lru import (
     SingleBaseSingleLRUInput,
     backorder_table,
 )
+from logistics_optim.pipeline_start import after_start, pay_for_start
 from logistics_optim.registry import get_model
 from logistics_optim.tabular import TabularInputError
 
@@ -982,6 +983,117 @@ def test_least_stocks_of_none_change_nothing_and_one_restricted_curve_starts_at_
         fixed_depot_solutions(params, 1, least_stocks=least)
     with pytest.raises(ValueError, match="least_stocks names south"):
         analytic_efficient_curve(params, least_stocks={"south": 1})
+
+
+def every_curves_table(params: DepotMultiBaseSingleLRUInput, least_stocks: dict[str, int] | None = None) -> pd.DataFrame:
+    """The core table from the public step functions, which leave no depot stock out."""
+    params, least, start_cost = after_start(params, compute.pipeline_start(params, least_stocks))
+    return pay_for_start(efficient_curve(restricted_curves(params, least_stocks=least)), start_cost)
+
+
+def counted(monkeypatch, name: str) -> list[int]:
+    """[0], and in it from now on how often `compute`'s function `name` is called."""
+    calls, original = [0], getattr(compute, name)
+
+    def call(*arguments, **keywords):
+        calls[0] += 1
+        return original(*arguments, **keywords)
+
+    monkeypatch.setattr(compute, name, call)
+    return calls
+
+
+KINDS = ["metric", "vari-metric", "no transport", "far below the mean", "least stocks", "from the means", "a few spares"]
+
+
+def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUInput, dict[str, int] | None]:
+    """An input of this kind, and the least stocks to start it from."""
+    rates = [rng.choice([0.05, 0.3, 1.0, 10 ** rng.uniform(-2, 0.5)]) for _ in range(rng.randint(1, 6))]
+    if kind == "far below the mean":
+        # every spare lowers the backorders by one wherever it is, and depot stocks tie but for their rounding
+        rates = [1e4 * rate for rate in rates]
+    spares = rng.randint(1, 4) if kind == "a few spares" else rng.randint(15, 70)
+    params = DepotMultiBaseSingleLRUInput(
+        item_name="pump",
+        unit_cost=rng.choice([0.1, 7.0, 8500.0]),
+        mean_repair_time=rng.uniform(0.5, 10),
+        transport_time_base_to_depot=rng.choice([0.0, 2.0]),
+        transport_time_depot_to_base=0.0 if kind == "no transport" else rng.choice([0.01, 1.0, rng.uniform(0.1, 8)]),
+        bases=[Base(base_name=f"b{j}", arrival_rate=rate) for j, rate in enumerate(rates)],
+        cost_cap=1.0,
+        approximation=kind if kind == "metric" else "vari-metric",
+        start_at_pipeline_mean=kind == "from the means",
+    )
+    if kind == "from the means":
+        start = compute.pipeline_start(params.model_copy(update={"cost_cap": 1e9}))
+        spares += sum(start.stocks["pump"].values())
+    least = {name: rng.randint(0, 9) for name in ["depot", *(base.base_name for base in params.bases)]}
+    return params.model_copy(update={"cost_cap": params.unit_cost * spares}), least if kind == "least stocks" else None
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_depot_stocks_left_out_change_nothing(monkeypatch, kind):
+    rng = random.Random(kind)
+    curves = counted(monkeypatch, "_fixed_depot_curve")
+    left_out = 0
+    for _ in range(12):
+        params, least = random_case(kind, rng)
+        curves[0] = 0
+        table = analytic_efficient_curve(params, least_stocks=least)
+        made, curves[0] = curves[0], 0
+
+        pd.testing.assert_frame_equal(table, every_curves_table(params, least), check_exact=True)
+        left_out += curves[0] - made
+    # with no transport time from the depot the most stock there is the best, up to the last spare
+    if kind != "a few spares":
+        assert (left_out > 0) == (kind not in ("no transport", "far below the mean"))
+
+
+def test_the_loop_over_depot_stocks_stops_early_on_the_example_and_never_far_below_the_mean(monkeypatch):
+    example = resolve(EXAMPLE).model_copy(update={"number_of_systems": None})
+    short = example.model_copy(
+        update={
+            "bases": [base.model_copy(update={"arrival_rate": 100 * base.arrival_rate}) for base in example.bases],
+            "cost_cap": 40 * example.unit_cost,
+        }
+    )
+    curves = counted(monkeypatch, "_fixed_depot_curve")
+
+    analytic_efficient_curve(example)
+    assert curves[0] < 0.5 * (max_total_stock(example) + 1)
+
+    curves[0] = 0
+    analytic_efficient_curve(short)
+    assert curves[0] == max_total_stock(short) + 1 == 41
+
+    curves[0] = 0
+    analytic_efficient_curve(example, raised_precision=True)
+    assert curves[0] == max_total_stock(example) + 1
+
+
+def test_a_loop_over_depot_stocks_that_stops_too_early_changes_the_table(monkeypatch):
+    params = resolve(EXAMPLE).model_copy(update={"number_of_systems": None})
+    curves = counted(monkeypatch, "_fixed_depot_curve")
+    analytic_efficient_curve(params)
+    sooner = curves[0] * 2 // 3
+    monkeypatch.setattr(compute.FewestBackorders, "add", lambda self, *arguments: False)
+    monkeypatch.setattr(compute.FewestBackorders, "settled", lambda self, depot_stock, at_least: depot_stock >= sooner)
+
+    with pytest.raises(AssertionError):
+        pd.testing.assert_frame_equal(analytic_efficient_curve(params), every_curves_table(params), check_exact=True)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_no_restricted_curve_has_fewer_backorders_than_the_bases_with_the_least_wait_at_the_depot(kind):
+    rng = random.Random(kind)
+    for _ in range(4):
+        params, least = random_case(kind, rng)
+        params, least, _ = after_start(params, compute.pipeline_start(params, least))
+        depot = compute._depot_backorders(params, least["depot"], raised_precision=False)
+        at_least = compute._least_backorders(params, depot, least)
+        assert len(at_least) == max_total_stock(params) + 1
+        for curve in restricted_curves(params, least_stocks=least):
+            assert (curve["expected_backorders"].to_numpy() >= at_least[: len(curve)]).all()
 
 
 def test_plots_return_figures():

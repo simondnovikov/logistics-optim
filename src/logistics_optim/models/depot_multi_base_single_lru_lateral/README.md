@@ -263,7 +263,10 @@ function's form, whatever the fit gives, and the result is the pooled
 bound. Items with repair at the bases are not covered: the source treats
 them separately.
 
-Time and memory are Model 3's, plus one Model 1 table.
+Time and memory are Model 3's, plus one Model 1 table. The curve is Model 3's
+`analytic_efficient_curve`, which in doubles stops at the depot stock from
+which none can give a row of it, so nothing is lost: on the example after 30
+of 86.
 
 ### `pipeline_means(params)`
 

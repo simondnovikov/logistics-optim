@@ -98,7 +98,7 @@ inputs built to be slow) runs took up to about 4 microseconds per unit, a
 unit taking about 2.5; the test allows 7; so a caller can bound
 the run time of any model by bounding `work`. How far above a run the
 bound is depends on the model. Measured for version 0.28.4 (Model 1
-for 0.28.2) on the timing
+for 0.28.2, Model 10 for 0.30.1) on the timing
 inputs of `tests/test_work.py`, the bound at 2.5 microseconds a unit over
 the run (which took at most about that a unit on the machine used), it is about
 1.3 to 120 times for Model 1 (the most for tables in doubles, counted at
@@ -113,7 +113,7 @@ the bound counts every row's in full) where its
 `work` computes those two steps (4% to 54% of the run), and about 1,200 and
 2,400 times on the two inputs where it does not (it then counts every
 point Step 2 could reach, of which few are efficient); about 4 to 140 times for Model 6
-(the most with many bases), and, their checks included, about 6 to 55
+(the most with many bases), and, their checks included, about 6 to 70
 times for Model 10 and 8 to 110 times for Model 11 (the most on ten
 families). With hundreds to a million spares on hand at a place, measured for
 version 0.29.0, it is within the same range for Model 2, about 1.4 to 2 times

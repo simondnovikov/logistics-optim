@@ -283,6 +283,10 @@ arithmetic and rounded to doubles, and the curves are combined in doubles.
 On the example the two give the same stocks in every step, and values that
 agree to a relative 2e-14.
 
+In doubles every LRU's curve, Model 3's `analytic_efficient_curve`, stops at
+the depot stock from which none can give a row of it, so nothing is lost: on
+the example after 34, 15 and 20 of 87, 52 and 60.
+
 ### `pipeline_means(params)`
 
 The largest mean of every LRU's pipeline at the depot and at each base
