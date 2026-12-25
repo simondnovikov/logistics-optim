@@ -7,7 +7,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--models",
         default=None,
-        help="of the cases that a registered model parametrizes, run only those of these models (comma-separated)",
+        help="of the cases that a registered model parametrizes, run only those of these models (comma-separated; none: of no model)",
     )
 
 
@@ -17,7 +17,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     asked = config.getoption("--models")
     if asked is None:
         return
-    kept = set(asked.split(","))
+    kept = set(asked.split(",")) if asked != "none" else set()
     names = {spec.name for spec in list_models()}
     if not kept <= names:
         raise pytest.UsageError(f"--models: no model is named {', '.join(sorted(kept - names)) or 'nothing'}")
