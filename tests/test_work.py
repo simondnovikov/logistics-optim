@@ -961,15 +961,18 @@ def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
 PAUSE = 5
 
 
-def fastest_until_within(limit: float, timed_run: Callable[[], float], *, most_runs: int = 6) -> float:
-    """The fastest of up to `most_runs` runs, in case another process held the machine for some. The fastest is
-    within `limit` exactly when one of them is, so the first that is ends it."""
-    fastest = timed_run()
+def fastest_until_within(cases: list[tuple[float, Callable[[], float]]], *, most_runs: int = 6) -> list[float]:
+    """The fastest of up to `most_runs` runs of each case, a limit and a timed run, in case another process held
+    the machine for some. The fastest is within the limit exactly when one of them is, so the first that is ends
+    a case. Those over it are run again together, so that however many are, the pauses are `most_runs - 1`."""
+    fastest = [timed_run() for _, timed_run in cases]
     for _ in range(most_runs - 1):
-        if fastest <= limit:
+        over = [i for i, (limit, _) in enumerate(cases) if fastest[i] > limit]
+        if not over:
             break
         time.sleep(PAUSE)
-        fastest = min(fastest, timed_run())
+        for i in over:
+            fastest[i] = min(fastest[i], cases[i][1]())
     return fastest
 
 
@@ -993,9 +996,24 @@ def test_a_case_is_run_again_only_while_every_run_is_over_the_limit(monkeypatch,
     left, pauses = iter(run_times), []
     monkeypatch.setattr(time, "sleep", pauses.append)
 
-    assert fastest_until_within(1.0, lambda: next(left)) == fastest
+    assert fastest_until_within([(1.0, lambda: next(left))]) == [fastest]
     assert len(list(left)) == len(run_times) - runs
     assert pauses == [PAUSE] * (runs - 1)
+
+
+def test_the_cases_over_their_limits_share_the_pauses(monkeypatch):
+    ran, pauses = [], []
+    monkeypatch.setattr(time, "sleep", pauses.append)
+
+    def case(name: str, *run_times: float) -> tuple[float, Callable[[], float]]:
+        left = iter(run_times)
+        return 1.0, lambda: ran.append(name) or next(left)
+
+    cases = [case("within", 0.5), case("held up", 3.0, 0.9), *(case(f"over {i}", *[2.0] * 6) for i in range(50))]
+
+    assert fastest_until_within(cases) == [0.5, 0.9, *[2.0] * 50]
+    assert [ran.count(name) for name in ("within", "held up", "over 0", "over 49")] == [1, 2, 6, 6]
+    assert pauses == [PAUSE] * 5
 
 
 @pytest.mark.timed
@@ -1005,9 +1023,11 @@ def test_work_bounds_the_run_time(name):
     example = spec.resolve(spec.example)
     above = []
     variants = [*VARIANTS[name](example), *started_variants(name, example), *random_variants(name, example)]
-    for label, params, raised in variants:
-        work = spec.work(params, raised_precision=raised)
-        seconds = fastest_until_within(C_MAX * work, partial(run_time, name, params, raised))
+    works = [spec.work(params, raised_precision=raised) for _, params, raised in variants]
+    run_times = fastest_until_within(
+        [(C_MAX * work, partial(run_time, name, params, raised)) for work, (_, params, raised) in zip(works, variants, strict=True)]
+    )
+    for (label, _, _), work, seconds in zip(variants, works, run_times, strict=True):
         if not label.startswith("random"):
             # how loose the bound is, as a run time over the actual one, which is most often a single run's
             print(f"{name}: {label}: {seconds:.3f} s, work x UNIT is {work * UNIT / seconds:.2g} times that")
@@ -1115,7 +1135,8 @@ def test_work_of_10000_rows_is_estimated_at_once(name, sheet):
         spec.work(params.model_copy(update={sheet: many}))
         return time.perf_counter() - start
 
-    assert fastest_until_within(0.5, seconds, most_runs=3) < 0.5
+    [fastest] = fastest_until_within([(0.5, seconds)], most_runs=3)
+    assert fastest < 0.5
 
 
 @pytest.mark.timed
@@ -1190,7 +1211,8 @@ def test_work_of_model_5_with_many_bases_is_estimated_at_once():
         spec.work(params)
         return time.perf_counter() - start
 
-    assert fastest_until_within(0.5, seconds, most_runs=3) < 0.5
+    [fastest] = fastest_until_within([(0.5, seconds)], most_runs=3)
+    assert fastest < 0.5
 
 
 @pytest.mark.timed
@@ -1204,7 +1226,8 @@ def test_table_rows_of_model_5_with_many_srus_is_estimated_at_once():
         spec.table_rows(params.model_copy(update={"srus": srus}))
         return time.perf_counter() - start
 
-    assert fastest_until_within(0.5, seconds, most_runs=3) < 0.5
+    [fastest] = fastest_until_within([(0.5, seconds)], most_runs=3)
+    assert fastest < 0.5
 
 
 # as before `work` computed Steps 1 and 2: below both thresholds `table_rows` is unchanged
@@ -1373,6 +1396,6 @@ def test_fleet_work_bounds_rows_that_share_nothing(sites, fleet, rows, raised):
     work = rows * fleet_systems_down_work(sites, fleet, in_decimal=raised)
     with localcontext(decimal_context() if raised else None):
         tables = {name: negative_binomial_columns(*values, top) for name, values in distributions.items()} if raised else {}
-        took = fastest_until_within(C_MAX * work, seconds)
+        [took] = fastest_until_within([(C_MAX * work, seconds)])
     print(f"{sites} sites, {fleet} systems, {'raised precision' if raised else 'doubles'}: {took / work:.2g} s a unit")
     assert took <= C_MAX * work

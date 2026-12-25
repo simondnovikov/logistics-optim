@@ -207,18 +207,6 @@ def goes_over_every_model(test_file: str, root: Path = ROOT) -> bool:
     return any(named(file, root).every_model for file in reach(test_file, root) - {REGISTRY})
 
 
-def has_timed(test_file: str, root: Path = ROOT) -> bool:
-    """It marks a test as `timed`, or cannot be read."""
-    try:
-        tree = _tree(test_file, root)
-    except (SyntaxError, ValueError):
-        return True
-    return any(
-        isinstance(node, ast.Attribute) and node.attr == TIMED and getattr(node.value, "attr", getattr(node.value, "id", "")) == "mark"
-        for node in ast.walk(tree)
-    )
-
-
 @dataclass(frozen=True)
 class Plan:
     """`whole`: the test files to run with every case. `narrowed`: those to run with the cases of `models` only,
@@ -265,7 +253,7 @@ def plan(paths: list[str], root: Path = ROOT) -> Plan:
     # only with what the model imports
     if not all(model_of(path) or path in tests for path in paths):
         test_side = [path for path in paths if path.startswith("tests/")]
-        timed_narrowed = {test for test in hit if has_timed(test, root) and not any(path in reached[test] for path in test_side)}
+        timed_narrowed = {test for test in hit if not any(path in reached[test] for path in test_side)}
         return Plan(tuple(sorted(hit)), (), tuple(changed_models) if timed_narrowed else (), tuple(sorted(timed_narrowed)))
     # a file that changed, or that imports a changed test file, is run whole
     beside_models = [path for path in paths if not model_of(path)]
@@ -275,13 +263,13 @@ def plan(paths: list[str], root: Path = ROOT) -> Plan:
 
 @dataclass(frozen=True)
 class Part:
-    """One run of pytest: the timed tests of `files`, or the others. `models`: only the cases of these, of those
-    that a model's name parametrizes; None: every case. `may_be_empty`: that it finds no test is no failure."""
+    """One run of pytest: the timed tests of `files`, or the others. Which are timed, only pytest knows: the marker
+    may come from a file that the test file imports. `models`: only the cases of these, of those that a model's
+    name parametrizes; None: every case."""
 
     files: tuple[str, ...]
     timed: bool
     models: tuple[str, ...] | None
-    may_be_empty: bool
 
     def command(self) -> list[str]:
         how = ["-m", TIMED] if self.timed else ["-m", f"not {TIMED}", "-n", str(WORKERS), "--dist", "loadgroup"]
@@ -289,18 +277,27 @@ class Part:
         return ["uv", "run", "--locked", "pytest", "-q", *how, *narrowed, *self.files]
 
 
-def parts(planned: Plan, root: Path = ROOT) -> list[Part]:
+def parts(planned: Plan) -> list[Part]:
     """The runs of pytest that `planned` takes, one after the other, the timed tests last."""
-    timed = {file for file in (*planned.whole, *planned.narrowed) if has_timed(file, root)}
-    timed_narrowed = timed & {*planned.narrowed, *planned.timed_narrowed}
+    timed_whole = tuple(file for file in planned.whole if file not in planned.timed_narrowed)
     found = [
-        # a file may hold timed tests alone
-        Part(planned.whole, False, None, may_be_empty=timed.issuperset(planned.whole)),
-        Part(planned.narrowed, False, planned.models, may_be_empty=True),
-        Part(tuple(sorted(timed - timed_narrowed)), True, None, may_be_empty=False),
-        Part(tuple(sorted(timed_narrowed)), True, planned.models, may_be_empty=True),
+        Part(planned.whole, False, None),
+        Part(planned.narrowed, False, planned.models),
+        Part(timed_whole, True, None),
+        Part(planned.narrowed + planned.timed_narrowed, True, planned.models),
     ]
     return [part for part in found if part.files]
+
+
+def failures(statuses: dict[Part, int]) -> list[Part]:
+    """The parts that failed, by pytest's exit statuses. The timed part may find no test: the other one ran them
+    all. The other may find none only where the timed one ran some of its files' tests."""
+    ran = {file for part, status in statuses.items() if part.timed and status == 0 for file in part.files}
+    return [
+        part
+        for part, status in statuses.items()
+        if status not in (0, NO_TESTS) or (status == NO_TESTS and not part.timed and ran.isdisjoint(part.files))
+    ]
 
 
 def git(*args: str, root: Path = ROOT) -> str:
@@ -341,24 +338,22 @@ def main() -> int:
         print("no test to run")
     for part in to_run:
         which = "every case" if part.models is None else f"the cases of {', '.join(part.models) or 'no model'}"
-        how = "their timed tests, after the others and by themselves" if part.timed else f"on {WORKERS} workers, but for the timed tests"
+        how = f"on {WORKERS} workers, but for the timed tests"
+        if part.timed:
+            how = "their timed tests if they have any, after the others and by themselves"
         print(f"{len(part.files)} of {every} test files, {which}, {how}:")
-        print("\n".join(f"  {file}" for file in part.files))
+        same = part.timed and any(part.files == other.files for other in to_run if not other.timed)
+        print("  the same files" if same else "\n".join(f"  {file}" for file in part.files))
     if args.list:
         return 0
     for command in (["uv", "sync", "--locked", "-q"], ["uv", "run", "--locked", "ruff", "check", "."]):
         if subprocess.run(command, cwd=ROOT, check=False).returncode:
             print(f"FAILED: {shlex.join(command)}")
             return 1
-    failed = [part for part in to_run if not _passes(part)]
+    failed = failures({part: subprocess.run(part.command(), cwd=ROOT, check=False).returncode for part in to_run})
     for part in failed:
         print(f"FAILED: {shlex.join(part.command()[: -len(part.files)])} (of {len(part.files)} test files)")
     return 1 if failed else 0
-
-
-def _passes(part: Part) -> bool:
-    status = subprocess.run(part.command(), cwd=ROOT, check=False).returncode
-    return status == 0 or (status == NO_TESTS and part.may_be_empty)
 
 
 if __name__ == "__main__":
