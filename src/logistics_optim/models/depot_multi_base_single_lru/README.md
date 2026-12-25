@@ -370,7 +370,7 @@ no stock at the depot.
   (`FewestBackorders`). For rounding the least is lowered first by a
   billionth, and by more for a large mean (`BACKORDER_ROUNDING`), so that no
   depot stock is left out that rounding alone could have put first. The
-  example computes 34 of its 88 depot stocks. Every depot stock is computed
+  example computes 35 of its 88 depot stocks. Every depot stock is computed
   with stocks far below the pipelines' means, where a spare lowers the
   backorders by about one wherever it is, and with no transport time from
   the depot, where the spares are best held there. `work` counts them all.
