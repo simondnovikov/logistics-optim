@@ -3,6 +3,7 @@ import random
 import time
 from collections.abc import Callable
 from decimal import Decimal, localcontext
+from functools import partial
 
 import numpy as np
 import pytest
@@ -942,39 +943,95 @@ def started_variants(name: str, p: BaseModel) -> list[Variant]:
 CHECKS_IN_WORK = {MODEL_8, MODEL_10, MODEL_11}
 
 
-def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
+def run_time(name: str, params: BaseModel, raised: bool) -> float:
     spec = get_model(name)
-    timings = []
-    for _ in range(3):
-        start = time.perf_counter()
-        if name in CHECKS_IN_WORK:
-            spec.precompute(None, params, raised_precision=raised)
-        table = spec.core_table(params, raised_precision=raised)
-        if name in CHECKS_IN_WORK:
-            spec.postcheck(params, table, raised_precision=raised)
-        timings.append(time.perf_counter() - start)
-    return min(timings)
+    start = time.perf_counter()
+    if name in CHECKS_IN_WORK:
+        spec.precompute(None, params, raised_precision=raised)
+    table = spec.core_table(params, raised_precision=raised)
+    if name in CHECKS_IN_WORK:
+        spec.postcheck(params, table, raised_precision=raised)
+    return time.perf_counter() - start
+
+
+def fastest_of_three(name: str, params: BaseModel, raised: bool) -> float:
+    return min(run_time(name, params, raised) for _ in range(3))
+
+
+# seconds: other work on the machine often outlasts several short runs that follow each other at once
+PAUSE = 5
+
+
+def fastest_until_within(cases: list[tuple[float, Callable[[], float]]], *, most_runs: int = 6) -> list[float]:
+    """The fastest of up to `most_runs` runs of each case, a limit and a timed run, in case another process held
+    the machine for some. The fastest is within the limit exactly when one of them is, so the first that is ends
+    a case. Those over it are run again together, so that however many are, the pauses are `most_runs - 1`."""
+    fastest = [timed_run() for _, timed_run in cases]
+    for _ in range(most_runs - 1):
+        over = [i for i, (limit, _) in enumerate(cases) if fastest[i] > limit]
+        if not over:
+            break
+        time.sleep(PAUSE)
+        for i in over:
+            fastest[i] = min(fastest[i], cases[i][1]())
+    return fastest
 
 
 def test_every_model_has_timing_cases():
     assert set(VARIANTS) == {spec.name for spec in list_models()}
 
 
+@pytest.mark.parametrize(
+    ("run_times", "runs", "fastest"),
+    [
+        # the first run within the limit of 1 is the last
+        ([0.9, 0.5], 1, 0.9),
+        ([1.0], 1, 1.0),
+        ([3.0, 2.0, 0.9, 0.5], 3, 0.9),
+        ([7.0, 6.0, 5.0, 4.0, 3.0, 0.9], 6, 0.9),
+        # six over it: no more are tried, and the fastest is over it
+        ([7.0, 6.0, 2.0, 4.0, 3.0, 5.0, 0.9], 6, 2.0),
+    ],
+)
+def test_a_case_is_run_again_only_while_every_run_is_over_the_limit(monkeypatch, run_times, runs, fastest):
+    left, pauses = iter(run_times), []
+    monkeypatch.setattr(time, "sleep", pauses.append)
+
+    assert fastest_until_within([(1.0, lambda: next(left))]) == [fastest]
+    assert len(list(left)) == len(run_times) - runs
+    assert pauses == [PAUSE] * (runs - 1)
+
+
+def test_the_cases_over_their_limits_share_the_pauses(monkeypatch):
+    ran, pauses = [], []
+    monkeypatch.setattr(time, "sleep", pauses.append)
+
+    def case(name: str, *run_times: float) -> tuple[float, Callable[[], float]]:
+        left = iter(run_times)
+        return 1.0, lambda: ran.append(name) or next(left)
+
+    cases = [case("within", 0.5), case("held up", 3.0, 0.9), *(case(f"over {i}", *[2.0] * 6) for i in range(50))]
+
+    assert fastest_until_within(cases) == [0.5, 0.9, *[2.0] * 50]
+    assert [ran.count(name) for name in ("within", "held up", "over 0", "over 49")] == [1, 2, 6, 6]
+    assert pauses == [PAUSE] * 5
+
+
+@pytest.mark.timed
 @pytest.mark.parametrize("name", list(VARIANTS))
 def test_work_bounds_the_run_time(name):
     spec = get_model(name)
     example = spec.resolve(spec.example)
     above = []
     variants = [*VARIANTS[name](example), *started_variants(name, example), *random_variants(name, example)]
-    for label, params, raised in variants:
-        seconds = fastest_of_three(name, params, raised)
-        work = spec.work(params, raised_precision=raised)
+    works = [spec.work(params, raised_precision=raised) for _, params, raised in variants]
+    run_times = fastest_until_within(
+        [(C_MAX * work, partial(run_time, name, params, raised)) for work, (_, params, raised) in zip(works, variants, strict=True)]
+    )
+    for (label, _, _), work, seconds in zip(variants, works, run_times, strict=True):
         if not label.startswith("random"):
-            # how loose the bound is, as a run time over the actual one
+            # how loose the bound is, as a run time over the actual one, which is most often a single run's
             print(f"{name}: {label}: {seconds:.3f} s, work x UNIT is {work * UNIT / seconds:.2g} times that")
-        if seconds > C_MAX * work:
-            # once more, in case another process held the machine for all three runs
-            seconds = min(seconds, fastest_of_three(name, params, raised))
         if seconds > C_MAX * work:
             above.append((label, seconds / work))
     assert not above
@@ -994,6 +1051,7 @@ def test_a_start_at_the_pipelines_means_adds_no_work_and_no_rows(name):
     assert fewer
 
 
+@pytest.mark.timed
 @pytest.mark.parametrize("name", list(VARIANTS))
 def test_work_of_a_huge_input_is_estimated_at_once(name):
     spec = get_model(name)
@@ -1014,6 +1072,7 @@ def test_work_of_a_huge_input_is_estimated_at_once(name):
 
 
 # Model 11's work computes Model 5's first two steps for each family, and reads no fleet (below)
+@pytest.mark.timed
 @pytest.mark.parametrize("name", [name for name in VARIANTS if name != MODEL_11])
 @pytest.mark.parametrize("fleet", [int(1e155), 10**400])
 def test_work_of_a_huge_fleet_is_infinite_or_finite_never_an_error(name, fleet):
@@ -1060,6 +1119,7 @@ SHEETS = {
 }
 
 
+@pytest.mark.timed
 @pytest.mark.parametrize(
     ("name", "sheet"),
     [*((name, sheet) for name, (sheet, _) in SHEETS.items()), ("depot_multi_base_single_lru_multi_sru", "bases")],
@@ -1071,12 +1131,16 @@ def test_work_of_10000_rows_is_estimated_at_once(name, sheet):
     label = {"items": "item_name", "bases": "base_name", "srus": "sru_name"}[sheet]
     many = [rows[i % len(rows)].model_copy(update={label: f"x{i}"}) for i in range(10_000)]
 
-    start = time.perf_counter()
-    spec.work(params.model_copy(update={sheet: many}))
+    def seconds() -> float:
+        start = time.perf_counter()
+        spec.work(params.model_copy(update={sheet: many}))
+        return time.perf_counter() - start
 
-    assert time.perf_counter() - start < 0.5
+    [fastest] = fastest_until_within([(0.5, seconds)], most_runs=3)
+    assert fastest < 0.5
 
 
+@pytest.mark.timed
 def test_model_9_with_10000_items_and_10000_periods_is_resolved_and_estimated_at_once():
     spec = get_model("depot_single_base_multi_lru_flying_program")
     raw = spec.example
@@ -1096,6 +1160,7 @@ MODEL_5 = "depot_multi_base_single_lru_multi_sru"
 
 
 # Models 5 and 11 compute Model 5's first two steps for their bound, as their `table_rows` do
+@pytest.mark.timed
 @pytest.mark.parametrize("name", [name for name in VARIANTS if name not in (MODEL_5, MODEL_11)])
 def test_work_of_the_example_is_estimated_at_once(name):
     spec = get_model(name)
@@ -1117,6 +1182,7 @@ def fastest_work_of_three(name: str, params: BaseModel) -> float:
     return min(timings)
 
 
+@pytest.mark.timed
 def test_work_of_model_5s_example_takes_a_fraction_of_the_run():
     spec = get_model(MODEL_5)
     params = spec.resolve(spec.example)
@@ -1125,6 +1191,7 @@ def test_work_of_model_5s_example_takes_a_fraction_of_the_run():
     assert fastest_work_of_three(MODEL_5, params) < fastest_of_three(MODEL_5, params, False) / 2
 
 
+@pytest.mark.timed
 def test_work_of_model_5_with_many_bases_is_estimated_at_once():
     spec = get_model(MODEL_5)
     # Steps 1 and 2 are computed, and Step 3 is bounded for each of many bases
@@ -1140,18 +1207,28 @@ def test_work_of_model_5_with_many_bases_is_estimated_at_once():
         }
     )
 
-    assert fastest_work_of_three(MODEL_5, params) < 0.5
+    def seconds() -> float:
+        start = time.perf_counter()
+        spec.work(params)
+        return time.perf_counter() - start
+
+    [fastest] = fastest_until_within([(0.5, seconds)], most_runs=3)
+    assert fastest < 0.5
 
 
+@pytest.mark.timed
 def test_table_rows_of_model_5_with_many_srus_is_estimated_at_once():
     spec = get_model(MODEL_5)
     params = spec.resolve(spec.example)
     srus = [params.srus[i % 3].model_copy(update={"sru_name": f"x{i}"}) for i in range(10_000)]
 
-    start = time.perf_counter()
-    spec.table_rows(params.model_copy(update={"srus": srus}))
+    def seconds() -> float:
+        start = time.perf_counter()
+        spec.table_rows(params.model_copy(update={"srus": srus}))
+        return time.perf_counter() - start
 
-    assert time.perf_counter() - start < 0.5
+    [fastest] = fastest_until_within([(0.5, seconds)], most_runs=3)
+    assert fastest < 0.5
 
 
 # as before `work` computed Steps 1 and 2: below both thresholds `table_rows` is unchanged
@@ -1196,6 +1273,7 @@ STOCK_PLACES = [
 ]
 
 
+@pytest.mark.timed
 @pytest.mark.parametrize("raised", [False, True])
 @pytest.mark.parametrize("cost_cap", [None, 1e200, 1.7e308])
 @pytest.mark.parametrize(("name", "place"), STOCK_PLACES)
@@ -1301,6 +1379,7 @@ FLEET_ROWS = [
 ]
 
 
+@pytest.mark.timed
 @pytest.mark.parametrize(("sites", "fleet", "rows", "raised"), FLEET_ROWS)
 def test_fleet_work_bounds_rows_that_share_nothing(sites, fleet, rows, raised):
     number, top = Decimal if raised else float, 12
@@ -1308,22 +1387,16 @@ def test_fleet_work_bounds_rows_that_share_nothing(sites, fleet, rows, raised):
     levels = np.random.default_rng(sites).integers(0, top + 1, (rows, sites))
 
     def seconds() -> float:
-        timings = []
-        for _ in range(3):
-            start = time.perf_counter()
-            if raised:
-                decimal_fleet_systems_down_at(tables, levels, fleet, distributions)
-            else:
-                fleet_systems_at([*distributions.values()], levels, fleet)
-            timings.append(time.perf_counter() - start)
-        return min(timings)
+        start = time.perf_counter()
+        if raised:
+            decimal_fleet_systems_down_at(tables, levels, fleet, distributions)
+        else:
+            fleet_systems_at([*distributions.values()], levels, fleet)
+        return time.perf_counter() - start
 
     work = rows * fleet_systems_down_work(sites, fleet, in_decimal=raised)
     with localcontext(decimal_context() if raised else None):
         tables = {name: negative_binomial_columns(*values, top) for name, values in distributions.items()} if raised else {}
-        took = seconds()
-        if took > C_MAX * work:
-            # once more, in case another process held the machine for all three runs
-            took = min(took, seconds())
+        [took] = fastest_until_within([(C_MAX * work, seconds)])
     print(f"{sites} sites, {fleet} systems, {'raised precision' if raised else 'doubles'}: {took / work:.2g} s a unit")
     assert took <= C_MAX * work
