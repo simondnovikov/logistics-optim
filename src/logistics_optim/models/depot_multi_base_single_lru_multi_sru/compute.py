@@ -8,8 +8,9 @@ Reference: Svanberg, Section 5, equations (5.1)-(5.6) and Steps 1-3.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from decimal import Decimal, localcontext
+from functools import cache
 from itertools import groupby
 
 import numpy as np
@@ -45,8 +46,10 @@ from ...precision import (
 from ...tails import Backorders, grouped_backorders, levels_beyond
 from ..depot_multi_base_single_lru.compute import (
     COST_CAP_TOLERANCE,
+    FewestBackorders,
     empty_pipeline_columns,
     least_backorders,
+    least_base_backorders,
     rows_by_value,
 )
 from ..depot_multi_base_single_lru.schema import DEPOT
@@ -182,7 +185,7 @@ def table_rows(
             _most_base_spares(params, budget) + 1
             for budget in _bases_budgets(params, least, raised_precision=raised_precision)
         )
-    if len({params.depot_unit_cost, *(base.unit_cost for base in params.bases)}) == 1:
+    if _one_lru_price(params):
         return min(step_2_rows, bound)
     return bound
 
@@ -606,7 +609,7 @@ def postcheck(
             f"{len(table)} rows, the first at SRU solution {int(first['sru_step'])}, depot stock "
             f"{int(first[DEPOT_STOCK])} and base stock {int(first['base_stock'])}."
         )
-    if len({params.depot_unit_cost, *(base.unit_cost for base in params.bases)}) == 1:
+    if _one_lru_price(params):
         # with one price, each row is the least backorders at its SRU solution and total LRU stock
         lru_stock = base_stock + table[DEPOT_STOCK]
         by_stock = table.assign(lru_stock=lru_stock).sort_values(["sru_step", "lru_stock"], kind="stable")
@@ -1076,14 +1079,73 @@ def restricted_curves(
 
 
 def _restricted_curves(
-    params: DepotMultiBaseSingleLRUMultiSRUInput, least: Mapping[str, int], *, raised_precision: bool
+    params: DepotMultiBaseSingleLRUMultiSRUInput,
+    least: Mapping[str, int],
+    *,
+    raised_precision: bool,
+    all_of_them: bool = True,
 ) -> Iterator[Columns]:
+    """`restricted_curves`' computation, or without `all_of_them` in doubles
+    without the depot stocks that can have no row in it (`_base_curves`)."""
     check_computable(params, raised_precision=raised_precision)
     step_2 = depot_solutions(params, raised_precision=raised_precision, least_stocks=least)
     efficient = step_2[step_2["efficient"]].sort_values(["sru_step", DEPOT_STOCK]).to_dict("records")
     tables = _base_backorders(params, efficient, least, raised_precision=raised_precision)
+    at_least = None
+    if not (all_of_them or raised_precision) and _one_lru_price(params):
+        at_least = cache(lambda: _least_backorders(params, efficient, least))
     for _, solutions in groupby(zip(efficient, tables, strict=True), key=lambda pair: pair[0]["sru_step"]):
-        yield _least_at_each_cost(_base_curve(params, solution, own, least) for solution, own in solutions)
+        yield _least_at_each_cost(_base_curves(params, solutions, least, at_least))
+
+
+def _one_lru_price(params: DepotMultiBaseSingleLRUMultiSRUInput) -> bool:
+    return len({params.depot_unit_cost, *(base.unit_cost for base in params.bases)}) == 1
+
+
+def _least_backorders(
+    params: DepotMultiBaseSingleLRUMultiSRUInput, efficient: list[dict], least: Mapping[str, int]
+) -> np.ndarray:
+    """Model 3's `least_base_backorders` of every one of Step 3's curves,
+    with 0, 1, ... spares above the bases' `least` stocks: no base waits less
+    for the depot than with the fewest backorders there of Step 2's
+    `efficient` solutions."""
+    fewest = min(solution["depot_expected_backorders"] for solution in efficient)
+    return least_base_backorders(
+        [base.arrival_rate for base in params.bases],
+        params.transport_time_depot_to_base + fewest / lru_arrival_rate(params),
+        [least[base.base_name] for base in params.bases],
+        # one more than `base_spares_within` counts, whose rounding is not that of a curve's costs
+        _most_base_spares(params, params.cost_cap) + 1,
+        max(pipeline_means(params).values()),
+    )
+
+
+def _base_curves(
+    params: DepotMultiBaseSingleLRUMultiSRUInput,
+    solutions: Iterable[tuple[dict, list[Backorders]]],
+    least: Mapping[str, int],
+    at_least: Callable[[], np.ndarray] | None,
+) -> Iterator[Curve]:
+    """The `_base_curve`s of one SRU solution's depot stocks, in turn. Given
+    `at_least` (`_least_backorders`), which needs one LRU price everywhere,
+    so that each LRU stock has one cost, only up to the depot stock from
+    which none can have a row that `_least_at_each_cost` keeps."""
+    fewest, fewer = None, True
+    for solution, own in solutions:
+        depot_stock = solution[DEPOT_STOCK]
+        if at_least is not None and fewest is None:
+            # a place for every LRU stock whose cost is within the cap, as `_base_curve` has it
+            cap = params.cost_cap + cost_cap_allowance(params)
+            stocks = depot_stock - least[DEPOT] + np.arange(math.floor(cap / params.depot_unit_cost) + 2)
+            costs = params.depot_unit_cost * stocks + _sru_cost(params, solution, least)
+            fewest = FewestBackorders(range(depot_stock, depot_stock + np.count_nonzero(costs <= cap)))
+        # while a curve has fewer backorders somewhere, the next one most likely has too
+        elif not fewer and fewest.settled(depot_stock, at_least()):
+            return
+        curve = _base_curve(params, solution, own, least)
+        yield curve
+        if fewest is not None:
+            fewer = fewest.add(depot_stock, curve["expected_backorders"])
 
 
 def analytic_efficient_curve(
@@ -1093,7 +1155,8 @@ def analytic_efficient_curve(
     least_stocks: Mapping[str, int] | None = None,
 ) -> pd.DataFrame:
     """Step 3's convex hull: Model 4's `efficient_curve(restricted_curves(params))`,
-    computed on arrays, at raised precision if asked, with `availability` when
+    computed on arrays, in doubles without the curves of Step 3 that can give
+    no row of it, at raised precision if asked, with `availability` when
     `number_of_systems` is given: the expected share of the whole fleet that
     is up (`systems_down`); `ValueError` before anything is computed if the
     input cannot be (`check_computable`). With `least_stocks`, by `depot`,
@@ -1103,7 +1166,8 @@ def analytic_efficient_curve(
     stocks, which its costs and `cost_cap` count too."""
     check_computable(params, raised_precision=raised_precision)
     params, least, start_cost = after_start(params, pipeline_start(params, least_stocks))
-    table = efficient_points(_stacked(_restricted_curves(params, least, raised_precision=raised_precision)))
+    curves = _restricted_curves(params, least, raised_precision=raised_precision, all_of_them=False)
+    table = efficient_points(_stacked(curves))
     if params.number_of_systems is not None:
         table = insert_availability(table, _fleet(params, table, raised_precision=raised_precision)["availability"])
     return pay_for_start(table, start_cost)

@@ -346,7 +346,10 @@ value is summed from its definition at any pipeline mean. With
 `raised_precision=True` every family's curve is computed in 50-digit decimal
 arithmetic and rounded to doubles, and the curves are combined in doubles.
 On the example the two give the same stocks in every step, and values that
-agree to a relative 3e-14.
+agree to a relative 3e-14. An LRU has one price at the depot and every base,
+so in doubles a family's curve leaves out the depot stocks that can give no
+row of it (Model 5's README, under its range): the example's two families go
+through 83 of their 144.
 
 ### `pipeline_means(params)`
 

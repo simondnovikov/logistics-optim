@@ -45,15 +45,17 @@ def test_the_pandas_objects_a_core_table_builds_do_not_grow_with_its_loops(monke
 
 
 @pytest.mark.parametrize(
-    "model",
+    ("model", "shares"),
     [
-        depot_multi_base_single_lru,
-        depot_multi_base_single_lru_multi_sru,
-        depot_multi_base_multi_lru,
-        depot_multi_base_multi_lru_multi_sru,
+        (depot_multi_base_single_lru, (0.2, 0.4)),
+        (depot_multi_base_single_lru_multi_sru, (0.2, 0.4)),
+        (depot_multi_base_multi_lru, (0.2, 0.4)),
+        # once a depot stock gains nothing, a family computes one more group of tables, the least its later ones can
+        # have: at 0.2 of the budget only one of the two families comes to that, from 0.4 on both do
+        (depot_multi_base_multi_lru_multi_sru, (0.4, 0.8)),
     ],
 )
-def test_the_calls_that_compute_backorder_tables_do_not_grow_with_the_loops(monkeypatch, model):
+def test_the_calls_that_compute_backorder_tables_do_not_grow_with_the_loops(monkeypatch, model, shares):
     """In doubles, the tables of every depot stock and SRU solution are computed together."""
     spec = model.SPEC
     params = spec.resolve(spec.example).model_copy(update={"number_of_systems": None})
@@ -75,7 +77,7 @@ def test_the_calls_that_compute_backorder_tables_do_not_grow_with_the_loops(monk
             if module is not tails and getattr(module, name, None) is original:
                 monkeypatch.setattr(module, name, counted(original))
     rows = []
-    for share in (0.2, 0.4):
+    for share in shares:
         counts.append(0)
         rows.append(len(spec.core_table(params.model_copy(update={"cost_cap": params.cost_cap * share}))))
 

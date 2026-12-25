@@ -861,21 +861,17 @@ def _first_run(params: DepotMultiBaseSingleLRUInput, depot_stocks: range) -> int
 BACKORDER_ROUNDING = 1e-9
 
 
-def _least_backorders(
-    params: DepotMultiBaseSingleLRUInput, depot: tuple[np.ndarray, np.ndarray], least: Mapping[str, int]
+def least_base_backorders(
+    arrival_rates: Sequence[float], waiting: float, starts: Sequence[int], spares: int, largest_mean: float
 ) -> np.ndarray:
-    """At most the expected backorders of every restricted curve with k =
-    0..s^max spares above the bases' `least` stocks, less what rounding can
-    make of them: Model 2's allocation over Poisson pipelines that wait for
-    the depot as with its fewest backorders. A pipeline with a larger mean
-    has no fewer backorders at any stock, nor has a negative binomial one
-    with the same mean, a Poisson whose mean varies."""
-    time = params.transport_time_depot_to_base + depot[0].min() / depot_arrival_rate(params)
-    spares = max_total_stock(params)
-    starts = [least[base.base_name] for base in params.bases]
-    pipelines = [
-        (base.arrival_rate * time, 0.0, start + spares + 1) for base, start in zip(params.bases, starts, strict=True)
-    ]
+    """At most the bases' expected backorders added up with k = 0..`spares`
+    spares above their `starts`, wherever they are, when no base waits less
+    than `waiting` for a spare and no pipeline's mean is above
+    `largest_mean`, less what rounding can make of them: Model 2's
+    allocation over Poisson pipelines of that time. A pipeline with a larger
+    mean has no fewer backorders at any stock, nor has a negative binomial
+    one with the same mean, a Poisson whose mean varies."""
+    pipelines = [(rate * waiting, 0.0, start + spares + 1) for rate, start in zip(arrival_rates, starts, strict=True)]
     (tables,) = grouped_backorders([pipelines])
     allocation = marginal_allocation(
         [1.0] * len(starts),
@@ -883,8 +879,23 @@ def _least_backorders(
         [table.ebo[start:] for table, start in zip(tables, starts, strict=True)],
         float(max(spares, 1)),
     )
-    rounding = BACKORDER_ROUNDING * (1 + math.sqrt(max(pipeline_means(params).values())))
+    rounding = BACKORDER_ROUNDING * (1 + math.sqrt(largest_mean))
     return allocation.expected_backorders[: spares + 1] * max(0.0, 1 - rounding)
+
+
+def _least_backorders(
+    params: DepotMultiBaseSingleLRUInput, depot: tuple[np.ndarray, np.ndarray], least: Mapping[str, int]
+) -> np.ndarray:
+    """`least_base_backorders` of every restricted curve, with 0..s^max
+    spares above the bases' `least` stocks: no base waits less for the depot
+    than with the depot's fewest backorders."""
+    return least_base_backorders(
+        [base.arrival_rate for base in params.bases],
+        params.transport_time_depot_to_base + depot[0].min() / depot_arrival_rate(params),
+        [least[base.base_name] for base in params.bases],
+        max_total_stock(params),
+        max(pipeline_means(params).values()),
+    )
 
 
 def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:

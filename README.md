@@ -118,7 +118,10 @@ point Step 2 could reach, of which few are efficient); about 4 to 140 times for 
 stops early, since the bound counts every one), and, their checks included,
 about 5 to 110 times for Model 10 (up to 85 on its example, and the most where
 that starts at the pipelines' means, again as the loops stop early) and 8 to
-110 times for Model 11 (the most on ten families). With hundreds to a million
+110 times for Model 11 (the most on ten families; since version 0.30.2, which
+leaves out depot stocks that can give no row, its runs are 11 to 14% shorter,
+measured on its example with the bases split into 40 to 160, and the bound is
+as it was). With hundreds to a million
 spares on hand at a place, measured for version 0.29.0, it is within the same
 range for Model 2, about 1.4 to 2 times
 for Model 10 and 2 to 15 times for Model 11 at raised precision, and in
