@@ -238,7 +238,8 @@ expected backorders is. Models 4 and 5 use it too.
 
 ### `analytic_efficient_curve(params, *, raised_precision=False, least_stocks=None)`
 
-`efficient_curve(restricted_curves(params))`; this is `SPEC.core_table`.
+`efficient_curve(restricted_curves(params))`, without computing the curves that
+can give no row of it (see the range); this is `SPEC.core_table`.
 It has a row for every total stock, not only the efficient ones: a row
 that is not efficient is still the cheapest split found for its expected
 backorders. With `number_of_systems` it also has `availability`, right
@@ -356,10 +357,28 @@ no stock at the depot.
   where 50 digits do not resolve the recursions' subtractions:
   `check_computable` raises `ValueError` naming the depot or the base,
   before anything is computed.
-- Time and memory grow with the square of `max_total_stock` times the
-  number of bases (one allocation over the bases per depot stock): in
-  version 0.28.4 about 0.02 s for the example's 88 rows and three bases,
-  and 0.5 s at raised precision. The availability adds about 0.05 s to
+- In doubles `analytic_efficient_curve` takes the depot stocks in turn only
+  as far as one can still give a row of its table; `restricted_curves` gives
+  them all. No base waits less for the depot than where the depot has its
+  fewest backorders, and a base's pipeline is Poisson or spreads wider around
+  the same mean, so with any depot stock a number of base spares leaves at
+  least the backorders that it leaves with that wait and Poisson pipelines
+  (`_least_backorders`). At one total stock, a larger depot stock leaves
+  fewer spares for the bases. So once that least is at or above the fewest
+  backorders found, at every total stock from the next depot stock on, no
+  later depot stock has fewer anywhere, and of equal rows the first is kept
+  (`FewestBackorders`). For rounding the least is lowered first by a
+  billionth, and by more for a large mean (`BACKORDER_ROUNDING`), so that no
+  depot stock is left out that rounding alone could have put first. The
+  example computes 35 of its 88 depot stocks. Every depot stock is computed
+  with stocks far below the pipelines' means, where a spare lowers the
+  backorders by about one wherever it is, and with no transport time from
+  the depot, where the spares are best held there. `work` counts them all.
+- Time and memory grow at most with the square of `max_total_stock` times
+  the number of bases (one allocation over the bases per depot stock
+  computed): about 0.015 s for the example's 88 rows and three bases in
+  version 0.30.1, and 0.5 s at raised precision in version 0.28.4. The
+  availability adds about 0.05 s to
   that with the example's 36 systems (0.25 s at raised precision), 0.07 s
   with 400 systems in doubles, and 5 s with 400 systems at raised
   precision, where every product of the convolutions is a

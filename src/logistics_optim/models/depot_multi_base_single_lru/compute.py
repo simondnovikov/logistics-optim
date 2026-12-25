@@ -11,6 +11,7 @@ import math
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from decimal import Decimal, localcontext
+from itertools import chain
 
 import numpy as np
 import pandas as pd
@@ -772,6 +773,31 @@ def fixed_depot_solutions(
     return _curve_table(_fixed_depot_curve(params, depot, depot_stock, tables, least))
 
 
+class FewestBackorders:
+    """The fewest expected backorders found so far at each number of spares
+    at the depot and above the bases' least stocks, over the restricted
+    curves of the `depot_stocks` in turn."""
+
+    def __init__(self, depot_stocks: range) -> None:
+        self.lowest = depot_stocks.start
+        self.found = np.full(len(depot_stocks), math.inf)
+
+    def add(self, depot_stock: int, backorders: np.ndarray) -> bool:
+        """Whether the curve has fewer than those before it anywhere."""
+        found = self.found[depot_stock - self.lowest :]
+        fewer = bool((backorders < found).any())
+        np.minimum(found, backorders, out=found)
+        return fewer
+
+    def settled(self, depot_stock: int, at_least: np.ndarray) -> bool:
+        """Whether no curve from `depot_stock` on has fewer anywhere, where
+        none has fewer than `at_least` with k = 0, 1, ... spares at the bases
+        (`_least_backorders`): of all of them the one at `depot_stock` leaves
+        the most spares for the bases, and of equal rows the first is kept."""
+        found = self.found[depot_stock - self.lowest :]
+        return bool((at_least[: len(found)] >= found).all())
+
+
 def restricted_curves(
     params: DepotMultiBaseSingleLRUInput,
     *,
@@ -786,14 +812,79 @@ def restricted_curves(
 
 
 def _restricted_curves(
-    params: DepotMultiBaseSingleLRUInput, least: Mapping[str, int], *, raised_precision: bool
+    params: DepotMultiBaseSingleLRUInput, least: Mapping[str, int], *, raised_precision: bool, all_of_them: bool = True
 ) -> Iterator[Curve]:
+    """`restricted_curves`' computation, or without `all_of_them` in doubles
+    only the curves up to the depot stock from which none can have a row
+    that `_least_at_each_stock` keeps (`FewestBackorders`)."""
     check_computable(params, raised_precision=raised_precision)
     depot = _depot_backorders(params, least[DEPOT], raised_precision=raised_precision)
     depot_stocks = range(least[DEPOT], least[DEPOT] + max_total_stock(params) + 1)
-    tables = _base_backorders(params, depot, depot_stocks, raised_precision=raised_precision, least_stocks=least)
+    to_the_end = all_of_them or raised_precision
+    tables = chain.from_iterable(
+        _base_backorders(params, depot, ahead, raised_precision=raised_precision, least_stocks=least)
+        for ahead in ([depot_stocks] if to_the_end else _doubling_runs(depot_stocks, _first_run(params, depot_stocks)))
+    )
+    fewest = FewestBackorders(depot_stocks)
+    at_least = None
     for depot_stock, own in zip(depot_stocks, tables, strict=True):
-        yield _fixed_depot_curve(params, depot, depot_stock, own, least)
+        curve = _fixed_depot_curve(params, depot, depot_stock, own, least)
+        yield curve
+        # while a curve has fewer backorders somewhere, the next one most likely has too
+        if to_the_end or fewest.add(depot_stock, curve["expected_backorders"]) or depot_stock == depot_stocks[-1]:
+            continue
+        if at_least is None:
+            at_least = _least_backorders(params, depot, least)
+        if fewest.settled(depot_stock + 1, at_least):
+            return
+
+
+def _doubling_runs(passes: Sequence, first: int) -> Iterator[Sequence]:
+    """A loop's `passes` in runs whose tables are computed together, where
+    the loop may end early: `first` of them, and then each run twice as long
+    as the one before, so that there are few runs however long the loop."""
+    while passes:
+        yield passes[:first]
+        passes, first = passes[first:], 2 * first
+
+
+def _first_run(params: DepotMultiBaseSingleLRUInput, depot_stocks: range) -> int:
+    """The depot stocks up to three standard deviations above the depot's
+    mean, where few units wait there and most loops have ended, and a few more."""
+    mean = pipeline_means(params)[DEPOT]
+    enough = math.ceil(min(mean + 3 * math.sqrt(mean), depot_stocks.stop))
+    return max(enough - depot_stocks.start, 0) + 8
+
+
+# the rounding allowed for between two sums of backorders, as a share of them: far more than a table's own, which
+# grows with how many levels its sums take, some standard deviations of its pipeline
+BACKORDER_ROUNDING = 1e-9
+
+
+def _least_backorders(
+    params: DepotMultiBaseSingleLRUInput, depot: tuple[np.ndarray, np.ndarray], least: Mapping[str, int]
+) -> np.ndarray:
+    """At most the expected backorders of every restricted curve with k =
+    0..s^max spares above the bases' `least` stocks, less what rounding can
+    make of them: Model 2's allocation over Poisson pipelines that wait for
+    the depot as with its fewest backorders. A pipeline with a larger mean
+    has no fewer backorders at any stock, nor has a negative binomial one
+    with the same mean, a Poisson whose mean varies."""
+    time = params.transport_time_depot_to_base + depot[0].min() / depot_arrival_rate(params)
+    spares = max_total_stock(params)
+    starts = [least[base.base_name] for base in params.bases]
+    pipelines = [
+        (base.arrival_rate * time, 0.0, start + spares + 1) for base, start in zip(params.bases, starts, strict=True)
+    ]
+    (tables,) = grouped_backorders([pipelines])
+    allocation = marginal_allocation(
+        [1.0] * len(starts),
+        [table.r[start:] for table, start in zip(tables, starts, strict=True)],
+        [table.ebo[start:] for table, start in zip(tables, starts, strict=True)],
+        float(max(spares, 1)),
+    )
+    rounding = BACKORDER_ROUNDING * (1 + math.sqrt(max(pipeline_means(params).values())))
+    return allocation.expected_backorders[: spares + 1] * max(0.0, 1 - rounding)
 
 
 def efficient_curve(restricted: Iterable[pd.DataFrame]) -> pd.DataFrame:
@@ -902,7 +993,8 @@ def analytic_efficient_curve(
     raised_precision: bool = False,
     least_stocks: Mapping[str, int] | None = None,
 ) -> pd.DataFrame:
-    """`efficient_curve(restricted_curves(params))`, computed on arrays, at
+    """`efficient_curve(restricted_curves(params))`, computed on arrays, in
+    doubles without the depot stocks that can give no row of it, at
     raised precision if asked, with `availability` when `number_of_systems` is given: the
     expected share of the whole fleet that is up (`systems_down`);
     `ValueError` before anything is computed if the input cannot be
@@ -913,7 +1005,9 @@ def analytic_efficient_curve(
     its costs and `cost_cap` count too."""
     check_computable(params, raised_precision=raised_precision)
     params, least, start_cost = after_start(params, pipeline_start(params, least_stocks))
-    table = _with_boundary(_least_at_each_stock(_restricted_curves(params, least, raised_precision=raised_precision)))
+    table = _with_boundary(
+        _least_at_each_stock(_restricted_curves(params, least, raised_precision=raised_precision, all_of_them=False))
+    )
     if params.number_of_systems is not None:
         table = insert_availability(table, _fleet(params, table, raised_precision=raised_precision)["availability"])
     return pay_for_start(table, start_cost)

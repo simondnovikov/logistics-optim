@@ -176,6 +176,7 @@ def model_3(p: BaseModel) -> list[Variant]:
     apart = [Base(base_name=f"b{i}", arrival_rate=p.bases[0].arrival_rate * share) for i, share in enumerate([5.0, 0.1, 0.005])]
     return [
         ("example", p, False),
+        # its loop over the depot stocks runs to the end, as at 30 bases, where the example's stops early
         ("12 bases, metric", p.model_copy(update={"bases": bases(12), "cost_cap": p.cost_cap / 3, "approximation": "metric"}), False),
         ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap / 5}), False),
         # pipelines of very different reach, whose tables are computed together
