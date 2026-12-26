@@ -8,12 +8,12 @@ import pandas as pd
 import pytest
 
 from logistics_optim import tails
-from logistics_optim.models.single_base_single_lru import (
-    SingleBaseSingleLRUInput,
+from logistics_optim.models.single_site_single_lru import (
+    SingleSiteSingleLRUInput,
     default_max_stock_level,
 )
-from logistics_optim.models.single_base_single_lru import compute as model_1_compute
-from logistics_optim.models.single_base_single_lru.compute import (
+from logistics_optim.models.single_site_single_lru import compute as model_1_compute
+from logistics_optim.models.single_site_single_lru.compute import (
     backorder_table,
     backorder_tables,
     tables_work,
@@ -211,8 +211,8 @@ def test_levels_read_counts_every_level_whose_probability_is_evaluated(monkeypat
     assert sum(read) <= poisson_levels_read(mean, start, stop)
 
 
-def model_1(name: str, rate: float, time: float, cost: float, top: int, fleet: int | None = None) -> SingleBaseSingleLRUInput:
-    return SingleBaseSingleLRUInput(
+def model_1(name: str, rate: float, time: float, cost: float, top: int, fleet: int | None = None) -> SingleSiteSingleLRUInput:
+    return SingleSiteSingleLRUInput(
         item_name=name, demand_rate=rate, repair_turnaround_time=time, unit_price=cost, max_stock_level=top,
         number_of_systems=fleet,
     )

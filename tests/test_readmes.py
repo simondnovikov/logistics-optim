@@ -98,11 +98,11 @@ def test_every_plot_has_a_heading_under_plots_and_the_checks_under_range(name):
 
 def test_a_function_without_a_heading_is_found(monkeypatch):
     # the check above reads __all__, so a new export without a heading fails it
-    module = _module("single_base_single_lru")
+    module = _module("single_site_single_lru")
     monkeypatch.setattr(module, "__all__", [*module.__all__, "no_such_heading"], raising=True)
     monkeypatch.setattr(module, "no_such_heading", lambda: None, raising=False)
     with pytest.raises(AssertionError, match="no_such_heading"):
-        test_every_exported_function_has_a_heading("single_base_single_lru")
+        test_every_exported_function_has_a_heading("single_site_single_lru")
 
 
 # an inline link or image, `[text](target)`, or a reference definition, `[label]: target`

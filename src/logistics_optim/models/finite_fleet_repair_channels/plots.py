@@ -6,18 +6,18 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.figure import Figure
 
-from ..single_base_single_lru.plots import (
+from ..single_site_single_lru.plots import (
     plot_efficient_curve,  # noqa: F401 - re-exported, generic over table shape
 )
 
 
 def plot_designs(table: pd.DataFrame) -> Figure:
-    """Spares, base channels and depot channels of each efficient design vs.
+    """Spares, site channels and depot channels of each efficient design vs.
     its cost: how the budget is split between stock and repair capacity."""
     fig, ax = plt.subplots()
     for column, label in [
         ("stock_level", "Spares, y"),
-        ("base_channels", "Base repair channels, c_B"),
+        ("site_channels", "Site repair channels, c_B"),
         ("depot_channels", "Depot repair channels, c_D"),
     ]:
         ax.step(table["cumulative_cost"], table[column], where="post", label=label)

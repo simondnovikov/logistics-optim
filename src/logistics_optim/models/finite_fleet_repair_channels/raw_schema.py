@@ -19,16 +19,16 @@ from logistics_optim.checks import Check
 from logistics_optim.input_paths import check_input_paths, complete_path
 from logistics_optim.units import TimeUnit, days
 
-from ..single_base_single_lru.compute import default_max_stock_level
-from ..single_base_single_lru.raw_schema import (
+from ..single_site_single_lru.compute import default_max_stock_level
+from ..single_site_single_lru.raw_schema import (
     MTBR_CALENDAR_TIME_DESCRIPTION,
     MTBR_HOURS_DESCRIPTION,
     REMOVALS_PER_1000_HOURS_DESCRIPTION,
-    SingleBaseSingleLRURawInput,
+    SingleSiteSingleLRURawInput,
     demand_rate_columns,
     demand_rate_from_path,
 )
-from ..single_base_single_lru.schema import REMOVALS_COUNTED
+from ..single_site_single_lru.schema import REMOVALS_COUNTED
 from .schema import CHANNEL_TIME_DESCRIPTION, FiniteFleetRepairChannelsInput
 
 
@@ -40,7 +40,7 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = SingleBaseSingleLRURawInput.INPUT_PATHS
+    INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = SingleSiteSingleLRURawInput.INPUT_PATHS
 
     item_name: str = Field(default="item", description="Label used in output tables and plots.")
     number_of_systems: int = Field(
@@ -66,21 +66,21 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         default=None, gt=0, description=REMOVALS_PER_1000_HOURS_DESCRIPTION
     )
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
-    share_to_base_repair: float = Field(
+    share_to_site_repair: float = Field(
         ge=0,
         le=1,
-        description="Share of removed LRUs sent to the base workshop; the rest go straight to the depot.",
+        description="Share of removed LRUs sent to the site workshop; the rest go straight to the depot.",
     )
-    share_base_repair_to_depot: float = Field(
-        ge=0, le=1, description="Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot."
+    share_site_repair_to_depot: float = Field(
+        ge=0, le=1, description="Share of the LRUs sent to the site workshop that it cannot fix and sends on to the depot."
     )
-    base_mean_repair_time: float = Field(
+    site_mean_repair_time: float = Field(
         gt=0,
         description=(
-            f"Mean time of one LRU in one base repair channel, {CHANNEL_TIME_DESCRIPTION}. In base_mean_repair_time_unit."
+            f"Mean time of one LRU in one site repair channel, {CHANNEL_TIME_DESCRIPTION}. In site_mean_repair_time_unit."
         ),
     )
-    base_mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of base_mean_repair_time.")
+    site_mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of site_mean_repair_time.")
     depot_mean_repair_time: float = Field(
         gt=0,
         description=(
@@ -90,15 +90,15 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
     )
     depot_mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of depot_mean_repair_time.")
     unit_price: float = Field(gt=0, description="Price of one spare LRU.")
-    base_channel_cost: float = Field(gt=0, description="Cost per repair channel at the base, in unit_price's currency.")
+    site_channel_cost: float = Field(gt=0, description="Cost per repair channel at the site, in unit_price's currency.")
     depot_channel_cost: float = Field(
         gt=0, description="Cost per repair channel at the depot, in unit_price's currency."
     )
     max_stock_level: int | None = Field(
         default=None, ge=0, description="Most spares a design may hold; if omitted, set from the repair pipeline."
     )
-    max_base_channels: int | None = Field(
-        default=None, gt=0, description="Most base repair channels a design may have; if omitted, set from the base's load."
+    max_site_channels: int | None = Field(
+        default=None, gt=0, description="Most site repair channels a design may have; if omitted, set from the site's load."
     )
     max_depot_channels: int | None = Field(
         default=None,
@@ -111,7 +111,7 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         check_input_paths(self)
         return self
 
-    def as_model_1(self) -> SingleBaseSingleLRURawInput:
+    def as_model_1(self) -> SingleSiteSingleLRURawInput:
         """The demand-rate columns as Model 1's raw input (`demand_rate_columns`)."""
         return demand_rate_columns(self, self.item_name)
 
@@ -124,13 +124,13 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         bounds = default_bounds(self)
         explained = {
             "max_stock_level": f"Model 1's horizon on the repair pipeline with every system operating and a free "
-            f"channel for every LRU ({loads['base'] + loads['depot']:.6g})",
-            "max_base_channels": f"Model 1's horizon on the base's load, the LRUs in base repair under the same "
-            f"assumptions ({loads['base']:.6g}), at most number_of_systems + max_stock_level",
+            f"channel for every LRU ({loads['site'] + loads['depot']:.6g})",
+            "max_site_channels": f"Model 1's horizon on the site's load, the LRUs in site repair under the same "
+            f"assumptions ({loads['site']:.6g}), at most number_of_systems + max_stock_level",
             "max_depot_channels": f"Model 1's horizon on the depot's load ({loads['depot']:.6g}), at most "
             "number_of_systems + max_stock_level",
         }
-        for name, workshop in (("max_base_channels", "base"), ("max_depot_channels", "depot")):
+        for name, workshop in (("max_site_channels", "site"), ("max_depot_channels", "depot")):
             if not reaches(self)[workshop]:
                 explained[name] = f"no removed LRU reaches the {workshop}, so its channels change nothing"
             elif math.isinf(loads[workshop]):
@@ -182,18 +182,18 @@ def demand_rate_per_system(raw: FiniteFleetRepairChannelsRawInput) -> float:
 
 def reaches(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, bool]:
     """Whether any removed LRU is routed to each workshop."""
-    alpha, beta = raw.share_to_base_repair, raw.share_base_repair_to_depot
-    return {"base": alpha > 0, "depot": 1 - alpha + alpha * beta > 0}
+    alpha, beta = raw.share_to_site_repair, raw.share_site_repair_to_depot
+    return {"site": alpha > 0, "depot": 1 - alpha + alpha * beta > 0}
 
 
 def repair_loads(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, float]:
     """The mean number of LRUs in repair at each workshop with every system
     operating and a channel free for every LRU: the fleet's demand rate
     times the share routed there times the repair time."""
-    alpha, beta = raw.share_to_base_repair, raw.share_base_repair_to_depot
+    alpha, beta = raw.share_to_site_repair, raw.share_site_repair_to_depot
     fleet_rate = demand_rate_per_system(raw) * raw.number_of_systems
     return {
-        "base": fleet_rate * alpha * _days(raw, "base_mean_repair_time"),
+        "site": fleet_rate * alpha * _days(raw, "site_mean_repair_time"),
         "depot": fleet_rate * (1 - alpha + alpha * beta) * _days(raw, "depot_mean_repair_time"),
     }
 
@@ -206,14 +206,14 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
     doubles); 1 channel for a workshop no LRU is routed to. `ValueError` if
     `max_stock_level` is left out and the pipeline is not finite."""
     loads = repair_loads(raw)
-    if raw.max_stock_level is None and not math.isfinite(loads["base"] + loads["depot"]):
+    if raw.max_stock_level is None and not math.isfinite(loads["site"] + loads["depot"]):
         raise ValueError(
             f"{raw.item_name}: the demand rate times the repair times is not a finite number once converted to a "
             "common time unit, so max_stock_level cannot be set from it; give it"
         )
     stock = raw.max_stock_level
     if stock is None:
-        stock = default_max_stock_level(loads["base"] + loads["depot"])
+        stock = default_max_stock_level(loads["site"] + loads["depot"])
     ceiling = raw.number_of_systems + stock
 
     def channels(given: int | None, workshop: str) -> int:
@@ -227,7 +227,7 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
 
     return {
         "max_stock_level": stock,
-        "max_base_channels": channels(raw.max_base_channels, "base"),
+        "max_site_channels": channels(raw.max_site_channels, "site"),
         "max_depot_channels": channels(raw.max_depot_channels, "depot"),
     }
 
@@ -239,12 +239,12 @@ def resolve(raw: FiniteFleetRepairChannelsRawInput) -> FiniteFleetRepairChannels
         item_name=raw.item_name,
         number_of_systems=raw.number_of_systems,
         demand_rate_per_system=demand_rate_per_system(raw),
-        share_to_base_repair=raw.share_to_base_repair,
-        share_base_repair_to_depot=raw.share_base_repair_to_depot,
-        base_mean_repair_time=_days(raw, "base_mean_repair_time"),
+        share_to_site_repair=raw.share_to_site_repair,
+        share_site_repair_to_depot=raw.share_site_repair_to_depot,
+        site_mean_repair_time=_days(raw, "site_mean_repair_time"),
         depot_mean_repair_time=_days(raw, "depot_mean_repair_time"),
         unit_price=raw.unit_price,
-        base_channel_cost=raw.base_channel_cost,
+        site_channel_cost=raw.site_channel_cost,
         depot_channel_cost=raw.depot_channel_cost,
         **default_bounds(raw),
     )

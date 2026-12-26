@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from raw_examples import RAW_EXAMPLES
 
 from logistics_optim.eligibility import check_eligibility, read_frames
-from logistics_optim.models.single_base_single_lru import SingleBaseSingleLRURawInput
+from logistics_optim.models.single_site_single_lru import SingleSiteSingleLRURawInput
 from logistics_optim.registry import get_model, list_models
 from logistics_optim.tabular import (
     RETIRED_COLUMNS,
@@ -17,8 +17,8 @@ from logistics_optim.tabular import (
     TabularInputError,
 )
 
-MODEL_1 = get_model("single_base_single_lru").tabular
-MODEL_2 = get_model("single_base_multi_lru").tabular
+MODEL_1 = get_model("single_site_single_lru").tabular
+MODEL_2 = get_model("single_site_multi_lru").tabular
 
 
 def problems(layout, frames) -> list[tuple]:
@@ -39,9 +39,9 @@ def test_raw_to_frames_and_back_is_the_identity(spec):
 
 # the columns of the existing quantity, by sheet, after which the example's rows are filled
 EXISTING_QUANTITY = {
-    "single_base_multi_lru": {"items": "existing_quantity"},
-    "depot_multi_base_multi_lru": {"items": "depot_existing_quantity"},
-    "depot_multi_base_multi_lru_multi_sru": {"items": "depot_existing_quantity", "srus": "existing_quantity"},
+    "single_site_multi_lru": {"items": "existing_quantity"},
+    "depot_multi_site_multi_lru": {"items": "depot_existing_quantity"},
+    "depot_multi_site_multi_lru_multi_sru": {"items": "depot_existing_quantity", "srus": "existing_quantity"},
 }
 
 
@@ -52,11 +52,11 @@ def test_the_existing_quantity_goes_to_frames_and_back(name):
     for sheet, column in EXISTING_QUANTITY[name].items():
         assert (frames[sheet][column] == 0).all()
         frames[sheet][column] = range(1, len(frames[sheet]) + 1)
-    if "base_stocks" in frames:
-        assert frames["base_stocks"].empty
-        pairs = [(item, base) for item in frames["items"]["item_name"] for base in frames["bases"]["base_name"]]
-        frames["base_stocks"] = pd.DataFrame(
-            [{"item_name": item, "base_name": base, "existing_quantity": k} for k, (item, base) in enumerate(pairs)]
+    if "site_stocks" in frames:
+        assert frames["site_stocks"].empty
+        pairs = [(item, site) for item in frames["items"]["item_name"] for site in frames["sites"]["site_name"]]
+        frames["site_stocks"] = pd.DataFrame(
+            [{"item_name": item, "site_name": site, "existing_quantity": k} for k, (item, site) in enumerate(pairs)]
         )
 
     raw = spec.tabular.from_frames(frames)
@@ -72,7 +72,7 @@ def test_the_existing_quantity_goes_to_frames_and_back(name):
 
 
 def test_sheets_are_one_row_per_list_element_plus_one_row_of_scalars():
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
     assert list(frames) == ["items", "settings"]
     assert len(frames["items"]) == 3
     assert frames["settings"].to_dict("records") == [{"cost_cap": 500_000.0, "number_of_systems": 40}]
@@ -108,7 +108,7 @@ def test_filled_template_converts_with_spreadsheet_quirks():
 
 
 def test_field_errors_name_sheet_row_and_column():
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
     frames["items"].loc[1, "unit_price"] = -5.0
     frames["items"].loc[2, "repair_turnaround_time_unit"] = "fortnight"
     frames["settings"].loc[0, "cost_cap"] = 0.0
@@ -120,7 +120,7 @@ def test_field_errors_name_sheet_row_and_column():
 
 
 def test_input_path_errors_name_the_row_and_keep_its_position_past_blank_rows():
-    items = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])["items"]
+    items = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])["items"]
     blank = pd.DataFrame([{}], columns=items.columns)
     items = pd.concat([items.iloc[:1], blank, items.iloc[1:]], ignore_index=True)
     items.loc[2, "mtbr_hours"] = None
@@ -139,7 +139,7 @@ def test_input_path_errors_name_the_row_and_keep_its_position_past_blank_rows():
 
 
 def test_wrong_row_count_is_reported_instead_of_validating():
-    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_site_single_lru"])["items"]
 
     assert problems(MODEL_1, {"items": pd.concat([frame, frame])}) == [("items", None, None)]
     assert problems(MODEL_2, {"items": frame}) == [("items", None, None)]
@@ -147,7 +147,7 @@ def test_wrong_row_count_is_reported_instead_of_validating():
 
 
 def test_unknown_column_is_reported_together_with_invalid_values():
-    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_site_single_lru"])["items"]
     frame = frame.rename(columns={"item_name": "notes"})
     frame.loc[0, "unit_price"] = -1.0
 
@@ -155,7 +155,7 @@ def test_unknown_column_is_reported_together_with_invalid_values():
 
 
 def test_scalar_sheet_problem_keeps_its_position_past_a_blank_row():
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
     blank = pd.DataFrame([{}], columns=frames["settings"].columns)
     frames["settings"] = pd.concat([blank, frames["settings"]], ignore_index=True)
     frames["settings"].loc[1, "cost_cap"] = 0.0
@@ -164,7 +164,7 @@ def test_scalar_sheet_problem_keeps_its_position_past_a_blank_row():
 
 
 def test_sheet_and_column_names_match_ignoring_case_and_spaces():
-    raw = RAW_EXAMPLES["single_base_multi_lru"]
+    raw = RAW_EXAMPLES["single_site_multi_lru"]
     frames = MODEL_2.to_frames(raw)
     renamed = {
         " Items": frames["items"].rename(columns={"unit_price": "Unit_Price ", "item_name": " ITEM_NAME"}),
@@ -177,7 +177,7 @@ def test_sheet_and_column_names_match_ignoring_case_and_spaces():
 
 @pytest.mark.parametrize(("cell", "name"), [(4711, "4711"), (4711.0, "4711"), (47.5, "47.5"), (True, "True")])
 def test_item_name_typed_as_a_number_is_read_as_text(cell, name):
-    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"].astype({"item_name": object})
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_site_single_lru"])["items"].astype({"item_name": object})
     frame.loc[0, "item_name"] = cell
 
     assert MODEL_1.from_frames({"items": frame}).item_name == name
@@ -186,14 +186,14 @@ def test_item_name_typed_as_a_number_is_read_as_text(cell, name):
 @pytest.mark.parametrize("cell", [float("inf"), "Infinity", "inf", "-inf", "nan"])
 @pytest.mark.parametrize("column", ["demand_rate", "unit_price", "repair_turnaround_time"])
 def test_non_finite_numbers_are_rejected(cell, column):
-    frame = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])["items"].astype({column: object})
+    frame = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])["items"].astype({column: object})
     frame.loc[2, column] = cell
 
     assert problems(MODEL_2, {"items": frame}) == [("items", 2, column)]
 
 
 def test_items_sharing_a_name_are_rejected_on_the_items_sheet():
-    frame = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])["items"]
+    frame = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])["items"]
     frame.loc[[0, 2], "item_name"] = None
 
     with pytest.raises(TabularInputError) as error:
@@ -205,7 +205,7 @@ def test_items_sharing_a_name_are_rejected_on_the_items_sheet():
 
 
 def test_two_columns_with_the_same_name_are_a_problem_not_a_choice():
-    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_site_single_lru"])["items"]
     frame["Unit_Price "] = 1.0
     frame["My Notes"] = "x"
     frame["my notes "] = "y"
@@ -220,7 +220,7 @@ def test_two_columns_with_the_same_name_are_a_problem_not_a_choice():
 
 
 def test_nothing_is_validated_from_a_column_that_occurs_twice():
-    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_base_single_lru"])["items"]
+    frame = MODEL_1.to_frames(RAW_EXAMPLES["single_site_single_lru"])["items"]
     frame["Unit_Price "] = frame["unit_price"]
     frame["unit_price"] = -5.0
 
@@ -231,7 +231,7 @@ def test_nothing_is_validated_from_a_column_that_occurs_twice():
 
 
 def test_two_sheets_with_the_same_name_are_a_problem_not_a_choice():
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
 
     with pytest.raises(TabularInputError) as error:
         MODEL_2.from_frames(frames | {" Items": frames["items"].iloc[:0], "Notes": frames["items"], "notes": frames["items"]})
@@ -242,7 +242,7 @@ def test_two_sheets_with_the_same_name_are_a_problem_not_a_choice():
 @pytest.mark.parametrize("column", ["Unit_Price ", "my notes"])
 @pytest.mark.parametrize("odd_copy_first", [True, False])
 def test_a_repeated_sheet_is_reported_alone_whatever_its_copies_hold(column, odd_copy_first):
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
     odd = frames["items"].assign(**{column: 1.0})
     first, second = (odd, frames["items"]) if odd_copy_first else (frames["items"], odd)
 
@@ -253,7 +253,7 @@ def test_a_repeated_sheet_is_reported_alone_whatever_its_copies_hold(column, odd
 
 
 def test_a_sheet_name_occurring_three_times_is_reported_once():
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
 
     with pytest.raises(TabularInputError) as error:
         MODEL_2.from_frames(frames | {"ITEMS": frames["items"], "Items ": frames["items"]})
@@ -262,14 +262,14 @@ def test_a_sheet_name_occurring_three_times_is_reported_once():
 
 
 def test_single_row_sheet_cannot_supply_a_row_sheet_through_a_column():
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
     frames["settings"]["items"] = "anything"
 
     assert problems(MODEL_2, frames) == [("settings", None, "items")]
 
 
 def test_non_finite_number_is_rejected_on_the_single_row_sheet():
-    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
+    frames = MODEL_2.to_frames(RAW_EXAMPLES["single_site_multi_lru"])
     frames["settings"] = frames["settings"].astype({"cost_cap": object})
     frames["settings"].loc[0, "cost_cap"] = "Infinity"
 
@@ -284,7 +284,7 @@ PATH_VALUES = {
     "mtbr_calendar_time": 20.0,
     "removals_per_1000_hours": 8.0,
 }
-DEMAND_RATE_PATHS = SingleBaseSingleLRURawInput.INPUT_PATHS["demand_rate"].values()
+DEMAND_RATE_PATHS = SingleSiteSingleLRURawInput.INPUT_PATHS["demand_rate"].values()
 
 
 @pytest.mark.parametrize(
@@ -343,9 +343,9 @@ def test_column_docs_cover_every_template_column(spec):
             for column in {field for fields in ways.values() for field in fields if "." not in field}:
                 expected[column] = f"{target}: " + ", ".join(way for way, fields in ways.items() if column in fields)
         assert path_of == expected
-        if model.INPUT_PATHS != SingleBaseSingleLRURawInput.INPUT_PATHS:
+        if model.INPUT_PATHS != SingleSiteSingleLRURawInput.INPUT_PATHS:
             continue
-        if spec.name == "depot_single_base_multi_lru_flying_program":
+        if spec.name == "depot_single_site_multi_lru_operating_program":
             assert path_of == {
                 "mtbr_hours": "removals_per_operating_hour: mtbr",
                 "removals_per_1000_hours": "removals_per_operating_hour: removal_rate",
@@ -396,8 +396,8 @@ def test_descriptions_say_removal_and_demand_and_what_a_demand_figure_counts(spe
             assert "A mean time between failures (MTBF) is another figure" in text, where
 
 
-# every column that versions 0.31.0 and 0.32.0 renamed: (sheet, old, new), a renamed sheet under its new
-# name
+# every column that versions 0.31.0, 0.32.0 and 0.33.0 renamed: (sheet, old, new), a renamed sheet under its new
+# name, and a column renamed twice under both old ones with today's
 RENAMED = [
     # version 0.31.0
     ("items", "unit_cost", "unit_price"),
@@ -405,12 +405,12 @@ RENAMED = [
     ("items", "utilization_time_unit", "operating_hours_time_unit"),
     ("items", "stock_on_hand", "existing_quantity"),
     ("items", "depot_stock_on_hand", "depot_existing_quantity"),
-    ("bases", "unit_cost", "unit_price"),
-    ("bases", "utilization_per_system", "operating_hours_per_system"),
-    ("bases", "utilization_time_unit", "operating_hours_time_unit"),
+    ("sites", "unit_cost", "unit_price"),
+    ("sites", "utilization_per_system", "operating_hours_per_system"),
+    ("sites", "utilization_time_unit", "operating_hours_time_unit"),
     ("srus", "unit_cost", "unit_price"),
     ("srus", "stock_on_hand", "existing_quantity"),
-    ("base_stocks", "stock_on_hand", "existing_quantity"),
+    ("site_stocks", "stock_on_hand", "existing_quantity"),
     ("settings", "depot_unit_cost", "depot_unit_price"),
     ("product_variants", "subtype_name", "product_variant_name"),
     ("product_variants", "utilization_per_system", "operating_hours_per_system"),
@@ -425,34 +425,57 @@ RENAMED = [
     ("items", "mean_repair_time_unit", "repair_turnaround_time_sru_in_stock_unit"),
     ("srus", "mean_repair_time", "repair_turnaround_time"),
     ("srus", "mean_repair_time_unit", "repair_turnaround_time_unit"),
-    ("items", "base_repair_time", "base_repair_turnaround_time"),
-    ("items", "base_repair_time_unit", "base_repair_turnaround_time_unit"),
+    ("items", "base_repair_time", "site_repair_turnaround_time"),
+    ("items", "base_repair_time_unit", "site_repair_turnaround_time_unit"),
     ("items", "depot_repair_time", "depot_repair_and_transit_time"),
     ("items", "depot_repair_time_unit", "depot_repair_and_transit_time_unit"),
     ("items", "order_and_ship_time", "order_and_shipping_time"),
     ("items", "order_and_ship_time_unit", "order_and_shipping_time_unit"),
-    ("settings", "transport_time_base_to_depot", "transit_time_base_to_depot"),
-    ("settings", "transport_time_base_to_depot_unit", "transit_time_base_to_depot_unit"),
-    ("settings", "transport_time_depot_to_base", "transit_time_depot_to_base"),
-    ("settings", "transport_time_depot_to_base_unit", "transit_time_depot_to_base_unit"),
+    ("settings", "transport_time_base_to_depot", "transit_time_site_to_depot"),
+    ("settings", "transport_time_base_to_depot_unit", "transit_time_site_to_depot_unit"),
+    ("settings", "transport_time_depot_to_base", "transit_time_depot_to_site"),
+    ("settings", "transport_time_depot_to_base_unit", "transit_time_depot_to_site_unit"),
     ("settings", "lateral_supply_time", "lateral_transit_time"),
     ("settings", "lateral_supply_time_unit", "lateral_transit_time_unit"),
     ("items", "arrival_rate", "demand_rate"),
     ("items", "arrival_rate_time_unit", "demand_rate_time_unit"),
-    ("bases", "arrival_rate", "demand_rate"),
-    ("bases", "arrival_rate_time_unit", "demand_rate_time_unit"),
+    ("sites", "arrival_rate", "demand_rate"),
+    ("sites", "arrival_rate_time_unit", "demand_rate_time_unit"),
     ("srus", "arrival_rate", "demand_rate"),
     ("srus", "arrival_rate_time_unit", "demand_rate_time_unit"),
     ("demand_rates", "arrival_rate", "demand_rate"),
     ("demand_rates", "arrival_rate_time_unit", "demand_rate_time_unit"),
     ("srus", "share_of_lru_failures", "share_of_lru_removals"),
     ("items", "nrts_share", "depot_repair_share"),
+    # version 0.33.0
+    ("sites", "base_name", "site_name"),
+    ("demand_rates", "base_name", "site_name"),
+    ("site_stocks", "base_name", "site_name"),
+    ("settings", "transit_time_base_to_depot", "transit_time_site_to_depot"),
+    ("settings", "transit_time_base_to_depot_unit", "transit_time_site_to_depot_unit"),
+    ("settings", "transit_time_depot_to_base", "transit_time_depot_to_site"),
+    ("settings", "transit_time_depot_to_base_unit", "transit_time_depot_to_site_unit"),
+    ("items", "base_repair_turnaround_time", "site_repair_turnaround_time"),
+    ("items", "base_repair_turnaround_time_unit", "site_repair_turnaround_time_unit"),
+    ("items", "base_mean_repair_time", "site_mean_repair_time"),
+    ("items", "base_mean_repair_time_unit", "site_mean_repair_time_unit"),
+    ("items", "max_base_channels", "max_site_channels"),
+    ("items", "base_channel_cost", "site_channel_cost"),
+    ("items", "share_to_base_repair", "share_to_site_repair"),
+    ("items", "share_base_repair_to_depot", "share_site_repair_to_depot"),
 ]
 RENAMED_SHEETS = [
-    ("single_base_multi_lru_aircraft_availability", "subtypes", "product_variants"),
-    ("depot_single_base_multi_lru_flying_program", "flying_program", "operating_program"),
-    ("depot_multi_base_multi_lru", "arrivals", "demand_rates"),
-    ("depot_multi_base_multi_lru_multi_sru", "arrivals", "demand_rates"),
+    ("single_site_multi_lru_aircraft_availability", "subtypes", "product_variants"),
+    ("depot_single_site_multi_lru_operating_program", "flying_program", "operating_program"),
+    ("depot_multi_site_multi_lru", "arrivals", "demand_rates"),
+    ("depot_multi_site_multi_lru_multi_sru", "arrivals", "demand_rates"),
+    ("depot_multi_site_single_lru", "bases", "sites"),
+    ("depot_multi_site_single_lru_lateral", "bases", "sites"),
+    ("depot_multi_site_single_lru_multi_sru", "bases", "sites"),
+    ("depot_multi_site_multi_lru", "bases", "sites"),
+    ("depot_multi_site_multi_lru_multi_sru", "bases", "sites"),
+    ("depot_multi_site_multi_lru", "base_stocks", "site_stocks"),
+    ("depot_multi_site_multi_lru_multi_sru", "base_stocks", "site_stocks"),
 ]
 # each with every model that reads the new name on that sheet
 RETIRED_ON = [
@@ -466,9 +489,9 @@ RETIRED_ON = [
 def filled_frames(name: str) -> dict[str, pd.DataFrame]:
     """The model's example, with a row on the sheets it leaves empty."""
     frames = get_model(name).tabular.to_frames(RAW_EXAMPLES[name])
-    if "base_stocks" in frames:
-        item, base = frames["items"].loc[0, "item_name"], frames["bases"].loc[0, "base_name"]
-        frames["base_stocks"] = pd.DataFrame([{"item_name": item, "base_name": base, "existing_quantity": 1}])
+    if "site_stocks" in frames:
+        item, site = frames["items"].loc[0, "item_name"], frames["sites"].loc[0, "site_name"]
+        frames["site_stocks"] = pd.DataFrame([{"item_name": item, "site_name": site, "existing_quantity": 1}])
     return frames
 
 
@@ -492,12 +515,47 @@ def test_the_retired_names_are_those_renamed_and_every_one_has_a_model():
     assert recorded == {(name, old, new) for sheet, old, new in RENAMED for name in (sheet, old_sheet.get(sheet, sheet))}
 
 
+def test_no_retired_name_leads_to_one_that_is_itself_retired():
+    assert not set(RETIRED_SHEETS.values()) & set(RETIRED_SHEETS)
+    for columns in RETIRED_COLUMNS.values():
+        assert not set(columns.values()) & set(columns)
+    assert not set(RETIRED_WITH_SRUS.values()) & set(RETIRED_COLUMNS["items"])
+
+
+@pytest.mark.parametrize(
+    ("name", "sheet", "old", "new"),
+    [
+        *(
+            ("depot_multi_site_single_lru", "settings", f"{old}{unit}", f"{new}{unit}")
+            for old, new in [
+                ("transport_time_base_to_depot", "transit_time_site_to_depot"),
+                ("transport_time_depot_to_base", "transit_time_depot_to_site"),
+            ]
+            for unit in ("", "_unit")
+        ),
+        *(
+            ("depot_single_site_multi_lru_operating_program", "items", f"base_repair_time{unit}", f"site_repair_turnaround_time{unit}")
+            for unit in ("", "_unit")
+        ),
+        ("depot_multi_site_single_lru", "bases", "unit_cost", "unit_price"),
+        ("depot_multi_site_multi_lru", "arrivals", "base_name", "site_name"),
+    ],
+)
+def test_a_name_from_before_the_last_one_leads_to_todays(name, sheet, old, new):
+    frames = filled_frames(name)
+    frames[sheet] = frames.get(sheet, pd.DataFrame(index=[0])).assign(**{old: 1})
+
+    told = [p.message for p in read_both_ways(name, frames) if (p.sheet, p.column) == (sheet, old)]
+
+    assert told == [f"unknown column: {old} is now named {new}"]
+
+
 def test_every_model_with_a_repair_time_on_its_items_is_told_its_own_name_for_it():
     told = {name: new for name, sheet, old, new in RETIRED_ON if (sheet, old) == ("items", "mean_repair_time")}
     with_srus = {
-        "single_base_single_lru_multi_sru",
-        "depot_multi_base_single_lru_multi_sru",
-        "depot_multi_base_multi_lru_multi_sru",
+        "single_site_single_lru_multi_sru",
+        "depot_multi_site_single_lru_multi_sru",
+        "depot_multi_site_multi_lru_multi_sru",
     }
     assert told == {
         spec.name: "repair_turnaround_time_sru_in_stock" if spec.name in with_srus else "repair_turnaround_time"
@@ -523,7 +581,7 @@ def test_a_retired_column_is_refused_with_its_new_name(name, sheet, old, new, wr
     assert not result.can_run and retired in result.problems
 
 
-READ_NEITHER_REPAIR_TIME = ["finite_fleet_repair_channels", "depot_single_base_multi_lru_flying_program"]
+READ_NEITHER_REPAIR_TIME = ["finite_fleet_repair_channels", "depot_single_site_multi_lru_operating_program"]
 
 
 @pytest.mark.parametrize("unit", ["", "_unit"])
@@ -545,10 +603,10 @@ def test_a_model_that_reads_neither_new_repair_time_is_told_both(name, unit):
 
 
 def test_a_column_that_never_was_one_is_given_no_new_name():
-    frames = filled_frames("single_base_multi_lru")
+    frames = filled_frames("single_site_multi_lru")
     frames["items"]["qpa"] = 1
 
-    (problem,) = read_both_ways("single_base_multi_lru", frames)
+    (problem,) = read_both_ways("single_site_multi_lru", frames)
 
     assert str(problem) == "items, column qpa: unknown column"
 
@@ -559,6 +617,7 @@ def test_a_column_that_never_was_one_is_given_no_new_name():
 def test_a_retired_sheet_is_refused_with_its_retired_columns(name, old, new, written, both):
     frames = filled_frames(name)
     old_names = {new_column: column for sheet, column, new_column in RENAMED if sheet == new}
+    renamed = [column for column in frames[new].columns if column in old_names]
     retired = frames[new].rename(columns=old_names).assign(remarks="none")
     if not both:
         del frames[new]
@@ -567,19 +626,34 @@ def test_a_retired_sheet_is_refused_with_its_retired_columns(name, old, new, wri
     problems = read_both_ways(name, frames)
 
     expected = [(old, None, "retired_sheet", f"unknown sheet: {old} is now named {new}")] + [
-        (old, column, "unknown_column", f"unknown column: {column} is now named {new_column}")
-        for new_column, column in old_names.items()
+        (old, old_names[column], "unknown_column", f"unknown column: {old_names[column]} is now named {column}")
+        for column in renamed
     ]
     assert [(p.sheet, p.column, p.kind, p.message) for p in problems if p.sheet == old] == expected
-    # with the new sheet there, that is all there is to say
-    assert both == (len(problems) == len(expected))
+    # with the new sheet there, or without the stocks, which the example can do without, that is all there is to say
+    assert (both or new == "site_stocks") == (len(problems) == len(expected))
     for result in check_eligibility(frames):
         named = [p for p in result.problems if p.sheet == old]
         reads_it = new in result.model.tabular.template_frames()
         assert named == ([p for p in problems if p.sheet == old] if reads_it else [])
 
 
-@pytest.mark.parametrize("name", ["depot_multi_base_multi_lru", "depot_multi_base_multi_lru_multi_sru"])
+@pytest.mark.parametrize("name", ["depot_multi_site_multi_lru", "depot_multi_site_multi_lru_multi_sru"])
+def test_the_retired_sheet_of_the_sites_stocks_is_refused_though_the_model_can_do_without_it(name):
+    frames = filled_frames(name)
+    del frames["site_stocks"]
+    assert get_model(name).tabular.from_frames(frames)
+    frames["base_stocks"] = pd.DataFrame([{"item_name": "pump", "base_name": "north", "existing_quantity": 1}])
+
+    assert [(str(p), p.kind) for p in read_both_ways(name, frames)] == [
+        ("base_stocks: unknown sheet: base_stocks is now named site_stocks", "retired_sheet"),
+        ("base_stocks, column base_name: unknown column: base_name is now named site_name", "unknown_column"),
+    ]
+    (result,) = [r for r in check_eligibility(frames) if r.model.name == name]
+    assert not result.can_run
+
+
+@pytest.mark.parametrize("name", ["depot_multi_site_multi_lru", "depot_multi_site_multi_lru_multi_sru"])
 def test_the_retired_sheet_of_demand_rates_is_refused_though_no_lru_needs_it(name):
     frames = filled_frames(name)
     frames["items"]["mtbr_hours"] = 100.0
@@ -595,7 +669,7 @@ def test_the_retired_sheet_of_demand_rates_is_refused_though_no_lru_needs_it(nam
 
 @pytest.mark.parametrize(("name", "old", "new"), RENAMED_SHEETS)
 def test_a_retired_sheet_is_ignored_by_the_models_that_never_read_it(name, old, new):
-    frames = filled_frames("single_base_multi_lru")
+    frames = filled_frames("single_site_multi_lru")
     frames[old] = filled_frames(name)[new]
 
-    assert read_frames(get_model("single_base_multi_lru"), frames) == RAW_EXAMPLES["single_base_multi_lru"]
+    assert read_frames(get_model("single_site_multi_lru"), frames) == RAW_EXAMPLES["single_site_multi_lru"]

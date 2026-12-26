@@ -6,10 +6,10 @@ from pandas.core.generic import NDFrame
 
 from logistics_optim import tails
 from logistics_optim.models import (
-    depot_multi_base_multi_lru,
-    depot_multi_base_multi_lru_multi_sru,
-    depot_multi_base_single_lru,
-    depot_multi_base_single_lru_multi_sru,
+    depot_multi_site_multi_lru,
+    depot_multi_site_multi_lru_multi_sru,
+    depot_multi_site_single_lru,
+    depot_multi_site_single_lru_multi_sru,
 )
 
 
@@ -17,10 +17,10 @@ from logistics_optim.models import (
 @pytest.mark.parametrize(
     "model",
     [
-        depot_multi_base_single_lru,
-        depot_multi_base_single_lru_multi_sru,
-        depot_multi_base_multi_lru,
-        depot_multi_base_multi_lru_multi_sru,
+        depot_multi_site_single_lru,
+        depot_multi_site_single_lru_multi_sru,
+        depot_multi_site_multi_lru,
+        depot_multi_site_multi_lru_multi_sru,
     ],
 )
 def test_the_pandas_objects_a_core_table_builds_do_not_grow_with_its_loops(monkeypatch, model, raised):
@@ -47,12 +47,12 @@ def test_the_pandas_objects_a_core_table_builds_do_not_grow_with_its_loops(monke
 @pytest.mark.parametrize(
     ("model", "shares"),
     [
-        (depot_multi_base_single_lru, (0.2, 0.4)),
-        (depot_multi_base_single_lru_multi_sru, (0.2, 0.4)),
-        (depot_multi_base_multi_lru, (0.2, 0.4)),
+        (depot_multi_site_single_lru, (0.2, 0.4)),
+        (depot_multi_site_single_lru_multi_sru, (0.2, 0.4)),
+        (depot_multi_site_multi_lru, (0.2, 0.4)),
         # once a depot stock gains nothing, a family computes one more group of tables, the least its later ones can
         # have: at 0.2 of the budget only one of the two families comes to that, from 0.4 on both do
-        (depot_multi_base_multi_lru_multi_sru, (0.4, 0.8)),
+        (depot_multi_site_multi_lru_multi_sru, (0.4, 0.8)),
     ],
 )
 def test_the_calls_that_compute_backorder_tables_do_not_grow_with_the_loops(monkeypatch, model, shares):
@@ -86,7 +86,7 @@ def test_the_calls_that_compute_backorder_tables_do_not_grow_with_the_loops(monk
 
 
 @pytest.mark.parametrize("raised", [False, True])
-@pytest.mark.parametrize("model", [depot_multi_base_single_lru, depot_multi_base_single_lru_multi_sru])
+@pytest.mark.parametrize("model", [depot_multi_site_single_lru, depot_multi_site_single_lru_multi_sru])
 def test_systems_down_has_a_plain_index_of_the_tables_labels(model, raised):
     spec = model.SPEC
     params = spec.resolve(spec.example)

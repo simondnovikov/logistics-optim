@@ -29,7 +29,7 @@ def refuse_repeated(names: Iterable[str], column: str, rows: str) -> None:
 
 
 def refuse_reserved(names: Iterable[str], column: str, row: str, reserved: Mapping[str, str]) -> None:
-    """A raw input's refusal of a `row` ("base") named like something else
+    """A raw input's refusal of a `row` ("site") named like something else
     in the results: `reserved` says whose each such name is."""
     given = set(names)
     for name, owner in reserved.items():

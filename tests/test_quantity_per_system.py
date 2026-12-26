@@ -4,19 +4,19 @@ from pydantic import BaseModel
 
 from logistics_optim.eligibility import read_frames
 from logistics_optim.input_paths import complete_path
-from logistics_optim.models.single_base_single_lru.raw_schema import (
+from logistics_optim.models.single_site_single_lru.raw_schema import (
     demand_rate_columns,
     demand_rate_from_path,
 )
 from logistics_optim.registry import ModelSpec, get_model
 
 MODELS = [
-    "single_base_single_lru",
-    "single_base_multi_lru",
-    "depot_multi_base_single_lru",
-    "single_base_single_lru_multi_sru",
-    "depot_multi_base_single_lru_multi_sru",
-    "depot_multi_base_single_lru_lateral",
+    "single_site_single_lru",
+    "single_site_multi_lru",
+    "depot_multi_site_single_lru",
+    "single_site_single_lru_multi_sru",
+    "depot_multi_site_single_lru_multi_sru",
+    "depot_multi_site_single_lru_lateral",
     "finite_fleet_repair_channels",
 ]
 QUANTITY = 4
@@ -30,8 +30,8 @@ def item_rows(data: dict) -> list[dict]:
 
 
 def rate_rows(data: dict) -> list[dict]:
-    """The rows that give a demand rate: the bases where a model has them, else the items."""
-    return data.get("bases", item_rows(data))
+    """The rows that give a demand rate: the sites where a model has them, else the items."""
+    return data.get("sites", item_rows(data))
 
 
 def variant(spec: ModelSpec, quantity: int, *, path: str | None = None) -> BaseModel:
@@ -88,7 +88,7 @@ def test_the_quantity_enters_no_rate_on_any_path(name, path):
 
     one, several = variant(spec, 1, path=path), variant(spec, QUANTITY, path=path)
 
-    rows = getattr(several, "bases", None) or getattr(several, "items", None) or [several]
+    rows = getattr(several, "sites", None) or getattr(several, "items", None) or [several]
     assert {complete_path(demand_rate_columns(row, "row"), "demand_rate") for row in rows} == {path}
     assert spec.resolve(several) == spec.resolve(one)
     pd.testing.assert_frame_equal(table(spec, several), table(spec, one), check_exact=True)
@@ -135,7 +135,7 @@ def test_model_7_does_not_warn_its_availability_is_exact_for_any_quantity():
 
 
 def test_no_warning_without_an_availability_column():
-    spec = get_model("single_base_single_lru")
+    spec = get_model("single_site_single_lru")
     raw = spec.raw_input(demand_rate=2.0, repair_turnaround_time=10.0, unit_price=1.0, quantity_per_system=2)
 
     assert "availability" not in table(spec, raw).columns

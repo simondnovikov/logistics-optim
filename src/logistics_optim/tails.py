@@ -40,7 +40,7 @@ The probabilities are taken `CHUNK` stock levels at a time, each sum
 carried from one chunk to the next, so that memory grows with the rows
 asked for and not with how far the sums reach.
 
-A model of several bases needs a table per base at every depot stock, most of
+A model of several sites needs a table per site at every depot stock, most of
 them short. `pipeline_backorders` computes the R and EBO of many pipelines
 together, by the same sums in the same order, so that each pipeline's values
 are, bit for bit, those it has alone.

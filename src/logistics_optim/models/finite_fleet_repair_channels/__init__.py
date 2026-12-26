@@ -1,6 +1,6 @@
 """Model 7 (Gross, Miller & Soland, "A Closed Queueing Network Model for
 Multi-Echelon Repairable Item Provisioning", 1981): a finite fleet, one
-LRU, spares and a finite number of repair channels at the base and at the
+LRU, spares and a finite number of repair channels at the site and at the
 depot, as a closed queueing network in product form.
 
 Source: Sections 4-7 of the report.
