@@ -1,7 +1,7 @@
 """Organization-facing input for Model 7, and its resolution into the
 model-ready `FiniteFleetRepairChannelsInput`.
 
-One sheet, `items`, with a single row: the LRU, the fleet, the failure rate
+One sheet, `items`, with a single row: the LRU, the fleet, the demand rate
 in any of Model 1's ways (`INPUT_PATHS`, the same), the routing to the two
 workshops, their repair times, the three prices and, optionally, the bounds
 on a design. Each time carries its own unit; `resolve()` converts them all
@@ -25,17 +25,18 @@ from ..single_base_single_lru.raw_schema import (
     MTBR_HOURS_DESCRIPTION,
     REMOVALS_PER_1000_HOURS_DESCRIPTION,
     SingleBaseSingleLRURawInput,
-    arrival_rate_columns,
-    arrival_rate_from_path,
+    demand_rate_columns,
+    demand_rate_from_path,
 )
-from .schema import FiniteFleetRepairChannelsInput
+from ..single_base_single_lru.schema import REMOVALS_COUNTED
+from .schema import CHANNEL_TIME_DESCRIPTION, FiniteFleetRepairChannelsInput
 
 
 class FiniteFleetRepairChannelsRawInput(BaseModel):
-    """Raw organization input for Model 7. The fleet's failure rate is given
+    """Raw organization input for Model 7. The fleet's demand rate is given
     in any of the ways Model 1's raw input accepts (the first complete one
     is used); it is the rate while every system operates, and each
-    operating system fails at that rate divided by `number_of_systems`."""
+    operating system has a unit removed at that rate divided by `number_of_systems`."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -45,12 +46,15 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
     number_of_systems: int = Field(
         gt=0, description="Systems that should be operating, each with quantity_per_system of this LRU installed."
     )
-    arrival_rate: float | None = Field(
+    demand_rate: float | None = Field(
         default=None,
         gt=0,
-        description="Failures per arrival_rate_time_unit across the fleet while every system operates, if already known.",
+        description=(
+            "Removals per demand_rate_time_unit across the fleet while every system operates, all installed units "
+            f"together, if already known. {REMOVALS_COUNTED}"
+        ),
     )
-    arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
+    demand_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of demand_rate.")
     operating_hours_per_system: float | None = Field(
         default=None, gt=0, description="Operating hours per operating system per operating_hours_time_unit."
     )
@@ -65,17 +69,24 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
     share_to_base_repair: float = Field(
         ge=0,
         le=1,
-        description="Share of failed LRUs sent to the base workshop; the rest go straight to the depot.",
+        description="Share of removed LRUs sent to the base workshop; the rest go straight to the depot.",
     )
     share_base_repair_to_depot: float = Field(
         ge=0, le=1, description="Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot."
     )
     base_mean_repair_time: float = Field(
-        gt=0, description="Expected repair time of one LRU in one base repair channel, in base_mean_repair_time_unit."
+        gt=0,
+        description=(
+            f"Mean time of one LRU in one base repair channel, {CHANNEL_TIME_DESCRIPTION}. In base_mean_repair_time_unit."
+        ),
     )
     base_mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of base_mean_repair_time.")
     depot_mean_repair_time: float = Field(
-        gt=0, description="Expected repair time of one LRU in one depot repair channel, in depot_mean_repair_time_unit."
+        gt=0,
+        description=(
+            f"Mean time of one LRU in one depot repair channel, {CHANNEL_TIME_DESCRIPTION}. In "
+            "depot_mean_repair_time_unit."
+        ),
     )
     depot_mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of depot_mean_repair_time.")
     unit_price: float = Field(gt=0, description="Price of one spare LRU.")
@@ -101,11 +112,11 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         return self
 
     def as_model_1(self) -> SingleBaseSingleLRURawInput:
-        """The failure-rate columns as Model 1's raw input (`arrival_rate_columns`)."""
-        return arrival_rate_columns(self, self.item_name)
+        """The demand-rate columns as Model 1's raw input (`demand_rate_columns`)."""
+        return demand_rate_columns(self, self.item_name)
 
     def precompute_checks(self) -> list[Check]:
-        """Model 1's record of which path gave the failure rate, then one
+        """Model 1's record of which path gave the demand rate, then one
         `info` check per bound of the design that was left out and set by
         `resolve()`."""
         checks = self.as_model_1().path_checks()
@@ -121,7 +132,7 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         }
         for name, workshop in (("max_base_channels", "base"), ("max_depot_channels", "depot")):
             if not reaches(self)[workshop]:
-                explained[name] = f"no failed LRU reaches the {workshop}, so its channels change nothing"
+                explained[name] = f"no removed LRU reaches the {workshop}, so its channels change nothing"
             elif math.isinf(loads[workshop]):
                 explained[name] = (
                     f"the {workshop}'s load, the LRUs in {workshop} repair with every system operating and a free "
@@ -153,34 +164,34 @@ def _days(raw: FiniteFleetRepairChannelsRawInput, name: str) -> float:
     return _in_days(raw, name, days(getattr(raw, name), getattr(raw, f"{name}_unit")))
 
 
-def failure_rate(raw: FiniteFleetRepairChannelsRawInput) -> float:
-    """One operating system's failure rate per day: the fleet's rate from
+def demand_rate_per_system(raw: FiniteFleetRepairChannelsRawInput) -> float:
+    """One operating system's demand rate per day: the fleet's rate from
     the first complete path over `number_of_systems`. `ValueError` if it is
     not a positive finite number."""
     model_1 = raw.as_model_1()
-    path = complete_path(model_1, "arrival_rate")
-    rate = arrival_rate_from_path(model_1, path) / raw.number_of_systems
+    path = complete_path(model_1, "demand_rate")
+    rate = demand_rate_from_path(model_1, path) / raw.number_of_systems
     if not 0 < rate < math.inf:
-        columns = ", ".join(raw.INPUT_PATHS["arrival_rate"][path])
+        columns = ", ".join(raw.INPUT_PATHS["demand_rate"][path])
         raise ValueError(
-            f"{raw.item_name}: the failure rate of one system per day, from {columns} (the {path} path), is not a "
+            f"{raw.item_name}: the demand rate of one system per day, from {columns} (the {path} path), is not a "
             f"positive finite number ({rate:g})"
         )
     return rate
 
 
 def reaches(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, bool]:
-    """Whether any failed LRU is routed to each workshop."""
+    """Whether any removed LRU is routed to each workshop."""
     alpha, beta = raw.share_to_base_repair, raw.share_base_repair_to_depot
     return {"base": alpha > 0, "depot": 1 - alpha + alpha * beta > 0}
 
 
 def repair_loads(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, float]:
     """The mean number of LRUs in repair at each workshop with every system
-    operating and a channel free for every LRU: the fleet's failure rate
+    operating and a channel free for every LRU: the fleet's demand rate
     times the share routed there times the repair time."""
     alpha, beta = raw.share_to_base_repair, raw.share_base_repair_to_depot
-    fleet_rate = failure_rate(raw) * raw.number_of_systems
+    fleet_rate = demand_rate_per_system(raw) * raw.number_of_systems
     return {
         "base": fleet_rate * alpha * _days(raw, "base_mean_repair_time"),
         "depot": fleet_rate * (1 - alpha + alpha * beta) * _days(raw, "depot_mean_repair_time"),
@@ -197,7 +208,7 @@ def default_bounds(raw: FiniteFleetRepairChannelsRawInput) -> dict[str, int]:
     loads = repair_loads(raw)
     if raw.max_stock_level is None and not math.isfinite(loads["base"] + loads["depot"]):
         raise ValueError(
-            f"{raw.item_name}: the failure rate times the repair times is not a finite number once converted to a "
+            f"{raw.item_name}: the demand rate times the repair times is not a finite number once converted to a "
             "common time unit, so max_stock_level cannot be set from it; give it"
         )
     stock = raw.max_stock_level
@@ -227,7 +238,7 @@ def resolve(raw: FiniteFleetRepairChannelsRawInput) -> FiniteFleetRepairChannels
     return FiniteFleetRepairChannelsInput(
         item_name=raw.item_name,
         number_of_systems=raw.number_of_systems,
-        failure_rate=failure_rate(raw),
+        demand_rate_per_system=demand_rate_per_system(raw),
         share_to_base_repair=raw.share_to_base_repair,
         share_base_repair_to_depot=raw.share_base_repair_to_depot,
         base_mean_repair_time=_days(raw, "base_mean_repair_time"),

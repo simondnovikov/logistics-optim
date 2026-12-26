@@ -68,8 +68,8 @@ def one_product_variant(items: list[Item], aircraft: int, applications: list[App
 
 def ebo(item: Item, level: int) -> float:
     model_1 = SingleBaseSingleLRUInput(
-        arrival_rate=item.arrival_rate,
-        mean_repair_time=item.mean_repair_time,
+        demand_rate=item.demand_rate,
+        repair_turnaround_time=item.repair_turnaround_time,
         unit_price=item.unit_price,
         max_stock_level=level,
     )
@@ -111,21 +111,21 @@ def params() -> AircraftAvailabilityInput:
         items=[
             Item(
                 item_name="pump",
-                arrival_rate=1.0,
-                mean_repair_time=6.0,
+                demand_rate=1.0,
+                repair_turnaround_time=6.0,
                 unit_price=100.0,
                 max_stock_level=20,
                 demand_per_operating_hour=True,
             ),
             Item(
                 item_name="pod",
-                arrival_rate=0.4,
-                mean_repair_time=10.0,
+                demand_rate=0.4,
+                repair_turnaround_time=10.0,
                 unit_price=300.0,
                 max_stock_level=15,
                 demand_per_operating_hour=True,
             ),
-            Item(item_name="sensor", arrival_rate=2.0, mean_repair_time=4.0, unit_price=40.0, max_stock_level=25),
+            Item(item_name="sensor", demand_rate=2.0, repair_turnaround_time=4.0, unit_price=40.0, max_stock_level=25),
         ],
         product_variants=[
             ProductVariant(product_variant_name="a", number_of_systems=12, operating_hours_per_system=2.0),
@@ -160,7 +160,7 @@ def test_component_availability_counts_aircraft_without_the_item_as_up():
 def test_a_large_quantity_per_system_keeps_the_share_of_empty_slots(quantity_per_system):
     # one aircraft carrying quantity_per_system units: (1 - EBO / quantity_per_system) **
     # quantity_per_system, computed directly in 200 digits
-    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=4)]
+    items = [Item(item_name="a", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=4)]
     params = one_product_variant(items, 1, [Application(item_name="a", product_variant_name="only", quantity_per_system=quantity_per_system, application_share=1.0)])
     for raised in (False, True):
         table = analytic_shopping_list(params, raised_precision=raised)
@@ -192,7 +192,7 @@ def test_the_decimal_series_keep_their_digits_near_0(value):
 def test_the_log_of_an_average_over_product_variants_keeps_its_digits_near_1_and_near_0():
     # the item once on every aircraft of two product variants: the mean of their equal
     # availabilities, 1 - x
-    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=4)]
+    items = [Item(item_name="a", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=4)]
     params = AircraftAvailabilityInput(
         items=items,
         product_variants=[ProductVariant(product_variant_name="s", number_of_systems=3), ProductVariant(product_variant_name="t", number_of_systems=1)],
@@ -208,7 +208,7 @@ def test_the_log_of_an_average_over_product_variants_keeps_its_digits_near_1_and
 
 @pytest.mark.parametrize(("quantity_per_system", "aircraft", "named"), [(10**309, 1, "a on only: quantity_per_system 1e+309"), (10**300, 10**9, "a: 1e+309 installed units")])
 def test_a_quantity_per_system_or_installed_units_beyond_the_largest_double_run_at_raised_precision(quantity_per_system, aircraft, named):
-    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=4)]
+    items = [Item(item_name="a", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=4)]
     params = one_product_variant(items, aircraft, [Application(item_name="a", product_variant_name="only", quantity_per_system=quantity_per_system, application_share=1.0)])
     assert runs_in_decimal(params)
     with pytest.raises(ValueError, match="beyond the largest double"):
@@ -227,7 +227,7 @@ def test_a_quantity_per_system_or_installed_units_beyond_the_largest_double_run_
 
 
 def test_a_fleet_beyond_the_largest_double_names_the_installed_units_not_the_quantity_per_system():
-    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=4)]
+    items = [Item(item_name="a", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=4)]
     params = one_product_variant(items, 10**400)
     assert runs_in_decimal(params)
     (warning,) = [c for c in precompute(None, params) if c.level == "warning"]
@@ -245,7 +245,7 @@ def test_a_fleet_beyond_the_largest_double_names_the_installed_units_not_the_qua
     ids=["small share of a huge fleet", "huge product variant without the item"],
 )
 def test_a_product_variant_beyond_the_largest_double_runs_at_raised_precision(aircraft, applications):
-    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=4)]
+    items = [Item(item_name="a", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=4)]
     params = AircraftAvailabilityInput(
         items=items,
         product_variants=[ProductVariant(product_variant_name=name, number_of_systems=n) for name, n in aircraft.items()],
@@ -260,7 +260,7 @@ def test_a_product_variant_beyond_the_largest_double_runs_at_raised_precision(ai
 
 def test_a_share_of_slots_empty_below_the_smallest_normal_double_is_reported():
     # at stock level 17 the gain is about 10% off in doubles, though not yet 0
-    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=17)]
+    items = [Item(item_name="a", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=17)]
     params = one_product_variant(items, 1, [Application(item_name="a", product_variant_name="only", quantity_per_system=10**308, application_share=1.0)])
     table = analytic_shopping_list(params)
     assert not (table["sort_value"].iloc[1:] == 0).any()
@@ -272,7 +272,7 @@ def test_a_share_of_slots_empty_below_the_smallest_normal_double_is_reported():
 
 def test_an_item_whose_availability_rounds_to_0_at_every_stock_level_is_reported():
     # 1e17 expected backorders on 1e17 slots round to full in doubles at every level; slots fuller than that are refused
-    items = [Item(item_name="a", arrival_rate=1e17, mean_repair_time=1.0, unit_price=1.0, max_stock_level=3)]
+    items = [Item(item_name="a", demand_rate=1e17, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=3)]
     params = one_product_variant(items, 10**17)
     table = analytic_shopping_list(params)
     assert len(table) == 1 and table["availability"].iloc[0] == 0
@@ -287,8 +287,8 @@ def test_an_average_over_product_variants_below_the_smallest_double_keeps_its_lo
     # 90% of a's slots empty on both product variants, quantity_per_system 330 and 2000: ln q is
     # about -761, past what exp holds in doubles
     items = [
-        Item(item_name="a", arrival_rate=0.9 * 11650, mean_repair_time=1.0, unit_price=1000.0, max_stock_level=120),
-        Item(item_name="b", arrival_rate=5.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=20),
+        Item(item_name="a", demand_rate=0.9 * 11650, repair_turnaround_time=1.0, unit_price=1000.0, max_stock_level=120),
+        Item(item_name="b", demand_rate=5.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=20),
     ]
     params = AircraftAvailabilityInput(
         items=items,
@@ -321,7 +321,7 @@ def test_the_decimal_average_over_product_variants_keeps_a_logarithm_beyond_deci
 
 def test_a_gain_that_rounds_to_0_is_reported():
     # with 1e308 installed units the share of slots empty underflows in doubles; the gain is exactly 0 from step 18
-    items = [Item(item_name="a", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=30)]
+    items = [Item(item_name="a", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=30)]
     params = one_product_variant(items, 1, [Application(item_name="a", product_variant_name="only", quantity_per_system=10**308, application_share=1.0)])
     table = analytic_shopping_list(params)
     assert (table["sort_value"].iloc[1:] == 0).any()
@@ -333,7 +333,7 @@ def test_a_gain_that_rounds_to_0_is_reported():
 
 
 def test_item_availability_with_one_product_variant_and_quantity_per_system_1_is_one_minus_ebo_over_n():
-    items = [Item(item_name=f"i{k}", arrival_rate=0.5 + k, mean_repair_time=2.0, unit_price=1.0, max_stock_level=5) for k in range(3)]
+    items = [Item(item_name=f"i{k}", demand_rate=0.5 + k, repair_turnaround_time=2.0, unit_price=1.0, max_stock_level=5) for k in range(3)]
     params = one_product_variant(items, 25)
     backorders = {"i0": 0.7, "i1": 2.0, "i2": 4.5}
 
@@ -375,7 +375,7 @@ def test_use_factors_are_1_without_operating_hours(params):
 
 def test_use_factors_follow_operating_hours_only_for_items_removed_per_operating_hour():
     items = [
-        Item(item_name=name, arrival_rate=1.0, mean_repair_time=5.0, unit_price=10.0, max_stock_level=10, demand_per_operating_hour=hourly)
+        Item(item_name=name, demand_rate=1.0, repair_turnaround_time=5.0, unit_price=10.0, max_stock_level=10, demand_per_operating_hour=hourly)
         for name, hourly in [("radar", True), ("battery", False)]
     ]
     busy_and_calm = [
@@ -402,7 +402,7 @@ def test_use_factors_follow_operating_hours_only_for_items_removed_per_operating
 def test_resolve_marks_only_the_operating_hour_paths_as_demand_per_operating_hour():
     params = resolve(EXAMPLE)
     hourly = {item.item_name: item.demand_per_operating_hour for item in params.items}
-    # radar: mtbr_hours; hydraulic_pump: removals_per_1000_hours; seat_sequencer: arrival_rate; ecm_pod: calendar
+    # radar: mtbr_hours; hydraulic_pump: removals_per_1000_hours; seat_sequencer: demand_rate; ecm_pod: calendar
     assert hourly == {"radar": True, "hydraulic_pump": True, "seat_sequencer": False, "ecm_pod": False}
     factors = use_factors(params)
     assert factors["seat_sequencer", "single_seat"] == factors["seat_sequencer", "two_seat"] == 1.0
@@ -410,10 +410,10 @@ def test_resolve_marks_only_the_operating_hour_paths_as_demand_per_operating_hou
 
 
 
-def two_product_variants(*sizes_and_hours: tuple[int, float], arrival_rate: float = 1.0) -> AircraftAvailabilityInput:
+def two_product_variants(*sizes_and_hours: tuple[int, float], demand_rate: float = 1.0) -> AircraftAvailabilityInput:
     items = [
-        Item(item_name="a", arrival_rate=arrival_rate, mean_repair_time=10.0, unit_price=1.0, max_stock_level=20, demand_per_operating_hour=True),
-        Item(item_name="b", arrival_rate=arrival_rate, mean_repair_time=10.0, unit_price=1.0, max_stock_level=20),
+        Item(item_name="a", demand_rate=demand_rate, repair_turnaround_time=10.0, unit_price=1.0, max_stock_level=20, demand_per_operating_hour=True),
+        Item(item_name="b", demand_rate=demand_rate, repair_turnaround_time=10.0, unit_price=1.0, max_stock_level=20),
     ]
     product_variants = [
         ProductVariant(product_variant_name=name, number_of_systems=size, operating_hours_per_system=hours)
@@ -428,7 +428,7 @@ def two_product_variants(*sizes_and_hours: tuple[int, float], arrival_rate: floa
 
 
 @pytest.mark.parametrize(
-    ("sizes_and_hours", "arrival_rate"),
+    ("sizes_and_hours", "demand_rate"),
     [
         # the hours operated add up past the largest double
         (((1000, 1e306), (10, 1.0)), 1.0),
@@ -436,8 +436,8 @@ def two_product_variants(*sizes_and_hours: tuple[int, float], arrival_rate: floa
         (((1, 1e306), (1000, 1.0)), 0.01),
     ],
 )
-def test_use_factors_of_hours_beyond_the_range_of_doubles_are_computed(sizes_and_hours, arrival_rate):
-    params = two_product_variants(*sizes_and_hours, arrival_rate=arrival_rate)
+def test_use_factors_of_hours_beyond_the_range_of_doubles_are_computed(sizes_and_hours, demand_rate):
+    params = two_product_variants(*sizes_and_hours, demand_rate=demand_rate)
     weights = [Fraction(size) for size, _ in sizes_and_hours]
     hours = [Fraction(h) for _, h in sizes_and_hours]
     total = sum(w * h for w, h in zip(weights, hours))
@@ -456,11 +456,11 @@ def test_use_factors_of_hours_beyond_the_range_of_doubles_are_computed(sizes_and
 def beyond_double_range() -> list[AircraftAvailabilityInput]:
     # a factor of 2e-400 on the product variant that barely operates, and one of 1e309 on an
     # aircraft that carries the item on a 5e-324 share of it
-    below = two_product_variants((1, 1e-200), (1, 1e200), arrival_rate=0.01)
+    below = two_product_variants((1, 1e-200), (1, 1e200), demand_rate=0.01)
     above = AircraftAvailabilityInput(
         items=[
-            Item(item_name="a", arrival_rate=1e-150, mean_repair_time=1e-150, unit_price=1.0, max_stock_level=3, demand_per_operating_hour=True),
-            Item(item_name="b", arrival_rate=1.0, mean_repair_time=10.0, unit_price=1.0, max_stock_level=20),
+            Item(item_name="a", demand_rate=1e-150, repair_turnaround_time=1e-150, unit_price=1.0, max_stock_level=3, demand_per_operating_hour=True),
+            Item(item_name="b", demand_rate=1.0, repair_turnaround_time=10.0, unit_price=1.0, max_stock_level=20),
         ],
         product_variants=[
             ProductVariant(product_variant_name="s", number_of_systems=1, operating_hours_per_system=1e308),
@@ -506,9 +506,9 @@ def test_the_component_pipeline_needs_raised_precision_tables_where_the_use_fact
 
 def test_an_item_with_any_operating_hour_path_has_use_factors_whichever_path_gives_its_rate():
     by_hour = resolve(EXAMPLE)
-    rate = next(i for i in by_hour.items if i.item_name == "hydraulic_pump").arrival_rate
+    rate = next(i for i in by_hour.items if i.item_name == "hydraulic_pump").demand_rate
     items = [
-        item.model_copy(update={"arrival_rate": rate, "arrival_rate_time_unit": "day"})
+        item.model_copy(update={"demand_rate": rate, "demand_rate_time_unit": "day"})
         if item.item_name == "hydraulic_pump"
         else item
         for item in EXAMPLE.items
@@ -518,7 +518,7 @@ def test_an_item_with_any_operating_hour_path_has_use_factors_whichever_path_giv
 
     # the direct path comes first and gives the rate, but removals_per_1000_hours is complete too
     pump = next(i for i in params.items if i.item_name == "hydraulic_pump")
-    assert pump.arrival_rate == pytest.approx(rate) and pump.demand_per_operating_hour
+    assert pump.demand_rate == pytest.approx(rate) and pump.demand_per_operating_hour
     assert use_factors(params) == pytest.approx(use_factors(by_hour))
     records = [c for c in precompute(both, params) if c.item == "hydraulic_pump" and "per operating hour" in c.finding]
     assert len(records) == 1 and records[0].level == "info" and "use factors" in records[0].decision
@@ -557,9 +557,9 @@ def grouping_params() -> AircraftAvailabilityInput:
     its first units barely help, the later ones more (Appendix C's case)."""
     return one_product_variant(
         [
-            Item(item_name="sensor", arrival_rate=1.9, mean_repair_time=5.0, unit_price=50.0, max_stock_level=14),
-            Item(item_name="pump", arrival_rate=0.8, mean_repair_time=4.0, unit_price=120.0, max_stock_level=9),
-            Item(item_name="valve", arrival_rate=1.5, mean_repair_time=2.0, unit_price=30.0, max_stock_level=10),
+            Item(item_name="sensor", demand_rate=1.9, repair_turnaround_time=5.0, unit_price=50.0, max_stock_level=14),
+            Item(item_name="pump", demand_rate=0.8, repair_turnaround_time=4.0, unit_price=120.0, max_stock_level=9),
+            Item(item_name="valve", demand_rate=1.5, repair_turnaround_time=2.0, unit_price=30.0, max_stock_level=10),
         ],
         5,
         [
@@ -623,8 +623,8 @@ def test_convexified_segments_keep_equal_gains_apart():
 def test_zero_availability_at_the_start_is_bought_out_first():
     # 10 units in the pipeline and 10 installed: every aircraft waits for one
     items = [
-        Item(item_name="full", arrival_rate=1.0, mean_repair_time=10.0, unit_price=1000.0, max_stock_level=20),
-        Item(item_name="cheap", arrival_rate=1.0, mean_repair_time=2.0, unit_price=1.0, max_stock_level=10),
+        Item(item_name="full", demand_rate=1.0, repair_turnaround_time=10.0, unit_price=1000.0, max_stock_level=20),
+        Item(item_name="cheap", demand_rate=1.0, repair_turnaround_time=2.0, unit_price=1.0, max_stock_level=10),
     ]
     params = one_product_variant(items, 10)
     table = analytic_shopping_list(params)
@@ -638,7 +638,7 @@ def test_zero_availability_at_the_start_is_bought_out_first():
 
 
 def test_more_backorders_than_slots_is_refused_before_computing():
-    items = [Item(item_name="worn", arrival_rate=1.1, mean_repair_time=10.0, unit_price=10.0, max_stock_level=30)]
+    items = [Item(item_name="worn", demand_rate=1.1, repair_turnaround_time=10.0, unit_price=10.0, max_stock_level=30)]
     params = one_product_variant(items, 10)
 
     with pytest.raises(ValueError, match="worn on only: at stock level 0, U \\* EBO / T = 1.1"):
@@ -659,8 +659,8 @@ def test_a_hole_on_a_busier_product_variant_is_refused_there():
         items=[
             Item(
                 item_name="pump",
-                arrival_rate=0.9,
-                mean_repair_time=10.0,
+                demand_rate=0.9,
+                repair_turnaround_time=10.0,
                 unit_price=10.0,
                 max_stock_level=30,
                 demand_per_operating_hour=True,
@@ -713,8 +713,8 @@ def test_raised_precision_agrees_with_doubles(params):
 def test_the_list_leaves_no_residue_at_either_precision_and_one_found_suggests_the_other():
     # at the default horizons the running totals of doubles ended below zero
     items = [
-        Item(item_name="a", arrival_rate=6.0, mean_repair_time=10.0, unit_price=1.0, max_stock_level=148),
-        Item(item_name="b", arrival_rate=5.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=38),
+        Item(item_name="a", demand_rate=6.0, repair_turnaround_time=10.0, unit_price=1.0, max_stock_level=148),
+        Item(item_name="b", demand_rate=5.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=38),
     ]
     params = one_product_variant(items, 400, cost_cap=1e6)
     table = analytic_shopping_list(params)
@@ -733,8 +733,8 @@ def test_postcheck_finds_one_items_negative_backorders_when_the_total_stays_posi
     # a's table, recomputed by the postcheck, goes below zero at the end of its horizon (as the recursion in
     # doubles left it); b, never bought, keeps the total positive
     items = [
-        Item(item_name="a", arrival_rate=6.0, mean_repair_time=10.0, unit_price=1.0, max_stock_level=148),
-        Item(item_name="b", arrival_rate=30.0, mean_repair_time=10.0, unit_price=1e6, max_stock_level=0),
+        Item(item_name="a", demand_rate=6.0, repair_turnaround_time=10.0, unit_price=1.0, max_stock_level=148),
+        Item(item_name="b", demand_rate=30.0, repair_turnaround_time=10.0, unit_price=1e6, max_stock_level=0),
     ]
     params = one_product_variant(items, 400, cost_cap=1e6)
     table = analytic_shopping_list(params)
@@ -767,7 +767,7 @@ def test_precompute_warns_about_an_item_with_no_stock_to_buy(params):
 
 
 def test_no_availability_and_no_stock_to_buy_says_nothing_is_bought():
-    items = [Item(item_name="a", arrival_rate=2.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=0)]
+    items = [Item(item_name="a", demand_rate=2.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=0)]
     params = one_product_variant(items, 2)
     (zero,) = [c for c in precompute(None, params) if "no availability" in c.finding]
     assert "on every row" in zero.finding and "bought first" not in zero.decision
@@ -812,8 +812,8 @@ def test_table_rows_bounds_random_lists_at_both_precisions():
         items = [
             Item(
                 item_name=f"i{j}",
-                arrival_rate=10 ** rng.uniform(-2, 0),
-                mean_repair_time=10 ** rng.uniform(-1, 1),
+                demand_rate=10 ** rng.uniform(-2, 0),
+                repair_turnaround_time=10 ** rng.uniform(-1, 1),
                 unit_price=rng.choice([0.1, 1.0, 7.0, 1000.0]),
                 max_stock_level=rng.randint(0, 30),
             )
@@ -843,7 +843,7 @@ def test_final_input_rejects_inconsistent_sheets(params):
     with pytest.raises(ValidationError, match="every product variant or for none"):
         AircraftAvailabilityInput(**values | {"product_variants": [values["product_variants"][0], {**values["product_variants"][1], "operating_hours_per_system": None}]})
     with pytest.raises(ValidationError, match="at most max_stock_level"):
-        Item(item_name="x", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=2, existing_quantity=3)
+        Item(item_name="x", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=2, existing_quantity=3)
 
 
 def raw(**update) -> AircraftAvailabilityRawInput:
@@ -852,7 +852,7 @@ def raw(**update) -> AircraftAvailabilityRawInput:
 
 def test_resolve_derives_each_items_rate_from_its_installed_units_and_their_hours():
     params = resolve(EXAMPLE)
-    rates = {item.item_name: item.arrival_rate for item in params.items}
+    rates = {item.item_name: item.demand_rate for item in params.items}
 
     # radar: once on all 40 aircraft, 30 operating 1.5 h a day and 10 operating 1 h: 55 h a day, one
     # removal per 150 h
@@ -862,7 +862,7 @@ def test_resolve_derives_each_items_rate_from_its_installed_units_and_their_hour
     assert rates["seat_sequencer"] == pytest.approx(0.1)
     # pod: on 15 aircraft, one removal per 2 months each
     assert rates["ecm_pod"] == pytest.approx(15 / (2 * 30.4375))
-    assert params.items[3].mean_repair_time == pytest.approx(15.0)
+    assert params.items[3].repair_turnaround_time == pytest.approx(15.0)
     assert params.number_of_systems == EXAMPLE.number_of_systems == 40
 
 
@@ -906,9 +906,9 @@ def test_raw_input_names_the_sheet_of_an_inconsistency(change, kind):
     assert problem["type"] == kind and problem["loc"] == (next(iter(change)),)
 
 
-def test_raw_item_needs_one_arrival_rate_path():
-    with pytest.raises(ValidationError, match="give arrival_rate, or mtbr_hours"):
-        ItemRawInput(item_name="x", mean_repair_time=1.0, unit_price=1.0)
+def test_raw_item_needs_one_demand_rate_path():
+    with pytest.raises(ValidationError, match="give demand_rate, or mtbr_hours"):
+        ItemRawInput(item_name="x", repair_turnaround_time=1.0, unit_price=1.0)
 
 
 def test_eligibility_asks_for_the_product_variants_operating_hours_of_items_removed_per_operating_hour():
@@ -918,9 +918,9 @@ def test_eligibility_asks_for_the_product_variants_operating_hours_of_items_remo
 
     assert not result.can_run and result.problems == ()
     # radar (mtbr_hours) and hydraulic_pump (removals_per_1000_hours); the other two need no hours
-    assert [(m.sheet, m.target, m.rows) for m in result.missing] == [("items", "arrival_rate", (0,)), ("items", "arrival_rate", (1,))]
+    assert [(m.sheet, m.target, m.rows) for m in result.missing] == [("items", "demand_rate", (0,)), ("items", "demand_rate", (1,))]
     for missing in result.missing:
-        assert set(missing.alternatives) == {("arrival_rate",), ("product_variants.operating_hours_per_system",), ("mtbr_calendar_time",)}
+        assert set(missing.alternatives) == {("demand_rate",), ("product_variants.operating_hours_per_system",), ("mtbr_calendar_time",)}
 
 
 def test_path_checks_warn_when_two_paths_disagree():
@@ -937,7 +937,7 @@ def test_path_checks_warn_when_two_paths_disagree():
         ({0: {"max_stock_level": 10**400}}, "radar"),
         ({0: {"max_stock_level": 10**300, "unit_price": 1e10}}, "radar"),
         ({i: {"max_stock_level": 10**300, "unit_price": 1.5e8} for i in (0, 1)}, "every item"),
-        ({0: {"arrival_rate": 1e300, "mtbr_hours": None, "mean_repair_time": 1e6, "unit_price": 1e3}}, "radar"),
+        ({0: {"demand_rate": 1e300, "mtbr_hours": None, "repair_turnaround_time": 1e6, "unit_price": 1e3}}, "radar"),
     ],
     ids=["horizon_beyond_doubles", "item_cost_beyond_doubles", "total_beyond_doubles", "default_horizon"],
 )
@@ -962,7 +962,7 @@ def test_from_the_pipelines_means_the_list_is_that_of_the_same_existing_quantity
     # pipelines of 6, 4 and 8.4; more of the pod is already owned than its mean
     stocks = {"pump": 6, "pod": 7, "sensor": 8}
     pump, pod, sensor = params.items
-    items = [pump, pod.model_copy(update={"existing_quantity": 7}), sensor.model_copy(update={"mean_repair_time": 4.2})]
+    items = [pump, pod.model_copy(update={"existing_quantity": 7}), sensor.model_copy(update={"repair_turnaround_time": 4.2})]
     off = params.model_copy(update={"items": items})
     on = off.model_copy(update={"items": [item.model_copy(update={"start_at_pipeline_mean": True}) for item in items]})
     cost = 6 * 100.0 + 8 * 40.0

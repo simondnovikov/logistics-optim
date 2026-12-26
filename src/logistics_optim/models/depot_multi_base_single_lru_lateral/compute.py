@@ -42,8 +42,8 @@ from .schema import POOLED, DepotMultiBaseSingleLRULateralInput
 # Eq. 3-2: A = 0.279 (8/S)^0.486 (30/R)^0.127 (D/0.22)^0.356, S and R in days, D per day
 REGRESSION_CONSTANT = 0.279
 REGRESSION_TERMS = {
-    "order_and_ship_time": (8.0, -0.486),
-    "depot_repair_time": (30.0, -0.127),
+    "order_and_shipping_time": (8.0, -0.486),
+    "depot_repair_and_transit_time": (30.0, -0.127),
     "base_demand": (0.22, 0.356),
 }
 
@@ -51,18 +51,18 @@ REGRESSION_TERMS = {
 # (Table 4-1 and Table 4-2), in days and per day; outside them the fit is
 # not known to hold
 NUMBER_OF_BASES = "number of bases"
-ORDER_AND_SHIP_TIME = "order and ship time S (transport_time_depot_to_base), in days,"
-DEPOT_REPAIR_TIME = "depot repair time R (transport_time_base_to_depot + mean_repair_time), in days,"
+ORDER_AND_SHIPPING_TIME = "order and shipping time S (transit_time_depot_to_base), in days,"
+DEPOT_REPAIR_AND_TRANSIT_TIME = "depot repair and transit time R (transit_time_base_to_depot + repair_turnaround_time), in days,"
 BASE_DEMAND = "average daily demand per base D"
-LATERAL_SUPPLY_TIME = "lateral supply time T, in days,"
-RATE_RATIO = "largest base arrival rate over the smallest"
+LATERAL_TRANSIT_TIME = "lateral transit time T, in days,"
+RATE_RATIO = "largest base demand rate over the smallest"
 FITTED_RANGES = {
     NUMBER_OF_BASES: (2, 20),
-    ORDER_AND_SHIP_TIME: (8.0, 30.0),
-    DEPOT_REPAIR_TIME: (30.0, 120.0),
+    ORDER_AND_SHIPPING_TIME: (8.0, 30.0),
+    DEPOT_REPAIR_AND_TRANSIT_TIME: (30.0, 120.0),
     BASE_DEMAND: (0.055, 0.88),
     # T = 0 is not fitted but exact: the pooled system
-    LATERAL_SUPPLY_TIME: (1.0, 8.0),
+    LATERAL_TRANSIT_TIME: (1.0, 8.0),
     RATE_RATIO: (1.0, 4.0),
 }
 # and of their total stock over the system's pipeline, lambda_0 (R + S)
@@ -95,25 +95,26 @@ def table_rows(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision:
     return model_3.table_rows(params.as_model_3())
 
 
-def order_and_ship_time(params: DepotMultiBaseSingleLRULateralInput) -> float:
+def order_and_shipping_time(params: DepotMultiBaseSingleLRULateralInput) -> float:
     """S of eq. 3-2: the time from the depot to a base (the same for every base)."""
-    return params.transport_time_depot_to_base
+    return params.transit_time_depot_to_base
 
 
-def depot_repair_time(params: DepotMultiBaseSingleLRULateralInput) -> float:
-    """R of eq. 3-2: Model 3's depot time T_0, transport to the depot plus repair there."""
+def depot_repair_and_transit_time(params: DepotMultiBaseSingleLRULateralInput) -> float:
+    """R of eq. 3-2: Model 3's depot time T_0, transit to the depot plus repair there."""
     return model_3.depot_time(params.as_model_3())
 
 
 def average_base_demand(params: DepotMultiBaseSingleLRULateralInput) -> float:
-    """D of eq. 3-2: the bases' arrival rates averaged over the bases."""
-    return model_3.depot_arrival_rate(params.as_model_3()) / len(params.bases)
+    """D of eq. 3-2: the bases' demand rates averaged over the bases."""
+    return model_3.depot_demand_rate(params.as_model_3()) / len(params.bases)
 
 
 def pooled_pipeline_mean(params: DepotMultiBaseSingleLRULateralInput) -> float:
     """The mean number of units in repair and resupply in the whole system:
     lambda_0 (R + S), the pooled system's Poisson mean."""
-    return model_3.depot_arrival_rate(params.as_model_3()) * (depot_repair_time(params) + order_and_ship_time(params))
+    time = depot_repair_and_transit_time(params) + order_and_shipping_time(params)
+    return model_3.depot_demand_rate(params.as_model_3()) * time
 
 
 def pipeline_means(params: DepotMultiBaseSingleLRULateralInput) -> dict[str, float]:
@@ -152,27 +153,27 @@ def work(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool 
 
 def check_interpolation_defined(params: DepotMultiBaseSingleLRULateralInput) -> None:
     """`ValueError` if eq. 3-1 has no value for this input: at an order and
-    ship time S of 0 with a lateral supply time T above 0, where eq. 3-2
+    shipping time S of 0 with a lateral transit time T above 0, where eq. 3-2
     divides by zero and T is beyond eq. 3-1's domain, T at most S. (At
     T = 0, F is 0 whatever S is.) A serious limitation of the source's
     function, not an input error."""
-    if order_and_ship_time(params) <= 0 and params.lateral_supply_time > 0:
+    if order_and_shipping_time(params) <= 0 and params.lateral_transit_time > 0:
         raise ValueError(
-            "the source's interpolation is not defined at an order and ship time (transport_time_depot_to_base) "
-            "of 0 with a lateral supply time above 0: its parameter A (eq. 3-2) divides by the order and ship "
-            "time, and it is given only for a lateral supply time at most the order and ship time"
+            "the source's interpolation is not defined at an order and shipping time (transit_time_depot_to_base) "
+            "of 0 with a lateral transit time above 0: its parameter A (eq. 3-2) divides by the order and shipping "
+            "time, and it is given only for a lateral transit time at most the order and shipping time"
         )
 
 
 def log_interpolation_parameter(params: DepotMultiBaseSingleLRULateralInput) -> float:
-    """log A, eq. 3-2: the source's regression on the order and ship time S,
-    the depot repair time R (days) and the average daily demand per base D,
+    """log A, eq. 3-2: the source's regression on the order and shipping time S,
+    the depot repair and transit time R (days) and the average daily demand per base D,
     in logarithms. `ValueError` at S = 0."""
-    if order_and_ship_time(params) <= 0:
-        raise ValueError("eq. 3-2 is not defined at an order and ship time (transport_time_depot_to_base) of 0")
+    if order_and_shipping_time(params) <= 0:
+        raise ValueError("eq. 3-2 is not defined at an order and shipping time (transit_time_depot_to_base) of 0")
     values = {
-        "order_and_ship_time": order_and_ship_time(params),
-        "depot_repair_time": depot_repair_time(params),
+        "order_and_shipping_time": order_and_shipping_time(params),
+        "depot_repair_and_transit_time": depot_repair_and_transit_time(params),
         "base_demand": average_base_demand(params),
     }
     # a power of a ratio far from 1 is beyond a double before the product is
@@ -194,12 +195,12 @@ def interpolation_parameter(params: DepotMultiBaseSingleLRULateralInput) -> floa
 
 def interpolation_value(params: DepotMultiBaseSingleLRULateralInput) -> float:
     """F = 1 - exp(-A T), eq. 3-1: the share of the gap between the bounds
-    that is left with lateral supply time T, with A T as log A + log T. 0 at
+    that is left with lateral transit time T, with A T as log A + log T. 0 at
     T = 0, the pooled system, whatever A is."""
-    if params.lateral_supply_time == 0:
+    if params.lateral_transit_time == 0:
         return 0.0
     check_interpolation_defined(params)
-    return -math.expm1(-_exp(log_interpolation_parameter(params) + math.log(params.lateral_supply_time)))
+    return -math.expm1(-_exp(log_interpolation_parameter(params) + math.log(params.lateral_transit_time)))
 
 
 def pooled_table(params: DepotMultiBaseSingleLRULateralInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -207,8 +208,8 @@ def pooled_table(params: DepotMultiBaseSingleLRULateralInput, *, raised_precisio
     one site, all its stock in one place and a Poisson pipeline of mean
     lambda_0 (R + S), for stock 0..s^max."""
     pooled = SingleBaseSingleLRUInput(
-        arrival_rate=model_3.depot_arrival_rate(params.as_model_3()),
-        mean_repair_time=depot_repair_time(params) + order_and_ship_time(params),
+        demand_rate=model_3.depot_demand_rate(params.as_model_3()),
+        repair_turnaround_time=depot_repair_and_transit_time(params) + order_and_shipping_time(params),
         unit_price=params.unit_price,
         max_stock_level=max_total_stock(params),
         item_name=POOLED,
@@ -321,20 +322,20 @@ def _bounds_check() -> Check:
 
 
 def _interpolation_check(params: DepotMultiBaseSingleLRULateralInput) -> Check:
-    if params.lateral_supply_time == 0:
+    if params.lateral_transit_time == 0:
         return Check(
             "precompute",
             "all",
-            "The lateral supply time T is 0, so F = 0 (eq. 3-1) whatever A is.",
+            "The lateral transit time T is 0, so F = 0 (eq. 3-1) whatever A is.",
             "expected_backorders = expected_backorders_pooled at every row: the bases act as one.",
             "info",
         )
     return Check(
         "precompute",
         "all",
-        f"S = {order_and_ship_time(params):g} days, R = {depot_repair_time(params):g} days and "
+        f"S = {order_and_shipping_time(params):g} days, R = {depot_repair_and_transit_time(params):g} days and "
         f"D = {average_base_demand(params):g} a day give A = {interpolation_parameter(params):.4g} (eq. 3-2), and "
-        f"T = {params.lateral_supply_time:g} days gives F = {interpolation_value(params):.4g} (eq. 3-1).",
+        f"T = {params.lateral_transit_time:g} days gives F = {interpolation_value(params):.4g} (eq. 3-1).",
         "expected_backorders = expected_backorders_pooled + F (expected_backorders_without_laterals - "
         "expected_backorders_pooled) at every row.",
         "info",
@@ -342,13 +343,13 @@ def _interpolation_check(params: DepotMultiBaseSingleLRULateralInput) -> Check:
 
 
 def _input_values(params: DepotMultiBaseSingleLRULateralInput) -> dict[str, float]:
-    rates = [base.arrival_rate for base in params.bases]
+    rates = [base.demand_rate for base in params.bases]
     return {
         NUMBER_OF_BASES: len(params.bases),
-        ORDER_AND_SHIP_TIME: order_and_ship_time(params),
-        DEPOT_REPAIR_TIME: depot_repair_time(params),
+        ORDER_AND_SHIPPING_TIME: order_and_shipping_time(params),
+        DEPOT_REPAIR_AND_TRANSIT_TIME: depot_repair_and_transit_time(params),
         BASE_DEMAND: average_base_demand(params),
-        LATERAL_SUPPLY_TIME: params.lateral_supply_time,
+        LATERAL_TRANSIT_TIME: params.lateral_transit_time,
         RATE_RATIO: max(rates) / min(rates),
     }
 
@@ -369,13 +370,13 @@ def _range_checks(params: DepotMultiBaseSingleLRULateralInput, *, started: bool)
         "The source's interpolation is applied as given. Its accuracy is known only on the cases it was fitted "
         "on, so these results may be less accurate."
     )
-    if params.lateral_supply_time == 0:
+    if params.lateral_transit_time == 0:
         # F = 0 by the function's form, so the fitted A does not enter
         return [stock]
     checks = []
     for name, value in _input_values(params).items():
         fitted_low, fitted_high = FITTED_RANGES[name]
-        if name == LATERAL_SUPPLY_TIME and value == 0:
+        if name == LATERAL_TRANSIT_TIME and value == 0:
             continue
         if not fitted_low <= value <= fitted_high:
             checks.append(
@@ -388,13 +389,13 @@ def _range_checks(params: DepotMultiBaseSingleLRULateralInput, *, started: bool)
                     "warning",
                 )
             )
-    if params.lateral_supply_time > order_and_ship_time(params):
+    if params.lateral_transit_time > order_and_shipping_time(params):
         checks.append(
             Check(
                 "precompute",
                 "interpolation",
-                f"The lateral supply time T, {params.lateral_supply_time:g} days, is longer than the order and "
-                f"ship time S, {order_and_ship_time(params):g} days; the source restricts eq. 3-1 to T at most S.",
+                f"The lateral transit time T, {params.lateral_transit_time:g} days, is longer than the order and "
+                f"shipping time S, {order_and_shipping_time(params):g} days; the source restricts eq. 3-1 to T at most S.",
                 decision,
                 "warning",
             )
@@ -439,16 +440,16 @@ def postcheck(
     rounding = ROUNDING_ULPS * sys.float_info.epsilon * pooled_pipeline_mean(params)
     reversed_ = lower - upper > BOUND_TOLERANCE * lower.abs() + rounding
     if reversed_.any():
-        if params.lateral_supply_time == 0:
+        if params.lateral_transit_time == 0:
             decision = (
-                "With no lateral supply time the bases act as one, and expected_backorders is "
+                "With no lateral transit time the bases act as one, and expected_backorders is "
                 "expected_backorders_pooled, the model's answer, not an interpolation; it is the bound without "
                 "laterals, VARI-METRIC, that came out below it."
             )
         else:
             decision = (
                 "The interpolation is applied as given there, so expected_backorders lies between the two values, "
-                "not between bounds of the true value. This happens mostly with a short order and ship time, below the "
+                "not between bounds of the true value. This happens mostly with a short order and shipping time, below the "
                 "range the interpolation was fitted on; read expected_backorders_without_laterals there instead: Model 3's "
                 "result for the same stock, with no lateral supply and no fitted function."
             )

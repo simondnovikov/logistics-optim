@@ -9,7 +9,7 @@ EXAMPLE = SingleBaseSingleLRURawInput(
     number_of_systems=40,
     operating_hours_per_system=6.0,
     mtbr_hours=120.0,
-    mean_repair_time=10.0,
+    repair_turnaround_time=10.0,
     unit_price=8500.0,
     item_name="hydraulic_pump",
 )

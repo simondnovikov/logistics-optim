@@ -14,7 +14,13 @@ from ..depot_multi_base_multi_lru.schema import (
     stock_at_bases,
     stock_column,
 )
-from ..depot_multi_base_single_lru.schema import DEPOT, Base
+from ..depot_multi_base_single_lru.schema import (
+    DEPOT,
+    TRANSIT_TO_BASE_DESCRIPTION,
+    TRANSIT_TO_DEPOT_DESCRIPTION,
+    Base,
+)
+from ..depot_multi_base_single_lru_multi_sru.schema import DEPOT_LRU_REPAIR_DESCRIPTION
 from ..single_base_single_lru_multi_sru.schema import SRU
 
 
@@ -28,23 +34,21 @@ class SRUStock(BaseModel):
 
 
 class LRUItem(BaseModel):
-    """One LRU family: an LRU type, its repair and price, where its defects
-    arrive, and its own SRUs."""
+    """One LRU family: an LRU type, its repair and price, where it is
+    removed, and its own SRUs."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare LRU, the same at the depot and every base.")
-    mean_repair_time: float = Field(
+    repair_turnaround_time_sru_in_stock: float = Field(
         ge=0,
-        description=(
-            "Time to repair a defect LRU at the depot workshop when a spare of the SRU it needs is in stock (T_rep)."
-        ),
+        description=f"{DEPOT_LRU_REPAIR_DESCRIPTION} (T_rep.)",
     )
     bases: list[Base] = Field(
-        min_length=1, description="The arrival rate of this LRU's defects at each base; the same bases for every LRU."
+        min_length=1, description="The demand rate of this LRU at each base; the same bases for every LRU."
     )
-    srus: list[SRU] = Field(min_length=1, description="This LRU's SRUs: every defect of it is in exactly one of them.")
+    srus: list[SRU] = Field(min_length=1, description="This LRU's SRUs: every removed one needs exactly one of them replaced.")
     max_item_cost: float = Field(
         gt=0, description="The most to spend on this LRU and its SRUs, at the depot and the bases together."
     )
@@ -83,16 +87,16 @@ class DepotMultiBaseMultiLRUMultiSRUInput(BaseModel):
     stock of every LRU and of its SRUs, several bases with local stock of
     the LRUs, several LRU families sharing one budget (Svanberg, Section
     5.1). Each family alone is Model 5's input. All times are in the time
-    unit of the arrival rates."""
+    unit of the demand rates."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     items: list[LRUItem] = Field(min_length=2)
-    transport_time_base_to_depot: float = Field(
-        ge=0, description="Time to send a defect LRU of any family from a base to the depot (T_bd)."
+    transit_time_base_to_depot: float = Field(
+        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} The same for every LRU (T_bd)."
     )
-    transport_time_depot_to_base: float = Field(
-        ge=0, description="Time to send a functioning LRU of any family from the depot to a base (T_db)."
+    transit_time_depot_to_base: float = Field(
+        ge=0, description=f"{TRANSIT_TO_BASE_DESCRIPTION} The same for every LRU (T_db)."
     )
     cost_cap: float = Field(gt=0, description="C^max: no row of the table costs more than this.")
     number_of_systems: int | None = Field(

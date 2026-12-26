@@ -10,10 +10,10 @@ from logistics_optim.eligibility import check_eligibility, read_frames
 from logistics_optim.models.depot_multi_base_multi_lru import (
     EXAMPLE,
     SPEC,
-    ArrivalRawInput,
     BaseRawInput,
     BaseStock,
     BaseStockRawInput,
+    DemandRateRawInput,
     DepotMultiBaseMultiLRUInput,
     DepotMultiBaseMultiLRURawInput,
     ItemRawInput,
@@ -49,12 +49,12 @@ from logistics_optim.tabular import TabularInputError
 PLACES = ("depot", "n", "s")
 
 
-def lru(name: str, rates: tuple[float, ...], *, unit_price: float, max_stock_level: int, mean_repair_time: float = 3.0) -> LRUItem:
+def lru(name: str, rates: tuple[float, ...], *, unit_price: float, max_stock_level: int, repair_turnaround_time: float = 3.0) -> LRUItem:
     return LRUItem(
         item_name=name,
         unit_price=unit_price,
-        mean_repair_time=mean_repair_time,
-        bases=[Base(base_name=base, arrival_rate=rate) for base, rate in zip(("n", "s"), rates, strict=True)],
+        repair_turnaround_time=repair_turnaround_time,
+        bases=[Base(base_name=base, demand_rate=rate) for base, rate in zip(("n", "s"), rates, strict=True)],
         max_stock_level=max_stock_level,
     )
 
@@ -63,10 +63,10 @@ def small(**update) -> DepotMultiBaseMultiLRUInput:
     values = {
         "items": [
             lru("pump", (0.5, 0.3), unit_price=1.0, max_stock_level=6),
-            lru("radar", (0.2, 0.4), unit_price=1.7, max_stock_level=5, mean_repair_time=2.0),
+            lru("radar", (0.2, 0.4), unit_price=1.7, max_stock_level=5, repair_turnaround_time=2.0),
         ],
-        "transport_time_base_to_depot": 1.0,
-        "transport_time_depot_to_base": 0.5,
+        "transit_time_base_to_depot": 1.0,
+        "transit_time_depot_to_base": 0.5,
         "cost_cap": 1000.0,
     }
     return DepotMultiBaseMultiLRUInput(**values | update)
@@ -95,13 +95,13 @@ def backorder_moments(pmf, stock: int) -> tuple[float, float]:
 
 def direct_backorders(params: DepotMultiBaseMultiLRUInput, item: LRUItem, stock: tuple[int, ...]) -> float:
     """The LRU's expected backorders at the bases with this stock at the depot and each base."""
-    total_rate = sum(base.arrival_rate for base in item.bases)
-    depot_mean = total_rate * (params.transport_time_base_to_depot + item.mean_repair_time)
+    total_rate = sum(base.demand_rate for base in item.bases)
+    depot_mean = total_rate * (params.transit_time_base_to_depot + item.repair_turnaround_time)
     ebo_0, vbo_0 = backorder_moments(lambda k: poisson_pmf(depot_mean, k), stock[0])
     total = 0.0
     for base, base_stock in zip(item.bases, stock[1:], strict=True):
-        share = base.arrival_rate / total_rate
-        in_transit = base.arrival_rate * params.transport_time_depot_to_base
+        share = base.demand_rate / total_rate
+        in_transit = base.demand_rate * params.transit_time_depot_to_base
         mean = in_transit + share * ebo_0
         # the depot's backorders split to the base binomially
         ratio = (in_transit + share * (1 - share) * ebo_0 + share**2 * vbo_0) / mean
@@ -334,17 +334,17 @@ def test_several_units_per_system_are_warned_about_by_lru_and_change_nothing():
 # --- the raw input ---
 
 
-def raw_input(items: list[dict], arrivals: list[tuple] = (), **update) -> DepotMultiBaseMultiLRURawInput:
+def raw_input(items: list[dict], demand_rates: list[tuple] = (), **update) -> DepotMultiBaseMultiLRURawInput:
     values = {
-        "items": [ItemRawInput(**{"unit_price": 10.0, "mean_repair_time": 5.0} | item) for item in items],
+        "items": [ItemRawInput(**{"unit_price": 10.0, "repair_turnaround_time": 5.0} | item) for item in items],
         "bases": [
             BaseRawInput(base_name="n", number_of_systems=10, operating_hours_per_system=6.0),
             BaseRawInput(base_name="s", number_of_systems=4, operating_hours_per_system=21.0, operating_hours_time_unit="week"),
         ],
-        "arrivals": [ArrivalRawInput(item_name=i, base_name=b, arrival_rate=r, arrival_rate_time_unit=u) for i, b, r, u in arrivals],
-        "transport_time_base_to_depot": 12.0,
-        "transport_time_base_to_depot_unit": "hour",
-        "transport_time_depot_to_base": 1.0,
+        "demand_rates": [DemandRateRawInput(item_name=i, base_name=b, demand_rate=r, demand_rate_time_unit=u) for i, b, r, u in demand_rates],
+        "transit_time_base_to_depot": 12.0,
+        "transit_time_base_to_depot_unit": "hour",
+        "transit_time_depot_to_base": 1.0,
     }
     return DepotMultiBaseMultiLRURawInput(**values | update)
 
@@ -360,21 +360,21 @@ BY_PATH = {
 
 @pytest.mark.parametrize("path", BY_PATH)
 def test_each_path_gives_the_rate_at_every_base(path):
-    columns, arrivals, rates = BY_PATH[path]
-    raw = raw_input([{"item_name": "x"} | columns, {"item_name": "other", "mtbr_hours": 60.0}], arrivals)
+    columns, demand_rates, rates = BY_PATH[path]
+    raw = raw_input([{"item_name": "x"} | columns, {"item_name": "other", "mtbr_hours": 60.0}], demand_rates)
 
     params = resolve(raw)
 
     x, other = params.items
-    assert [base.arrival_rate for base in x.bases] == pytest.approx(rates)
-    assert [base.arrival_rate for base in other.bases] == pytest.approx([1.0, 0.2])
-    assert (params.transport_time_base_to_depot, params.transport_time_depot_to_base) == (0.5, 1.0)
+    assert [base.demand_rate for base in x.bases] == pytest.approx(rates)
+    assert [base.demand_rate for base in other.bases] == pytest.approx([1.0, 0.2])
+    assert (params.transit_time_base_to_depot, params.transit_time_depot_to_base) == (0.5, 1.0)
     assert params.number_of_systems == 14
     # Model 3's default horizon, of the whole fleet's pipeline
     pipeline = sum(rates) * (5.0 + 0.5 + 1.0)
     assert x.max_stock_level == math.ceil(pipeline + 10 * math.sqrt(pipeline) + 10)
     assert params.cost_cap == 10.0 * (x.max_stock_level + other.max_stock_level)
-    used = {check.item: check.decision for check in precompute(raw, params) if "arrival rate" in check.finding}
+    used = {check.item: check.decision for check in precompute(raw, params) if "demand rate" in check.finding}
     assert used["x, all bases"].startswith(f"It is taken from the {path} path: {sum(rates):g} per day")
 
 
@@ -385,9 +385,9 @@ def test_the_first_complete_path_is_used_and_a_different_one_warned_about_at_its
         [("x", "n", 0.1, "day"), ("x", "s", 0.5, "day")],
     )
 
-    assert [base.arrival_rate for base in resolve(raw).items[0].bases] == pytest.approx([0.1, 0.5])
-    checks = [check for check in precompute(raw, resolve(raw)) if "arrival rate" in check.finding]
-    assert checks[0].finding == "The arrival rate can be computed from: direct, derived, removal_rate."
+    assert [base.demand_rate for base in resolve(raw).items[0].bases] == pytest.approx([0.1, 0.5])
+    checks = [check for check in precompute(raw, resolve(raw)) if "demand rate" in check.finding]
+    assert checks[0].finding == "The demand rate can be computed from: direct, derived, removal_rate."
     assert [(check.item, check.level) for check in checks if check.level == "warning"] == [
         ("x at n", "warning"),
         ("x at n", "warning"),
@@ -395,17 +395,17 @@ def test_the_first_complete_path_is_used_and_a_different_one_warned_about_at_its
         ("x at s", "warning"),
     ]
     # derived and removal_rate are within 1% of each other: no warning once direct is gone
-    alone = raw.model_copy(update={"arrivals": []})
+    alone = raw.model_copy(update={"demand_rates": []})
     assert not [check for check in precompute(alone, resolve(alone)) if check.level == "warning"]
 
 
-def test_arrivals_that_miss_a_base_are_ignored_when_another_path_is_complete():
+def test_demand_rates_that_miss_a_base_are_ignored_when_another_path_is_complete():
     raw = raw_input(
         [{"item_name": "x", "mtbr_hours": 120.0}, {"item_name": "other", "mtbr_hours": 60.0}], [("x", "n", 99.0, "day")]
     )
 
-    assert [base.arrival_rate for base in resolve(raw).items[0].bases] == pytest.approx([0.5, 0.1])
-    assert precompute(raw, resolve(raw))[0].finding == "The arrival rate can be computed from: derived."
+    assert [base.demand_rate for base in resolve(raw).items[0].bases] == pytest.approx([0.5, 0.1])
+    assert precompute(raw, resolve(raw))[0].finding == "The demand rate can be computed from: derived."
 
 
 def frames(**sheets: pd.DataFrame) -> dict[str, pd.DataFrame]:
@@ -436,20 +436,20 @@ def test_a_repeated_name_is_refused():
     assert [p[0:4:3] for p in problems(frames(bases=bases))] == [("bases", "reserved_base_name")]
 
 
-def test_wrong_arrivals_rows_are_refused_at_their_row():
-    arrivals = example_sheet("arrivals")
+def test_wrong_demand_rates_rows_are_refused_at_their_row():
+    demand_rates = example_sheet("demand_rates")
     extra = pd.DataFrame(
         [
-            {"item_name": "sensor_pod", "base_name": "south", "arrival_rate": 1.0},
-            {"item_name": "senser_pod", "base_name": "south", "arrival_rate": 1.0},
-            {"item_name": "sensor_pod", "base_name": "{west}", "arrival_rate": 1.0},
+            {"item_name": "sensor_pod", "base_name": "south", "demand_rate": 1.0},
+            {"item_name": "senser_pod", "base_name": "south", "demand_rate": 1.0},
+            {"item_name": "sensor_pod", "base_name": "{west}", "demand_rate": 1.0},
         ]
     )
 
-    assert problems(frames(arrivals=pd.concat([arrivals, extra], ignore_index=True))) == [
-        ("arrivals", 3, None, "repeated_arrival", "sensor_pod at south has more than one row"),
-        ("arrivals", 4, "item_name", "unknown_arrivals_name", "senser_pod is not on the items sheet"),
-        ("arrivals", 5, "base_name", "unknown_arrivals_name", "{west} is not on the bases sheet"),
+    assert problems(frames(demand_rates=pd.concat([demand_rates, extra], ignore_index=True))) == [
+        ("demand_rates", 3, None, "repeated_demand_rate", "sensor_pod at south has more than one row"),
+        ("demand_rates", 4, "item_name", "unknown_demand_rates_name", "senser_pod is not on the items sheet"),
+        ("demand_rates", 5, "base_name", "unknown_demand_rates_name", "{west} is not on the bases sheet"),
     ]
 
 
@@ -478,7 +478,7 @@ def test_the_final_input_refuses_the_same_names():
             small(items=items)
 
     def based(item: LRUItem, *names: str, **update) -> LRUItem:
-        return item.model_copy(update={"bases": [Base(base_name=name, arrival_rate=1.0) for name in names]} | update)
+        return item.model_copy(update={"bases": [Base(base_name=name, demand_rate=1.0) for name in names]} | update)
 
     refused("item_name must be unique", [pump, pump])
     refused("base_name must be unique", [based(pump, "n", "n"), based(radar, "n", "n")])
@@ -502,22 +502,22 @@ def blank(sheet: str, *columns: str) -> pd.DataFrame:
 
 ELIGIBILITY = {
     "the example": (lambda: frames(), True),
-    "an arrivals row missing for one base": (lambda: frames(arrivals=example_sheet("arrivals").iloc[:2]), False),
-    "arrivals missing a base of an LRU with another path": (
-        lambda: frames(arrivals=pd.concat([example_sheet("arrivals"), example_sheet("arrivals").iloc[:1].assign(item_name="hydraulic_pump")])),
+    "a demand_rates row missing for one base": (lambda: frames(demand_rates=example_sheet("demand_rates").iloc[:2]), False),
+    "demand_rates missing a base of an LRU with another path": (
+        lambda: frames(demand_rates=pd.concat([example_sheet("demand_rates"), example_sheet("demand_rates").iloc[:1].assign(item_name="hydraulic_pump")])),
         True,
     ),
-    "arrivals for an LRU with another path only": (
-        lambda: frames(arrivals=example_sheet("arrivals").assign(item_name="hydraulic_pump")),
+    "demand_rates for an LRU with another path only": (
+        lambda: frames(demand_rates=example_sheet("demand_rates").assign(item_name="hydraulic_pump")),
         False,
     ),
-    "no arrivals": (lambda: frames(arrivals=example_sheet("arrivals").iloc[:0]), False),
-    "no arrivals, every LRU with another path": (
-        lambda: frames(arrivals=example_sheet("arrivals").iloc[:0], items=example_sheet("items").assign(mtbr_hours=100.0)),
+    "no demand_rates": (lambda: frames(demand_rates=example_sheet("demand_rates").iloc[:0]), False),
+    "no demand_rates, every LRU with another path": (
+        lambda: frames(demand_rates=example_sheet("demand_rates").iloc[:0], items=example_sheet("items").assign(mtbr_hours=100.0)),
         True,
     ),
-    "an arrivals row without a rate": (
-        lambda: frames(arrivals=example_sheet("arrivals").assign(arrival_rate=[None, 1.0, 1.0])),
+    "a demand_rates row without a rate": (
+        lambda: frames(demand_rates=example_sheet("demand_rates").assign(demand_rate=[None, 1.0, 1.0])),
         False,
     ),
     "no fleet at the bases": (lambda: frames(bases=blank("bases", "number_of_systems")), False),
@@ -549,34 +549,34 @@ def test_the_model_can_run_exactly_when_its_tables_are_read(case):
 
 
 def test_an_lru_without_a_path_is_named_with_the_bases_it_lacks():
-    with_rows = eligibility(frames(arrivals=example_sheet("arrivals").iloc[1:2]))
+    with_rows = eligibility(frames(demand_rates=example_sheet("demand_rates").iloc[1:2]))
     assert with_rows.missing == ()
     (problem,) = with_rows.problems
-    assert (problem.sheet, problem.row, problem.kind) == ("items", 2, "uncovered_arrival_rate")
+    assert (problem.sheet, problem.row, problem.kind) == ("items", 2, "uncovered_demand_rate")
     assert problem.message.startswith(
-        "sensor_pod: give its arrival_rate on the arrivals sheet for every base (it has none for north, east), or mtbr_hours + "
+        "sensor_pod: give its demand_rate on the demand_rates sheet for every base (it has none for north, east), or mtbr_hours + "
     )
 
     # with no rows at all it is missing data, as an incomplete path is in every model
-    without = eligibility(frames(arrivals=example_sheet("arrivals").iloc[:0]))
+    without = eligibility(frames(demand_rates=example_sheet("demand_rates").iloc[:0]))
     assert without.problems == ()
     (missing,) = without.missing
-    assert (missing.sheet, missing.target, missing.rows) == ("items", "arrival_rate", (2,))
-    assert missing.alternatives[0] == ("arrivals.arrival_rate",)
+    assert (missing.sheet, missing.target, missing.rows) == ("items", "demand_rate", (2,))
+    assert missing.alternatives[0] == ("demand_rates.demand_rate",)
 
 
 @pytest.mark.parametrize(
-    ("item", "arrivals", "message"),
+    ("item", "demand_rates", "message"),
     [
         ({"mtbr_calendar_time": 1e-323, "mtbr_calendar_time_unit": "hour"}, [], "x at n: mtbr_calendar_time is zero"),
-        ({}, [("x", "n", 1.0, "day"), ("x", "s", 1e307, "hour")], "x at s: its arrival rate per day, from the direct path, comes out as inf"),
-        ({"mtbr_hours": 1.0, "mean_repair_time": 1e-323, "mean_repair_time_unit": "hour"}, [], "x: mean_repair_time, in days, comes out as 0"),
-        ({"mtbr_hours": 1e-10, "mean_repair_time": 1e300}, [], "x: its arrival rates at the bases times"),
+        ({}, [("x", "n", 1.0, "day"), ("x", "s", 1e307, "hour")], "x at s: its demand rate per day, from the direct path, comes out as inf"),
+        ({"mtbr_hours": 1.0, "repair_turnaround_time": 1e-323, "repair_turnaround_time_unit": "hour"}, [], "x: repair_turnaround_time, in days, comes out as 0"),
+        ({"mtbr_hours": 1e-10, "repair_turnaround_time": 1e300}, [], "x: its demand rates at the bases times"),
         ({"mtbr_hours": 1.0, "max_stock_level": 10, "unit_price": 1e308}, [], "x: cost_cap is left blank"),
     ],
 )
-def test_an_input_that_cannot_be_resolved_names_the_lru_and_the_base(item, arrivals, message):
-    raw = raw_input([{"item_name": "x"} | item, {"item_name": "other", "mtbr_hours": 60.0}], arrivals)
+def test_an_input_that_cannot_be_resolved_names_the_lru_and_the_base(item, demand_rates, message):
+    raw = raw_input([{"item_name": "x"} | item, {"item_name": "other", "mtbr_hours": 60.0}], demand_rates)
 
     with pytest.raises(ValueError, match=f"^{message}"):
         resolve(raw)
@@ -587,12 +587,12 @@ def test_an_input_that_cannot_be_resolved_names_the_lru_and_the_base(item, arriv
 
 def test_a_pipeline_that_cannot_be_computed_is_refused_by_lru_and_place():
     pump, radar = small().items
-    huge = small(items=[pump, radar.model_copy(update={"mean_repair_time": 1e50})])
+    huge = small(items=[pump, radar.model_copy(update={"repair_turnaround_time": 1e50})])
 
     for computed in (lambda: precompute(None, huge, raised_precision=True), lambda: analytic_total_efficient_curve(huge, raised_precision=True)):
         with pytest.raises(ValueError, match="^radar at the depot: the mean number of units in its pipeline"):
             computed()
-    slow = small(items=[pump, radar], transport_time_depot_to_base=1e50)
+    slow = small(items=[pump, radar], transit_time_depot_to_base=1e50)
     with pytest.raises(ValueError, match="^pump at n: "):
         precompute(None, slow, raised_precision=True)
 
@@ -610,10 +610,10 @@ def test_the_lrus_whose_horizon_ends_their_curve_are_named():
 
 
 def test_what_model_3_finds_on_an_lrus_curve_is_recorded_under_its_name():
-    # no transport to the bases and a stock far past the depot's pipeline: the recursions lose its backorders
-    params = small(transport_time_depot_to_base=0.0)
+    # no transit to the bases and a stock far past the depot's pipeline: the recursions lose its backorders
+    params = small(transit_time_depot_to_base=0.0)
     pump, radar = params.items
-    params = small(transport_time_depot_to_base=0.0, items=[pump.model_copy(update={"max_stock_level": 60}), radar])
+    params = small(transit_time_depot_to_base=0.0, items=[pump.model_copy(update={"max_stock_level": 60}), radar])
     expected = {
         item.item_name: [
             (check.finding, check.decision, check.level)
@@ -999,7 +999,7 @@ def test_plots_name_every_lru_and_place():
 def test_from_the_pipelines_means_the_curve_is_that_of_the_same_existing_quantity_and_paid_for(raised_precision):
     # the pump's pipelines are 3.2, 2.5 and 1.5 units, the radar's 1.8, 1 and 2, and some of the
     # pump is already owned
-    off = small(transport_time_depot_to_base=5.0, cost_cap=30.0)
+    off = small(transit_time_depot_to_base=5.0, cost_cap=30.0)
     pump, radar = (item.model_copy(update={"max_stock_level": 12}) for item in off.items)
     pump = pump.model_copy(update={"base_stocks": [BaseStock(base_name="n", existing_quantity=4)], "depot_existing_quantity": 1})
     off = off.model_copy(update={"items": [pump, radar], "number_of_systems": 20})
@@ -1052,8 +1052,8 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
         },
     )
 
-    # every LRU at the depot and at every base in the cheapest basket, one of them by its arrivals
+    # every LRU at the depot and at every base in the cheapest basket, one of them by its demand_rates rows
     assert (baskets.loc[0.80].filter(like="stock_level_") > 0).all()
-    assert {row.item_name for row in EXAMPLE.arrivals} == {"sensor_pod"}
+    assert {row.item_name for row in EXAMPLE.demand_rates} == {"sensor_pod"}
     for name in ("input.csv", "outputs.xlsx", "efficient_curve.png", "stock_levels_by_item_and_location.png"):
         assert (output_dir / name).exists()

@@ -273,7 +273,7 @@ steps of an allocation by total expected backorders, not every stock.
     The direction is relative to the model's own marginals only, which are
     approximate in their mean and in their shape, so the column is not a
     bound on the true share and can lie on either side of it. One example
-    from that check, under VARI-METRIC: arrival rates 0.05 and 3, a repair
+    from that check, under VARI-METRIC: demand rates 0.05 and 3, a repair
     time of 1, base-to-depot time 1, depot-to-base time 0, a fleet of 3,
     stock 5 at the depot, 0 and 1 at the bases: the column is 0.744, the
     exact share 0.718. On those rows the column ran from about 0.19 below
@@ -376,7 +376,7 @@ steps of an allocation by total expected backorders, not every stock.
   the fleet is finite, so the backorders never exceed the systems.
 - **A `quantity_per_system` above 1** (Models 1 to 7, 10 and 11, on `items`:
   units of the LRU on each system). Their rate columns give the item's removals
-  as the repair shop receives them, all installed units together, so the
+  as the workshop receives them, all installed units together, so the
   quantity enters no rate. Models 1 to 6, 10 and 11 take the units as one
   pooled item and keep their formulas above, which take every missing unit of
   an item to hold down a system of its own, so their column is not the share of
@@ -443,7 +443,7 @@ one per sheet (no file I/O — read and write the frames however you like):
 
 A `list` field of the raw input becomes a sheet with one row per element (Model
 2: `items`; Models 3 and 6: `items`, `bases`; Model 10: `items`, `bases`,
-`arrivals`, `base_stocks`; Model 11: `items`, `bases`, `arrivals`,
+`demand_rates`, `base_stocks`; Model 11: `items`, `bases`, `demand_rates`,
 `base_stocks`, `srus`; Model 4: `items`, `srus`; Model 5: `items`, `bases`,
 `srus`; Model 8: `items`, `product_variants`, `applications`; Model 9: `items`,
 `operating_program`); the remaining fields are the columns of a single-row
@@ -483,7 +483,7 @@ for result in check_eligibility(frames):       # frames: {sheet name: DataFrame}
 
 One set of tables can hold every model's data. A column that another
 registered model reads on the same sheet is ignored for a model that does
-not (a `settings` sheet holding Model 3's transport times can still run
+not (a `settings` sheet holding Model 3's transit times can still run
 Model 2); a column that no model reads is reported as `unknown_column`, as
 it is most likely a typo. To read such tables for one model, use
 `read_frames(spec, frames)` from `logistics_optim.eligibility` rather than
@@ -492,9 +492,17 @@ does not read: a model that `check_eligibility` says can run is one whose
 `read_frames` succeeds. `own_columns(spec, frames)` gives the tables it
 reads.
 
+An LRU's repair time is two columns of `items`, since it covers something else
+in a model with SRUs: Models 4, 5 and 11 read
+`repair_turnaround_time_sru_in_stock`, without the wait for a spare SRU, which
+they add, and Models 1, 2, 3, 6, 8 and 10 `repair_turnaround_time`. Tables for
+models of both kinds have both columns. In Models 1, 2 and 8 the second runs
+from the removal of a unit to its return to the shelf; in Models 3, 6 and 10,
+which add the transit, from its arrival at the depot's workshop.
+
 Each `missing` entry names what is absent and every alternative way to supply
-it: for an arrival rate with only the operating hours given, `alternatives` is
-`(("arrival_rate",), ("mtbr_hours", "number_of_systems"), ("mtbr_calendar_time",
+it: for a demand rate with only the operating hours given, `alternatives` is
+`(("demand_rate",), ("mtbr_hours", "number_of_systems"), ("mtbr_calendar_time",
 "number_of_systems"), ("removals_per_1000_hours", "number_of_systems"))` —
 add the columns of any one of them. A way that contains all the columns
 of another is not offered, since the shorter one alone completes a path.
@@ -509,6 +517,51 @@ tagged version straight from git:
 ```bash
 uv add "logistics-optim @ git+https://github.com/simondnovikov/logistics-optim@<tag>"
 ```
+
+**Version 0.32.0 renamed** these sheets and columns, and the fields, functions
+and variables called after them. No value changed.
+
+| Where | Old name | New name |
+|---|---|---|
+| `items` of Models 1, 2, 3, 6, 8 and 10; `srus` | `mean_repair_time`, `mean_repair_time_unit` | `repair_turnaround_time`, `repair_turnaround_time_unit` |
+| `items` of Models 4, 5 and 11 | `mean_repair_time`, `mean_repair_time_unit` | `repair_turnaround_time_sru_in_stock`, `repair_turnaround_time_sru_in_stock_unit` |
+| `items` of Model 9 | `base_repair_time`, `base_repair_time_unit` | `base_repair_turnaround_time`, `base_repair_turnaround_time_unit` |
+| `items` of Model 9 | `depot_repair_time`, `depot_repair_time_unit` | `depot_repair_and_transit_time`, `depot_repair_and_transit_time_unit` |
+| `items` of Model 9 | `order_and_ship_time`, `order_and_ship_time_unit` | `order_and_shipping_time`, `order_and_shipping_time_unit` |
+| `items` of Model 9 | `nrts_share` | `depot_repair_share` |
+| `settings` | `transport_time_base_to_depot`, `transport_time_base_to_depot_unit` | `transit_time_base_to_depot`, `transit_time_base_to_depot_unit` |
+| `settings` | `transport_time_depot_to_base`, `transport_time_depot_to_base_unit` | `transit_time_depot_to_base`, `transit_time_depot_to_base_unit` |
+| `settings` | `lateral_supply_time`, `lateral_supply_time_unit` | `lateral_transit_time`, `lateral_transit_time_unit` |
+| `items`, `bases`, `srus`, `demand_rates` | `arrival_rate`, `arrival_rate_time_unit` | `demand_rate`, `demand_rate_time_unit` |
+| the sheet | `arrivals` | `demand_rates` |
+| `srus` | `share_of_lru_failures` | `share_of_lru_removals` |
+
+`mean_repair_time` has two new names because it had two meanings: in a model
+with SRUs an LRU's repair time leaves out the wait for a spare SRU, which the
+model adds, and in the others it leaves out no wait at the workshop.
+`base_mean_repair_time` and `depot_mean_repair_time` of Model 7 keep their
+names: they are one unit's time in one repair channel.
+
+In Python also:
+
+| Where | Old name | New name |
+|---|---|---|
+| Model 10's `raw_schema` | `ArrivalRawInput`, `Arrivals` | `DemandRateRawInput`, `DemandRates` |
+| Models 10 and 11 | `arrivals_by_item()`, `arrival_errors()`, `arrival_rate_at()`, `lru_arrival_rates()` | `demand_rates_by_item()`, `demand_rate_errors()`, `demand_rate_at()`, `lru_demand_rates()` |
+| `input_paths` | `arrival_rate_path_checks()` | `demand_rate_path_checks()` |
+| Models 1 and 8 | `arrival_rate_from_path()` | `demand_rate_from_path()` |
+| Model 1 | `arrival_rate_columns()`, `ARRIVAL_RATE_FIELDS` | `demand_rate_columns()`, `DEMAND_RATE_FIELDS` |
+| Model 3 | `depot_arrival_rate()` | `depot_demand_rate()` |
+| Models 4 and 5 | `lru_arrival_rate()` | `lru_demand_rate()` |
+| Model 4 | `sru_arrival_rates()`, `gives_arrival_rate()`, `arrival_rate_per_day()` | `sru_demand_rates()`, `gives_demand_rate()`, `demand_rate_per_day()` |
+| Model 6 | `order_and_ship_time()`, `ORDER_AND_SHIP_TIME` | `order_and_shipping_time()`, `ORDER_AND_SHIPPING_TIME` |
+| Model 6 | `depot_repair_time()`, `DEPOT_REPAIR_TIME` | `depot_repair_and_transit_time()`, `DEPOT_REPAIR_AND_TRANSIT_TIME` |
+| Model 6 | `LATERAL_SUPPLY_TIME` | `LATERAL_TRANSIT_TIME` |
+| Model 7's final input; its function | `failure_rate`; `failure_rate()` | `demand_rate_per_system`; `demand_rate_per_system()` |
+| Model 9's final input; its function | `failures_per_operating_hour`; `failures_from_path()` | `removals_per_operating_hour`; `removals_from_path()` |
+| the keys of Model 9's `pipeline_means()` | `order_and_ship` | `order_and_shipping` |
+| error kinds | `unknown_arrivals_name`, `repeated_arrival` | `unknown_demand_rates_name`, `repeated_demand_rate` |
+| error kinds | `uncovered_arrival_rate`, `missing_lru_arrival_rate` | `uncovered_demand_rate`, `missing_lru_demand_rate` |
 
 **Version 0.31.0 renamed** these sheets and columns, and the fields, functions
 and variables called after them. No value changed.
@@ -533,13 +586,16 @@ and variables called after them. No value changed.
 In Python, `Subtype`, `FlyingPeriod` and their raw inputs are `ProductVariant`
 and `OperatingPeriod`, `flying_hours()` is `operating_hours()`, and
 `failures_per_flying_hour`, `demand_per_flying_hour` and `per_flying_hour()` end
-in `operating_hour`.
+in `operating_hour`. The error kind `partial_utilization` is
+`partial_operating_hours`, and `repeated_subtype_name` is
+`repeated_product_variant_name`.
 
 A workbook with an old name is refused, by `from_frames` and `read_frames`, and
-the message says the new one: an old column is an `unknown_column`, an old sheet
-of the model a `retired_sheet`. A raw or final input built in Python is not
-checked for them: it ignores an old keyword, as it does any unknown one, and a
-field with a default then has its default.
+the message says the new one (for `mean_repair_time` on `items` that of the
+model, and both for Models 7 and 9, which read neither): an old column is an
+`unknown_column`, an old sheet of the model a `retired_sheet`. A raw or final
+input built in Python is not checked for them: it ignores an old keyword, as it
+does any unknown one, and a field with a default then has its default.
 
 ## Development
 

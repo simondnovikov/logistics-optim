@@ -5,6 +5,7 @@ from collections import Counter
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...pipeline_start import START_DESCRIPTION
+from ..single_base_single_lru.schema import REMOVALS_COUNTED, TURNAROUND_DESCRIPTION
 
 
 class Item(BaseModel):
@@ -13,8 +14,10 @@ class Item(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="Label for this item, used in output tables and plots.")
-    arrival_rate: float = Field(gt=0, description="Poisson intensity of defect arrivals over the fleet, per day.")
-    mean_repair_time: float = Field(gt=0, description="Expected repair time per unit, in days.")
+    demand_rate: float = Field(
+        gt=0, description=f"Poisson intensity of removals over the fleet, per day. {REMOVALS_COUNTED}"
+    )
+    repair_turnaround_time: float = Field(gt=0, description=f"{TURNAROUND_DESCRIPTION} In days.")
     unit_price: float = Field(gt=0, description="Price of one spare.")
     max_stock_level: int = Field(ge=0, description="Highest stock level to tabulate this item up to.")
     existing_quantity: int = Field(
@@ -24,7 +27,7 @@ class Item(BaseModel):
     demand_per_operating_hour: bool = Field(
         default=False,
         description=(
-            "Whether its defects come with operating hours: then its backorders fall on the product variants by the "
+            "Whether its removals come with operating hours: then its backorders fall on the product variants by the "
             "hours they operate (use factors), otherwise by their installed units alone."
         ),
     )

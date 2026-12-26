@@ -4,9 +4,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ...names import check_finite_spares, check_unique
 from ...pipeline_start import START_DESCRIPTION
-from ..depot_multi_base_single_lru.schema import DEPOT
+from ..depot_multi_base_single_lru.schema import (
+    DEPOT,
+    TRANSIT_TO_BASE_DESCRIPTION,
+    TRANSIT_TO_DEPOT_DESCRIPTION,
+)
 from ..depot_multi_base_single_lru.schema import Base as _Model3Base
-from ..single_base_single_lru_multi_sru.schema import SRU
+from ..single_base_single_lru_multi_sru.schema import SRU, SRU_WAIT_ADDED
+
+# of Model 11 too
+DEPOT_LRU_REPAIR_DESCRIPTION = (
+    "Mean time to repair a removed LRU at the depot's workshop, from its arrival there to the shelf, when a spare of the "
+    f"SRU it needs is in stock. {SRU_WAIT_ADDED} The model also adds the transit both ways and the wait of a base while "
+    "the depot has no spare LRU."
+)
 
 
 class Base(_Model3Base):
@@ -18,27 +29,20 @@ class Base(_Model3Base):
 class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
     """Inputs for Model 5: a central depot with the only workshop and stock
     of the LRU and its SRUs, several bases with local stock of the LRU, one
-    repairable LRU whose every defect is in exactly one of several SRUs
-    (Svanberg, Section 5). The LRU's arrival rate at the workshop is the
-    bases' added up. All times are in the time unit of the arrival rates."""
+    repairable LRU, of which every removed unit needs exactly one of several
+    SRUs replaced (Svanberg, Section 5). The LRU's demand rate at the workshop is the
+    bases' added up. All times are in the time unit of the demand rates."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
     depot_unit_price: float = Field(gt=0, description="Price of one spare LRU held at the depot (c_00).")
-    mean_repair_time: float = Field(
+    repair_turnaround_time_sru_in_stock: float = Field(
         ge=0,
-        description=(
-            "Time to repair a defect LRU at the depot workshop when a spare of the SRU it needs is in stock "
-            "(T_rep)."
-        ),
+        description=f"{DEPOT_LRU_REPAIR_DESCRIPTION} (T_rep.)",
     )
-    transport_time_base_to_depot: float = Field(
-        ge=0, description="Time to send a defect LRU from a base to the depot (T_bd)."
-    )
-    transport_time_depot_to_base: float = Field(
-        ge=0, description="Time to send a functioning LRU from the depot to a base (T_db)."
-    )
+    transit_time_base_to_depot: float = Field(ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} (T_bd.)")
+    transit_time_depot_to_base: float = Field(ge=0, description=f"{TRANSIT_TO_BASE_DESCRIPTION} (T_db.)")
     bases: list[Base] = Field(min_length=1)
     srus: list[SRU] = Field(min_length=1)
     cost_cap: float = Field(gt=0, description="C^max: only solutions costing at most this are computed.")

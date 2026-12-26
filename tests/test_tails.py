@@ -213,7 +213,7 @@ def test_levels_read_counts_every_level_whose_probability_is_evaluated(monkeypat
 
 def model_1(name: str, rate: float, time: float, cost: float, top: int, fleet: int | None = None) -> SingleBaseSingleLRUInput:
     return SingleBaseSingleLRUInput(
-        item_name=name, arrival_rate=rate, mean_repair_time=time, unit_price=cost, max_stock_level=top,
+        item_name=name, demand_rate=rate, repair_turnaround_time=time, unit_price=cost, max_stock_level=top,
         number_of_systems=fleet,
     )
 

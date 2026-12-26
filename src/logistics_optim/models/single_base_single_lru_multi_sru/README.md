@@ -1,25 +1,25 @@
 # Model 4: one base, one LRU, several SRU
 
-One type of repairable item ("LRU") at one base, whose every defect is a
-defect in exactly one of its shop-replaceable units ("SRUs"). The base's
-workshop repairs a defect LRU by fitting a spare of that SRU, and repairs
-the SRU itself. Spares are bought of the LRU and of each SRU. The result is
-the efficient curve: the solutions the source's heuristic computes, each a
-stock of the LRU and of every SRU, and which of them are efficient. This
-file documents the code in this directory — how to use the schemas and
-what each function computes.
+One type of repairable item ("LRU") at one base, of which every removed unit
+needs exactly one of its shop-replaceable units ("SRUs") replaced. The base's
+workshop repairs a removed LRU by fitting a spare of that SRU, and repairs the
+SRU itself. Spares are bought of the LRU and of each SRU. The result is the
+efficient curve: the solutions the source's heuristic computes, each a stock
+of the LRU and of every SRU, and which of them are efficient. This file
+documents the code in this directory — how to use the schemas and what each
+function computes.
 
 ## Final input (`schema.py`)
 
 `SingleBaseSingleLRUMultiSRUInput`, every time in the time unit of the
-SRUs' arrival rates. Every number is finite.
+SRUs' demand rates. Every number is finite.
 
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text, default `item` | Label for the LRU. |
 | `unit_price` | float, above 0 | Price of one spare LRU. |
-| `mean_repair_time` | float, at least 0 | Time to repair a defect LRU when a spare of the SRU it needs is in stock: finding the defect SRU, taking it out, fitting the spare and testing. May be 0. |
-| `srus` | list of at least one `SRU` | `sru_name`, `arrival_rate` of its defects, `mean_repair_time` of one of its defect units (above 0) and `unit_price` of one spare. Names are unique and differ from `item_name`, since each names a stock column of the result. The LRU's arrival rate is not a field: it is the SRUs' added up. |
+| `repair_turnaround_time_sru_in_stock` | float, at least 0 | Mean time to repair a removed LRU, from its removal to its return to the shelf, when a spare of the SRU it needs is in stock; may be 0. The model adds the wait for a spare SRU, so a measured turnaround time, which has it, would count it twice. |
+| `srus` | list of at least one `SRU` | `sru_name`, `demand_rate` of its removals, its `repair_turnaround_time` (above 0), from its removal from the LRU to its return to the workshop's shelf, and `unit_price` of one spare. Names are unique and differ from `item_name`, since each names a stock column of the result. The LRU's demand rate is not a field: it is the SRUs' added up. |
 | `cost_cap` | float, above 0 | Only solutions costing at most this are computed. |
 | `approximation` | `vari-metric` (default) or `metric` | The distribution taken for the number of LRUs in repair (see `lru_table`). |
 | `number_of_systems` | int above 0, optional | Fleet size, used only for the `availability` column and its target lookups. |
@@ -31,22 +31,24 @@ SRUs' arrival rates. Every number is finite.
 three sheets:
 
 - `items` — exactly one `ItemRawInput` row, the LRU:
-    - `item_name`, `unit_price`, `mean_repair_time` and
-      `mean_repair_time_unit`, the columns Models 1 to 3 have on their
-      `items` sheet; here `mean_repair_time` may be 0.
-    - Optionally its arrival rate, in any of Model 1's four ways, with
+    - `item_name`, `unit_price`, `repair_turnaround_time_sru_in_stock` and
+      `repair_turnaround_time_sru_in_stock_unit`. The first two are columns
+      that Models 1 to 3 have on their `items` sheet; the repair time is
+      another one than their `repair_turnaround_time`, since it leaves out the
+      wait for a spare SRU, and may be 0.
+    - Optionally its demand rate, in any of Model 1's four ways, with
       Model 1's column names, units and meaning. It is needed only when an
-      SRU gives its share of the LRU's failures. `gives_arrival_rate()`
+      SRU gives its share of the LRU's removals. `gives_demand_rate()`
       says whether one way is complete, `as_model_1()` turns the row into
       Model 1's raw input (with placeholder repair time and price), and
-      `arrival_rate_per_day()` is Model 1's `arrival_rate_from_path` on its
+      `demand_rate_per_day()` is Model 1's `demand_rate_from_path` on its
       first complete way.
     - `number_of_systems` is the fleet the LRU is installed across, and
       `quantity_per_system` the LRU's units on each system.
     - `start_at_pipeline_mean` holds for the LRU and its SRUs.
 - `srus` — one `SRURawInput` row per SRU: `sru_name`, `unit_price`,
-  `mean_repair_time` and its unit, and the SRU's arrival rate in one of two
-  ways (`INPUT_PATHS`, below).
+  `repair_turnaround_time` and its unit, and the SRU's demand rate in one of
+  two ways (`INPUT_PATHS`, below).
 - `settings` — one row: `cost_cap`; `approximation`, read in any letter
   case; `number_of_systems`.
 
@@ -57,14 +59,14 @@ blank.
 |---|---|---|---|
 | `items` | `item_name` | Label of the LRU; `item` when blank. | — |
 | `items` | `unit_price` | Price of one spare LRU (required). | price |
-| `items` | `mean_repair_time` | Time to repair a defect LRU given a spare of its SRU (required, may be 0). | `mean_repair_time_unit` |
-| `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
-| `items` | `arrival_rate` | LRU defects; needed only for SRUs given by `share_of_lru_failures`. | per `arrival_rate_time_unit` |
-| `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `items` | `repair_turnaround_time_sru_in_stock` | Mean time to repair a removed LRU, from its removal to its return to the shelf, when a spare of the SRU it needs is in stock; may be 0. The model adds the wait for a spare SRU, so a measured turnaround time, which has it, would count it twice (required). | `repair_turnaround_time_sru_in_stock_unit` |
+| `items` | `repair_turnaround_time_sru_in_stock_unit` | Time unit of `repair_turnaround_time_sru_in_stock`. | time unit |
+| `items` | `demand_rate` | Removals of the LRU; needed only for SRUs given by `share_of_lru_removals`. | per `demand_rate_time_unit` |
+| `items` | `demand_rate_time_unit` | Time unit of `demand_rate`. | time unit |
 | `items` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
 | `items` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals of the LRU, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals of the LRU on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals (MTBR) of the LRU on one system, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean time between removals (MTBR) of the LRU on one system, in calendar time. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals of the LRU per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
@@ -72,26 +74,28 @@ blank.
 | `items` | `number_of_systems` | Fleet size the LRU is installed across. | systems |
 | `srus` | `sru_name` | Label of the SRU (required). | — |
 | `srus` | `unit_price` | Price of one spare of this SRU (required). | price |
-| `srus` | `mean_repair_time` | Expected repair time of a defect unit of this SRU (required). | `mean_repair_time_unit` |
-| `srus` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
-| `srus` | `arrival_rate` | Defects of this SRU, if known. | per `arrival_rate_time_unit` |
-| `srus` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
-| `srus` | `share_of_lru_failures` | Fraction of the LRU's defects that are in this SRU (above 0, at most 1). | fraction |
+| `srus` | `repair_turnaround_time` | Mean time from the removal of this SRU from the LRU to its return to the shelf of the same workshop, every wait in between included: the model adds none (required). | `repair_turnaround_time_unit` |
+| `srus` | `repair_turnaround_time_unit` | Time unit of `repair_turnaround_time`. | time unit |
+| `srus` | `demand_rate` | Removals of this SRU from the LRU, if known. | per `demand_rate_time_unit` |
+| `srus` | `demand_rate_time_unit` | Time unit of `demand_rate`. | time unit |
+| `srus` | `share_of_lru_removals` | Fraction of the LRU's removals in which this SRU is the one to replace (above 0, at most 1). | fraction |
 | `settings` | `cost_cap` | `C^max`; when blank, see `resolve()`. | cost |
 | `settings` | `approximation` | `vari-metric` (default) or `metric`. | — |
 | `settings` | `number_of_systems` | Fleet size, for availability targets; when blank, the `items` sheet's. | systems |
 
 `SRURawInput.INPUT_PATHS`:
 
-| Target field | Path | Columns | Arrival rate |
+| Target field | Path | Columns | Demand rate |
 |---|---|---|---|
-| `arrival_rate` of the SRU | `direct` | `arrival_rate` | as given |
-| `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU, times the LRU's arrival rate from the `items` sheet |
+| `demand_rate` of the SRU | `direct` | `demand_rate` | as given |
+| `demand_rate` of the SRU | `share` | `share_of_lru_removals` | the fraction of the LRU's removals in which this SRU is the one to replace, times the LRU's demand rate from the `items` sheet |
 
-The LRU's own arrival rate on `items`, when given, is by Model 1's four paths
-(Model 1's `INPUT_PATHS`). Every path gives the LRU's removals as the repair
-shop receives them, all installed units together: `quantity_per_system` does
-not enter the rate. Models 8 and 9 read their `mtbr_hours` and
+The LRU's own demand rate on `items`, when given, is by Model 1's four paths
+(Model 1's `INPUT_PATHS`). Every path gives the LRU's removals as the workshop
+receives them, all installed units together: `quantity_per_system` does not
+enter the rate. Every removal that sends a unit to the workshop counts,
+scheduled ones included, since each needs a spare; a mean time between
+failures (MTBF) is another figure. Models 8 and 9 read their `mtbr_hours` and
 `removals_per_1000_hours` (Model 8 also `mtbr_calendar_time`) per installed
 unit, as their sources define them, so where a part has more than one unit per
 system (`quantity_per_system` above 1) the same column means a different rate
@@ -99,12 +103,12 @@ to them.
 
 Validation refuses repeated SRU names, an SRU named like the LRU, and an
 SRU whose rate comes from its share when the `items` sheet gives the LRU no
-arrival rate (`missing_lru_arrival_rate`, reported on the `srus` sheet).
+demand rate (`missing_lru_demand_rate`, reported on the `srus` sheet).
 `SRURawInput.path_checks(lru_rate)` records which way gave an SRU's rate,
 and warns when its other way is complete and more than 1% away, or cannot
 be computed.
 
-### `sru_arrival_rates(raw)`
+### `sru_demand_rates(raw)`
 
 Gives every SRU's rate per day.
 
@@ -148,9 +152,9 @@ negative when that alone is over the cap.
 
 The name of the LRU's stock column.
 
-### `lru_arrival_rate(params)`
+### `lru_demand_rate(params)`
 
-The SRUs' arrival rates added up.
+The SRUs' demand rates added up.
 
 ### `sru_tables(params, *, raised_precision=False, least_stocks=None)`
 
@@ -197,7 +201,7 @@ mean and variance come from the LRU's own repair pipeline and the SRUs'
 summed backorders. The distribution:
 
 - Poisson under `metric`, and under `vari-metric` when no SRU is stocked:
-  Model 1's `backorder_table` with the LRU's arrival rate and the mean
+  Model 1's `backorder_table` with the LRU's demand rate and the mean
   divided by it as the time.
 - Negative binomial (Model 3's `negative_binomial_table`) under
   `vari-metric` when an SRU is stocked.
@@ -211,7 +215,7 @@ summed backorders. The distribution:
   variance-to-mean ratio less 1 is formed from the SRUs' values alone, so
   that a great many LRUs in repair do not round it away.
 - Empty (Model 3's `empty_pipeline_table`) where the mean divided by the
-  arrival rate is not positive as a double: only with no LRU repair time
+  demand rate is not positive as a double: only with no LRU repair time
   and the SRUs' backorders at or below zero in the arithmetic used
   (`postcheck` reports it).
 
@@ -272,8 +276,8 @@ cheapest computed solution that meets it, which need not be efficient.
 ## Range, precision and checks
 
 With `start_at_pipeline_mean` on, each SRU starts at the mean number of its
-units in repair, its arrival rate times its repair time, and the LRU at the
-mean number in repair when no SRU is waited for, its arrival rate times its
+units in repair, its demand rate times its repair time, and the LRU at the
+mean number in repair when no SRU is waited for, its demand rate times its
 own repair time, each rounded down.
 
 That stock is bought: `cumulative_cost` counts it in every row, and so do the
@@ -290,7 +294,7 @@ off. `precompute` then records a `warning` naming the limit, and otherwise an
 `table_rows` and `work` count from the start.
 
 With a `quantity_per_system` above 1 the installed LRUs are one pooled
-item: the LRU's arrival rate, as given, is that of all of them, and an LRU
+item: the LRU's demand rate, as given, is that of all of them, and an LRU
 backorder is a unit missing from any system. `availability` is still the
 expected share of systems up with every LRU backorder an empty slot on a
 system of its own. It is therefore not the share of systems with all their
@@ -358,7 +362,7 @@ Raises the `ValueError` above. `analytic_efficient_curve`,
 ### `precompute(raw, params, *, raised_precision=False)`
 
 Records, when `raw` has them, Model 1's input path checks for the LRU's
-arrival rate (when it gives one) and each SRU's path checks, and a
+demand rate (when it gives one) and each SRU's path checks, and a
 `warning` when the SRUs' rates add up to more than 1% away from the LRU's
 own: the SRUs' sum is used. Then the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`), the checks of the start at the pipelines' means, one `info` check saying the computation
 runs in doubles, with the largest pipeline mean, or, when asked, in

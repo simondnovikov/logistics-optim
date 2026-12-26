@@ -117,7 +117,7 @@ def pipeline_start(
     if not params.start_at_pipeline_mean:
         return no_start({params.item_name: held})
     means = {DEPOT: pipeline_means(params)[DEPOT]} | {
-        base.base_name: base.arrival_rate * params.transport_time_depot_to_base for base in params.bases
+        base.base_name: base.demand_rate * params.transit_time_depot_to_base for base in params.bases
     }
     return starting_stocks(
         [
@@ -139,10 +139,10 @@ def _least_stocks(params: DepotMultiBaseSingleLRUInput, least_stocks: Mapping[st
 
 
 def _most_held(params: DepotMultiBaseSingleLRUInput, least: Mapping[str, int]) -> dict[float, int]:
-    """By arrival rate, the largest least stock of the bases that have it: they share one table."""
+    """By demand rate, the largest least stock of the bases that have it: they share one table."""
     held: dict[float, int] = {}
     for base in params.bases:
-        held[base.arrival_rate] = max(held.get(base.arrival_rate, 0), least[base.base_name])
+        held[base.demand_rate] = max(held.get(base.demand_rate, 0), least[base.base_name])
     return held
 
 
@@ -169,13 +169,13 @@ def most_relative_excess(mean: float) -> float:
 def base_pipeline_bounds(
     params: DepotMultiBaseSingleLRUInput, *, least_stocks: Mapping[str, int] | None = None
 ) -> dict[float, tuple[float, float, float]]:
-    """For each arrival rate a base has, at most the least and at least the
+    """For each demand rate a base has, at most the least and at least the
     largest mean its pipeline can have at any depot stock up to s^max
     (above the depot's of `least_stocks`), and at least its largest
     variance-to-mean ratio, 1 + share (VBO_0 - EBO_0) / (lambda_0 T_db +
     EBO_0) by (3.8)-(3.9), share its part of lambda_0."""
-    rates = {base.arrival_rate for base in params.bases}
-    total, time = depot_arrival_rate(params), params.transport_time_depot_to_base
+    rates = {base.demand_rate for base in params.bases}
+    total, time = depot_demand_rate(params), params.transit_time_depot_to_base
     held = _least_stocks(params, least_stocks)[DEPOT]
     depot, top = total * depot_time(params), as_work(held + max_total_stock(params))
     least = total * time + least_backorders(depot, top)
@@ -191,8 +191,8 @@ def base_pipeline_bounds(
 
 def distinct_bases(params: DepotMultiBaseSingleLRUInput) -> int:
     """How many tables `base_tables` computes at one depot stock: one per
-    arrival rate."""
-    return len({base.arrival_rate for base in params.bases})
+    demand rate."""
+    return len({base.demand_rate for base in params.bases})
 
 
 def _base_tables_work(
@@ -276,23 +276,23 @@ def availability_work(
     )
 
 
-def depot_arrival_rate(params: DepotMultiBaseSingleLRUInput) -> float:
-    """lambda_0: the bases' arrival rates added up, infinite beyond a double."""
-    return rounded_sum([base.arrival_rate for base in params.bases])
+def depot_demand_rate(params: DepotMultiBaseSingleLRUInput) -> float:
+    """lambda_0: the bases' demand rates added up, infinite beyond a double."""
+    return rounded_sum([base.demand_rate for base in params.bases])
 
 
 def depot_time(params: DepotMultiBaseSingleLRUInput) -> float:
-    """T_0: transport from a base to the depot, then repair (3.1)."""
-    return params.transport_time_base_to_depot + params.mean_repair_time
+    """T_0: transit from a base to the depot, then repair (3.1)."""
+    return params.transit_time_base_to_depot + params.repair_turnaround_time
 
 
 def pipeline_means(params: DepotMultiBaseSingleLRUInput) -> dict[str, float]:
     """The largest mean of each pipeline the computation tabulates: the
     depot's (3.1), and each base's with no stock at the depot (3.13)."""
     t_0 = depot_time(params)
-    means = {DEPOT: depot_arrival_rate(params) * t_0}
+    means = {DEPOT: depot_demand_rate(params) * t_0}
     for base in params.bases:
-        means[base.base_name] = base.arrival_rate * (params.transport_time_depot_to_base + t_0)
+        means[base.base_name] = base.demand_rate * (params.transit_time_depot_to_base + t_0)
     return means
 
 
@@ -416,16 +416,16 @@ def postcheck_findings(
 
 def empty_findings(params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame) -> list[str]:
     """The rows where the bases' pipelines were taken as empty, a sentence,
-    if there are any: with no transport time from the depot, and the
+    if there are any: with no transit time from the depot, and the
     depot's expected backorders not above zero as a double."""
-    if params.transport_time_depot_to_base > 0:
+    if params.transit_time_depot_to_base > 0:
         return []
     empty = (table[DEPOT_STOCK] > 0) & (table["depot_expected_backorders"] <= 0)
     if not empty.any():
         return []
     finding = (
         f"depot_expected_backorders is not above zero in {int(empty.sum())} of {len(table)} rows, the "
-        f"first at total stock {empty.idxmax()}; with no transport time from the depot the bases' "
+        f"first at total stock {empty.idxmax()}; with no transit time from the depot the bases' "
         "pipelines were taken as empty there, although they hold a small positive number of units."
     )
     return [finding]
@@ -439,8 +439,8 @@ def depot_table(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool 
 
 def _depot_input(params: DepotMultiBaseSingleLRUInput, least_stock: int = 0) -> SingleBaseSingleLRUInput:
     return SingleBaseSingleLRUInput(
-        arrival_rate=depot_arrival_rate(params),
-        mean_repair_time=depot_time(params),
+        demand_rate=depot_demand_rate(params),
+        repair_turnaround_time=depot_time(params),
         unit_price=params.unit_price,
         max_stock_level=least_stock + max_total_stock(params),
         item_name=DEPOT,
@@ -472,11 +472,11 @@ def _pipeline_moments(
 ) -> list[tuple]:
     """`pipeline_moments`' rows, each base's name first, for `bases` (all of them if None)."""
     number = type(depot_ebo)
-    lam_0 = sum(number(base.arrival_rate) for base in params.bases)
-    t_db = number(params.transport_time_depot_to_base)
+    lam_0 = sum(number(base.demand_rate) for base in params.bases)
+    t_db = number(params.transit_time_depot_to_base)
     rows = []
     for base in params.bases if bases is None else bases:
-        lam_j = number(base.arrival_rate)
+        lam_j = number(base.demand_rate)
         mean = lam_j * (t_db + depot_ebo / lam_0)
         above = (lam_j / lam_0) ** 2 * (depot_vbo - depot_ebo)
         excess = above / mean if mean > 0 else mean * 0
@@ -516,7 +516,7 @@ def negative_binomial_columns(mean: float, excess: float, max_stock_level: int) 
 
 def empty_pipeline_table(name: str, mean: float, unit_price: float, max_stock_level: int) -> pd.DataFrame:
     """A base's backorder table when its pipeline mean is not positive: no
-    transport time from the depot and no depot backorders in the arithmetic
+    transit time from the depot and no depot backorders in the arithmetic
     used, so the pipeline holds nothing and nothing is backordered. `mean`
     only gives the arithmetic (`float` or `Decimal`)."""
     return columns_table(empty_pipeline_columns(mean, max_stock_level), name, unit_price)
@@ -564,18 +564,18 @@ def _pipelines(
     return pipelines
 
 
-def pipeline_distribution(arrival_rate: float, pipeline: tuple, number: type = float) -> Distribution:
+def pipeline_distribution(demand_rate: float, pipeline: tuple, number: type = float) -> Distribution:
     """A base's pipeline (`base_pipelines`) as its mean and
     excess, its variance-to-mean ratio less 1, as
     `logistics_optim.availability` takes it, in
     `number`s (`float` or `Decimal`): an excess of 0 for a Poisson pipeline,
-    with Model 1's mean, `arrival_rate` times the pipeline time, and a mean
+    with Model 1's mean, `demand_rate` times the pipeline time, and a mean
     of 0 for an empty one."""
     kind, *values = pipeline
     if kind == "empty":
         return number(0), number(0)
     if kind == "poisson":
-        return number(arrival_rate * values[0]), number(0)
+        return number(demand_rate * values[0]), number(0)
     return tuple(values)
 
 
@@ -596,14 +596,14 @@ def base_tables(
     depot's variance does not come out above its mean with the depot holding
     stock, which (3.11)-(3.12) rule out but doubles give where both are next to the
     smallest one or the depot's pipeline is a tiny fraction of a unit, the Poisson
-    limit (3.16)-(3.17) is used. Where the mean is not positive (no transport
+    limit (3.16)-(3.17) is used. Where the mean is not positive (no transit
     time from the depot and EBO_0 at or below zero in the arithmetic used),
-    `empty_pipeline_table`. Bases with the same arrival rate have the same
+    `empty_pipeline_table`. Bases with the same demand rate have the same
     pipeline, and share one table, each with its own name. At raised precision the tables hold
     `Decimal` values, and `depot_ebo`/`depot_vbo` must be `Decimal`s."""
     if levels is None:
         levels = max_total_stock(params) - depot_stock
-    levels_of = {base.arrival_rate: levels for base in params.bases}
+    levels_of = {base.demand_rate: levels for base in params.bases}
     columns = _base_columns(params, depot_stock, depot_ebo, depot_vbo, levels_of, raised_precision=raised_precision)
     return {name: columns_table(own, name, params.unit_price) for name, own in columns.items()}
 
@@ -618,7 +618,7 @@ def _base_columns(
     raised_precision: bool,
 ) -> dict[str, Columns]:
     """`base_tables`' computation: each base's columns as arrays, for base
-    stock 0..`levels_of` its arrival rate, the same ones for bases with the
+    stock 0..`levels_of` its demand rate, the same ones for bases with the
     same pipeline."""
     pipelines = base_pipelines(params, depot_stock, depot_ebo, depot_vbo)
     columns: dict[str, Columns] = {}
@@ -626,16 +626,16 @@ def _base_columns(
     with localcontext(decimal_context()):
         for base in params.bases:
             name, pipeline = base.base_name, pipelines[base.base_name]
-            levels = levels_of[base.arrival_rate]
-            key = (base.arrival_rate, pipeline)
+            levels = levels_of[base.demand_rate]
+            key = (base.demand_rate, pipeline)
             if key not in computed:
                 kind, *values = pipeline
                 if kind == "empty":
                     computed[key] = empty_pipeline_columns(values[0], levels)
                 elif kind == "poisson":
                     poisson = SingleBaseSingleLRUInput(
-                        arrival_rate=base.arrival_rate,
-                        mean_repair_time=values[0],
+                        demand_rate=base.demand_rate,
+                        repair_turnaround_time=values[0],
                         unit_price=params.unit_price,
                         max_stock_level=levels,
                         item_name=name,
@@ -679,19 +679,19 @@ def _base_backorders(
             tables = (Backorders(own["backorder_prob"], own["expected_backorders"]) for own in columns.values())
             yield from_least(tables, stock)
         return
-    # bases with the same arrival rate have the same pipeline
-    distinct = {base.arrival_rate: base for base in params.bases}
+    # bases with the same demand rate have the same pipeline
+    distinct = {base.demand_rate: base for base in params.bases}
     places = {rate: place for place, rate in enumerate(distinct)}
-    order = [places[base.arrival_rate] for base in params.bases]
+    order = [places[base.demand_rate] for base in params.bases]
     bases = list(distinct.values())
 
     def pipelines(stock: int) -> list[tuple[float, float, int]]:
         taken = _pipelines(params, stock, depot_ebo[stock], depot_vbo[stock], bases)
-        distributions = [pipeline_distribution(base.arrival_rate, taken[base.base_name]) for base in bases]
+        distributions = [pipeline_distribution(base.demand_rate, taken[base.base_name]) for base in bases]
         for base, (mean, _) in zip(bases, distributions, strict=True):
             check_finite_product(base.base_name, mean)
         return [
-            (mean, excess, top - stock + 1 + held[base.arrival_rate])
+            (mean, excess, top - stock + 1 + held[base.demand_rate])
             for base, (mean, excess) in zip(bases, distributions, strict=True)
         ]
 
@@ -863,7 +863,7 @@ BACKORDER_ROUNDING = 1e-9
 
 
 def least_base_backorders(
-    arrival_rates: Sequence[float], waiting: float, starts: Sequence[int], spares: int, largest_mean: float
+    demand_rates: Sequence[float], waiting: float, starts: Sequence[int], spares: int, largest_mean: float
 ) -> np.ndarray:
     """At most the bases' expected backorders added up with k = 0..`spares`
     spares above their `starts`, wherever they are, when no base waits less
@@ -872,7 +872,7 @@ def least_base_backorders(
     allocation over Poisson pipelines of that time. A pipeline with a larger
     mean has no fewer backorders at any stock, nor has a negative binomial
     one with the same mean, a Poisson whose mean varies."""
-    pipelines = [(rate * waiting, 0.0, start + spares + 1) for rate, start in zip(arrival_rates, starts, strict=True)]
+    pipelines = [(rate * waiting, 0.0, start + spares + 1) for rate, start in zip(demand_rates, starts, strict=True)]
     (tables,) = grouped_backorders([pipelines])
     allocation = marginal_allocation(
         [1.0] * len(starts),
@@ -891,8 +891,8 @@ def _least_backorders(
     spares above the bases' `least` stocks: no base waits less for the depot
     than with the depot's fewest backorders."""
     return least_base_backorders(
-        [base.arrival_rate for base in params.bases],
-        params.transport_time_depot_to_base + depot[0].min() / depot_arrival_rate(params),
+        [base.demand_rate for base in params.bases],
+        params.transit_time_depot_to_base + depot[0].min() / depot_demand_rate(params),
         [least[base.base_name] for base in params.bases],
         max_total_stock(params),
         max(pipeline_means(params).values()),
@@ -1062,11 +1062,11 @@ def _fleet(params: DepotMultiBaseSingleLRUInput, table: pd.DataFrame, *, raised_
         depot_ebo, depot_vbo = (values[depot_stock] for values in depot)
         pipelines = base_pipelines(params, depot_stock, depot_ebo, depot_vbo)
         distributions = {
-            base.base_name: pipeline_distribution(base.arrival_rate, pipelines[base.base_name], number)
+            base.base_name: pipeline_distribution(base.demand_rate, pipelines[base.base_name], number)
             for base in params.bases
         }
         if raised_precision:
-            levels_of = dict.fromkeys((base.arrival_rate for base in params.bases), int(levels.max()))
+            levels_of = dict.fromkeys((base.demand_rate for base in params.bases), int(levels.max()))
             columns = _base_columns(params, depot_stock, depot_ebo, depot_vbo, levels_of, raised_precision=True)
             with localcontext(decimal_context()):
                 down[rows] = decimal_fleet_systems_down_at(columns, levels, fleet, distributions)

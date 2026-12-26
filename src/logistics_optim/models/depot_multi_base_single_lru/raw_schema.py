@@ -2,8 +2,8 @@
 model-ready `DepotMultiBaseSingleLRUInput`.
 
 Three sheets: `items` (the one LRU: name, price, repair time at the depot),
-`bases` (one row per base, with Model 1's alternative ways of giving an
-arrival rate) and `settings` (transport times, cost cap, approximation,
+`bases` (one row per base, with Model 1's alternative ways of giving a
+demand rate) and `settings` (transit times, cost cap, approximation,
 fleet size). Each time carries its own unit; `resolve()` converts them all
 via `logistics_optim.units`.
 """
@@ -27,10 +27,18 @@ from ..single_base_single_lru.raw_schema import (
     MTBR_HOURS_DESCRIPTION,
     REMOVALS_PER_1000_HOURS_DESCRIPTION,
     SingleBaseSingleLRURawInput,
-    arrival_rate_columns,
-    arrival_rate_from_path,
+    demand_rate_columns,
+    demand_rate_from_path,
 )
-from .schema import DEPOT, Approximation, DepotMultiBaseSingleLRUInput
+from ..single_base_single_lru.schema import REMOVALS_COUNTED
+from .schema import (
+    DEPOT,
+    DEPOT_TURNAROUND_DESCRIPTION,
+    TRANSIT_TO_BASE_DESCRIPTION,
+    TRANSIT_TO_DEPOT_DESCRIPTION,
+    Approximation,
+    DepotMultiBaseSingleLRUInput,
+)
 
 
 class ItemRawInput(BaseModel):
@@ -40,16 +48,16 @@ class ItemRawInput(BaseModel):
 
     item_name: str = Field(default="item", description="Label used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare, the same at the depot and every base.")
-    mean_repair_time: float = Field(
-        gt=0, description="Expected repair time per unit at the depot workshop, in mean_repair_time_unit."
+    repair_turnaround_time: float = Field(
+        gt=0, description=f"{DEPOT_TURNAROUND_DESCRIPTION} In repair_turnaround_time_unit."
     )
-    mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    repair_turnaround_time_unit: TimeUnit = Field(default="day", description="Time unit of repair_turnaround_time.")
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
 
 class BaseRawInput(BaseModel):
-    """One base, as a row of the `bases` sheet. Its arrival rate is given in
+    """One base, as a row of the `bases` sheet. Its demand rate is given in
     any of the ways Model 1's raw input accepts (`INPUT_PATHS`, the same)."""
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -57,10 +65,15 @@ class BaseRawInput(BaseModel):
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = SingleBaseSingleLRURawInput.INPUT_PATHS
 
     base_name: str = Field(description="Label for this base, used in output tables and plots.")
-    arrival_rate: float | None = Field(
-        default=None, gt=0, description="Defect arrivals at this base per arrival_rate_time_unit, if already known."
+    demand_rate: float | None = Field(
+        default=None,
+        gt=0,
+        description=(
+            "Removals at this base per demand_rate_time_unit, all installed units together, if already known. "
+            f"{REMOVALS_COUNTED}"
+        ),
     )
-    arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
+    demand_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of demand_rate.")
     operating_hours_per_system: float | None = Field(
         default=None, gt=0, description="Operating hours per system per operating_hours_time_unit."
     )
@@ -79,11 +92,11 @@ class BaseRawInput(BaseModel):
         return self
 
     def as_model_1(self) -> SingleBaseSingleLRURawInput:
-        """This base's arrival-rate columns as Model 1's raw input (`arrival_rate_columns`)."""
-        return arrival_rate_columns(self, self.base_name)
+        """This base's demand-rate columns as Model 1's raw input (`demand_rate_columns`)."""
+        return demand_rate_columns(self, self.base_name)
 
     def path_checks(self) -> list[Check]:
-        """Model 1's record of which path gave the arrival rate, under the base's name."""
+        """Model 1's record of which path gave the demand rate, under the base's name."""
         return self.as_model_1().path_checks()
 
 
@@ -94,17 +107,17 @@ class DepotMultiBaseSingleLRURawInput(BaseModel):
 
     items: list[ItemRawInput] = Field(min_length=1, max_length=1)
     bases: list[BaseRawInput] = Field(min_length=1)
-    transport_time_base_to_depot: float = Field(
-        ge=0, description="Time to send a defect unit from a base to the depot, in its _unit."
+    transit_time_base_to_depot: float = Field(
+        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit."
     )
-    transport_time_base_to_depot_unit: TimeUnit = Field(
-        default="day", description="Time unit of transport_time_base_to_depot."
+    transit_time_base_to_depot_unit: TimeUnit = Field(
+        default="day", description="Time unit of transit_time_base_to_depot."
     )
-    transport_time_depot_to_base: float = Field(
-        ge=0, description="Time to send a functioning unit from the depot to a base, in its _unit."
+    transit_time_depot_to_base: float = Field(
+        ge=0, description=f"{TRANSIT_TO_BASE_DESCRIPTION} In its _unit."
     )
-    transport_time_depot_to_base_unit: TimeUnit = Field(
-        default="day", description="Time unit of transport_time_depot_to_base."
+    transit_time_depot_to_base_unit: TimeUnit = Field(
+        default="day", description="Time unit of transit_time_depot_to_base."
     )
     cost_cap: float | None = Field(
         default=None,
@@ -141,15 +154,15 @@ def resolve(raw: DepotMultiBaseSingleLRURawInput) -> DepotMultiBaseSingleLRUInpu
     whole fleet's pipeline with no stock at the depot, and
     `number_of_systems` the bases' added up when each base gives one."""
     (item,) = raw.items
-    rates = [arrival_rate_from_path(base.as_model_1(), complete_path(base, "arrival_rate")) for base in raw.bases]
-    mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
-    to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
-    to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
+    rates = [demand_rate_from_path(base.as_model_1(), complete_path(base, "demand_rate")) for base in raw.bases]
+    repair_turnaround_time = days(item.repair_turnaround_time, item.repair_turnaround_time_unit)
+    to_depot = days(raw.transit_time_base_to_depot, raw.transit_time_base_to_depot_unit)
+    to_base = days(raw.transit_time_depot_to_base, raw.transit_time_depot_to_base_unit)
 
-    fleet_pipeline = math.fsum(rates) * (to_base + to_depot + mean_repair_time)
+    fleet_pipeline = math.fsum(rates) * (to_base + to_depot + repair_turnaround_time)
     if not math.isfinite(fleet_pipeline):
         raise ValueError(
-            f"{item.item_name}: the bases' arrival rates times the transport and repair times are not a finite "
+            f"{item.item_name}: the bases' demand rates times the transit and repair times are not a finite "
             "number once converted to a common time unit"
         )
     cost_cap = raw.cost_cap
@@ -162,11 +175,11 @@ def resolve(raw: DepotMultiBaseSingleLRURawInput) -> DepotMultiBaseSingleLRUInpu
     return DepotMultiBaseSingleLRUInput(
         item_name=item.item_name,
         unit_price=item.unit_price,
-        mean_repair_time=mean_repair_time,
-        transport_time_base_to_depot=to_depot,
-        transport_time_depot_to_base=to_base,
+        repair_turnaround_time=repair_turnaround_time,
+        transit_time_base_to_depot=to_depot,
+        transit_time_depot_to_base=to_base,
         bases=[
-            {"base_name": base.base_name, "arrival_rate": rate} for base, rate in zip(raw.bases, rates, strict=True)
+            {"base_name": base.base_name, "demand_rate": rate} for base, rate in zip(raw.bases, rates, strict=True)
         ],
         cost_cap=cost_cap,
         approximation=raw.approximation,

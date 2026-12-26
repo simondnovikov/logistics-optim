@@ -1,7 +1,7 @@
 """Organization-facing input for Model 8, and its resolution into the
 model-ready `AircraftAvailabilityInput`.
 
-Four sheets: `items` (one row per item: its arrival rate in one of four ways,
+Four sheets: `items` (one row per item: its demand rate in one of four ways,
 repair time, price, existing quantity), `product_variants` (one row per product
 variant: its aircraft and, optionally, their operating hours), `applications`
 (which item is installed how many times on which share of which product
@@ -26,19 +26,21 @@ from pydantic_core import PydanticCustomError
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import (
-    arrival_rate_path_checks,
     check_input_paths,
     complete_path,
     complete_paths,
+    demand_rate_path_checks,
 )
 from logistics_optim.names import default_cost_cap, refuse_repeated, repeated
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days, per_day
 
 from ..single_base_single_lru.compute import default_max_stock_level
+from ..single_base_single_lru.raw_schema import NOT_MTBF
+from ..single_base_single_lru.schema import REMOVALS_COUNTED, TURNAROUND_DESCRIPTION
 from .schema import AircraftAvailabilityInput
 
-# the paths that count an item's failures per operating hour: its backorders fall on the
+# the paths that count an item's removals per operating hour: its backorders fall on the
 # product variants in proportion to the hours they operate (use factors)
 PER_HOUR_PATHS = ("derived", "removal_rate")
 _OPERATING_HOURS = "product_variants.operating_hours_per_system"
@@ -46,7 +48,7 @@ _OPERATING_HOURS = "product_variants.operating_hours_per_system"
 
 class ItemRawInput(BaseModel):
     """One item, as a row of the `items` sheet. Provide at least one of (the
-    first complete one is used): `arrival_rate`; `mtbr_hours` of one installed
+    first complete one is used): `demand_rate`; `mtbr_hours` of one installed
     unit, with `operating_hours_per_system` on every product variant (the hours
     its installed units operate); `mtbr_calendar_time` of one installed unit;
     `removals_per_1000_hours` of one installed unit, with the same hours. Per
@@ -58,8 +60,8 @@ class ItemRawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
-        "arrival_rate": {
-            "direct": ("arrival_rate",),
+        "demand_rate": {
+            "direct": ("demand_rate",),
             "derived": ("mtbr_hours", _OPERATING_HOURS),
             "calendar": ("mtbr_calendar_time",),
             "removal_rate": ("removals_per_1000_hours", _OPERATING_HOURS),
@@ -67,30 +69,31 @@ class ItemRawInput(BaseModel):
     }
 
     item_name: str = Field(description="Label for this item, used in output tables and plots.")
-    arrival_rate: float | None = Field(
+    demand_rate: float | None = Field(
         default=None,
         gt=0,
         description=(
-            "Defect arrivals over the fleet per arrival_rate_time_unit, if known; taken as not driven by operating "
+            "Removals over the fleet per demand_rate_time_unit, if known; taken as not driven by operating "
             "hours (use factor 1) unless the mtbr_hours or removals_per_1000_hours path is also complete (with "
-            "operating_hours_per_system on every product variant)."
+            f"operating_hours_per_system on every product variant). {REMOVALS_COUNTED}"
         ),
     )
-    arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
+    demand_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of demand_rate.")
     mtbr_hours: float | None = Field(
         default=None,
         gt=0,
         description=(
-            "Mean time between removals of one installed unit (with quantity_per_system 1, of one system), in operating "
-            "hours; needs operating_hours_per_system on every product variant."
+            "Mean time between removals (MTBR) of one installed unit (with quantity_per_system 1, of one system), in "
+            "operating hours; needs operating_hours_per_system on every product variant. "
+            f"{REMOVALS_COUNTED} {NOT_MTBF}"
         ),
     )
     mtbr_calendar_time: float | None = Field(
         default=None,
         gt=0,
         description=(
-            "Mean calendar time between removals of one installed unit (with quantity_per_system 1, of one system), in "
-            "mtbr_calendar_time_unit."
+            "Mean time between removals (MTBR) of one installed unit (with quantity_per_system 1, of one system), in "
+            f"calendar time, in mtbr_calendar_time_unit. {REMOVALS_COUNTED} {NOT_MTBF}"
         ),
     )
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
@@ -99,16 +102,18 @@ class ItemRawInput(BaseModel):
         gt=0,
         description=(
             "Removals per 1,000 operating hours of one installed unit (with quantity_per_system 1, of one system): "
-            "1000 / mtbr_hours; needs operating_hours_per_system on every product variant."
+            f"1000 / mtbr_hours; needs operating_hours_per_system on every product variant. {REMOVALS_COUNTED}"
         ),
     )
-    mean_repair_time: float = Field(gt=0, description="Expected repair time per unit, in mean_repair_time_unit.")
-    mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    repair_turnaround_time: float = Field(
+        gt=0, description=f"{TURNAROUND_DESCRIPTION} In repair_turnaround_time_unit."
+    )
+    repair_turnaround_time_unit: TimeUnit = Field(default="day", description="Time unit of repair_turnaround_time.")
     unit_price: float = Field(gt=0, description="Price of one spare.")
     max_stock_level: int | None = Field(
         default=None,
         ge=0,
-        description="Tabulation horizon; auto-computed from the resolved arrival rate/repair time if omitted.",
+        description="Tabulation horizon; auto-computed from the resolved demand rate and repair turnaround time if omitted.",
     )
     existing_quantity: int = Field(
         default=0, ge=0, description="Spares already owned; the shopping list starts from them and buys more."
@@ -167,10 +172,10 @@ class ApplicationRawInput(BaseModel):
 
 
 def per_operating_hour(item: ItemRawInput, sheets: dict[str, list] | None = None) -> bool:
-    """Whether any complete path for the item's arrival rate counts it per
+    """Whether any complete path for the item's demand rate counts it per
     operating hour, whichever path gives the rate: the data then says that its
     demand follows operating hours."""
-    return any(path in PER_HOUR_PATHS for path in complete_paths(item, "arrival_rate", sheets))
+    return any(path in PER_HOUR_PATHS for path in complete_paths(item, "demand_rate", sheets))
 
 
 class AircraftAvailabilityRawInput(BaseModel):
@@ -216,10 +221,10 @@ class AircraftAvailabilityRawInput(BaseModel):
         incomplete = [
             item.item_name
             for item in info.data.get("items", [])
-            if not complete_paths(item, "arrival_rate", {"product_variants": product_variants})
+            if not complete_paths(item, "demand_rate", {"product_variants": product_variants})
         ]
         if incomplete:
-            ways = ", or ".join(" + ".join(path) for path in ItemRawInput.INPUT_PATHS["arrival_rate"].values())
+            ways = ", or ".join(" + ".join(path) for path in ItemRawInput.INPUT_PATHS["demand_rate"].values())
             raise PydanticCustomError(
                 "missing_input_path", "{names}: give {ways}", {"names": ", ".join(incomplete), "ways": ways}
             )
@@ -278,10 +283,10 @@ class AircraftAvailabilityRawInput(BaseModel):
             for item in self.items
         }
 
-    def arrival_rate_from_path(self, item: ItemRawInput, path: str) -> float:
-        """The item's arrival rate per day over the fleet, from one complete path."""
+    def demand_rate_from_path(self, item: ItemRawInput, path: str) -> float:
+        """The item's demand rate per day over the fleet, from one complete path."""
         if path == "direct":
-            return per_day(item.arrival_rate, item.arrival_rate_time_unit)
+            return per_day(item.demand_rate, item.demand_rate_time_unit)
         installations = self.installations()[item.item_name]
         if path == "calendar":
             installed = math.fsum(
@@ -305,14 +310,14 @@ class AircraftAvailabilityRawInput(BaseModel):
         return item_program * item.removals_per_1000_hours / 1000
 
     def path_checks(self) -> list[Check]:
-        """Per item, which path gave the arrival rate, and a warning for
+        """Per item, which path gave the demand rate, and a warning for
         each other complete path more than 1% away or not computable."""
         checks = []
         for item in self.items:
-            paths = complete_paths(item, "arrival_rate", self.sheets())
+            paths = complete_paths(item, "demand_rate", self.sheets())
             used = paths[0]
-            chosen, *others = arrival_rate_path_checks(
-                item.item_name, paths, lambda path, item=item: self.arrival_rate_from_path(item, path)
+            chosen, *others = demand_rate_path_checks(
+                item.item_name, paths, lambda path, item=item: self.demand_rate_from_path(item, path)
             )
             checks.append(chosen)
             hourly = [path for path in paths if path in PER_HOUR_PATHS]
@@ -321,7 +326,7 @@ class AircraftAvailabilityRawInput(BaseModel):
                     Check(
                         "precompute",
                         item.item_name,
-                        f"The {used} path gives the arrival rate, and the {', '.join(hourly)} path counts it per "
+                        f"The {used} path gives the demand rate, and the {', '.join(hourly)} path counts it per "
                         "operating hour.",
                         "Its demand is taken as driven by operating hours: its backorders fall on the product variants by "
                         "the hours they operate (use factors).",
@@ -339,13 +344,13 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
     the cost of buying every item up to it."""
     items = []
     for item in raw.items:
-        path = complete_path(item, "arrival_rate", raw.sheets())
-        arrival_rate = raw.arrival_rate_from_path(item, path)
-        mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
-        lam_t = arrival_rate * mean_repair_time
+        path = complete_path(item, "demand_rate", raw.sheets())
+        demand_rate = raw.demand_rate_from_path(item, path)
+        repair_turnaround_time = days(item.repair_turnaround_time, item.repair_turnaround_time_unit)
+        lam_t = demand_rate * repair_turnaround_time
         if not math.isfinite(lam_t):
             raise ValueError(
-                f"{item.item_name}: arrival_rate * mean_repair_time is not a finite number "
+                f"{item.item_name}: demand_rate * repair_turnaround_time is not a finite number "
                 "once converted to a common time unit"
             )
         max_stock_level = item.max_stock_level
@@ -354,8 +359,8 @@ def resolve(raw: AircraftAvailabilityRawInput) -> AircraftAvailabilityInput:
         items.append(
             {
                 "item_name": item.item_name,
-                "arrival_rate": arrival_rate,
-                "mean_repair_time": mean_repair_time,
+                "demand_rate": demand_rate,
+                "repair_turnaround_time": repair_turnaround_time,
                 "unit_price": item.unit_price,
                 "max_stock_level": max_stock_level,
                 "existing_quantity": item.existing_quantity,

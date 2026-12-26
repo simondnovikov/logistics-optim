@@ -91,9 +91,9 @@ def test_spec_pointers_run_the_model_end_to_end(name):
 
 def test_input_paths_match_what_the_validator_accepts():
     raw_input = SPECS["single_base_single_lru"].raw_input
-    required = {"mean_repair_time": 10.0, "unit_price": 8500.0}
+    required = {"repair_turnaround_time": 10.0, "unit_price": 8500.0}
     values = {
-        "arrival_rate": 2.0,
+        "demand_rate": 2.0,
         "operating_hours_per_system": 6.0,
         "mtbr_hours": 120.0,
         "number_of_systems": 40,

@@ -4,11 +4,11 @@ model-ready `DepotMultiBaseMultiLRUMultiSRUInput`.
 Six sheets: Model 10's `items` (one row per LRU: name, price, repair time,
 its reliability figures, the most to spend on it and its stock at the
 depot), `bases` (one row per base: its fleet and its operating hours),
-`arrivals` (optional: one row per LRU and base whose arrival rate is known)
+`demand_rates` (optional: one row per LRU and base whose demand rate is known)
 and `base_stocks` (optional: one row per LRU and base that holds spares of
 it); Model 5's `srus`, with the LRU each SRU belongs to and its stock (one
-row per SRU, its arrival rate given directly
-or as its share of its LRU's); and `settings` (transport times, cost cap,
+row per SRU, its demand rate given directly
+or as its share of its LRU's); and `settings` (transit times, cost cap,
 fleet size). Each time carries its own unit; `resolve()` converts them all
 via `logistics_optim.units`.
 """
@@ -38,24 +38,29 @@ from logistics_optim.precision import rounded_sum
 from logistics_optim.units import TimeUnit, days
 
 from ..depot_multi_base_multi_lru.raw_schema import (
-    ArrivalRawInput,
     BaseRawInput,
     BaseStockRawInput,
-    arrival_errors,
-    arrival_rate_at,
-    arrivals_by_item,
+    DemandRateRawInput,
     base_stock_errors,
     base_stocks_by_item,
+    demand_rate_at,
+    demand_rate_errors,
+    demand_rates_by_item,
     input_error,
     lru_path_checks,
     lru_paths,
     pathless_errors,
 )
 from ..depot_multi_base_multi_lru.raw_schema import ItemRawInput as _Model10ItemRawInput
-from ..depot_multi_base_single_lru.schema import DEPOT
+from ..depot_multi_base_single_lru.schema import (
+    DEPOT,
+    TRANSIT_TO_BASE_DESCRIPTION,
+    TRANSIT_TO_DEPOT_DESCRIPTION,
+)
 from ..depot_multi_base_single_lru_multi_sru.raw_schema import (
     SRURawInput as _Model5SRURawInput,
 )
+from ..depot_multi_base_single_lru_multi_sru.schema import DEPOT_LRU_REPAIR_DESCRIPTION
 from ..single_base_single_lru.compute import default_max_stock_level
 from ..single_base_single_lru.raw_schema import (
     MTBR_CALENDAR_TIME_DESCRIPTION,
@@ -71,7 +76,7 @@ from .schema import (
 
 class ItemRawInput(BaseModel):
     """One LRU, as a row of the `items` sheet: Model 10's, with the most to
-    spend on its family instead of its most spares. Its arrival rate at
+    spend on its family instead of its most spares. Its demand rate at
     every base comes from one of Model 10's `INPUT_PATHS`, the first that
     is complete; the whole input is checked by
     `DepotMultiBaseMultiLRUMultiSRURawInput`."""
@@ -82,14 +87,13 @@ class ItemRawInput(BaseModel):
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare LRU, the same at the depot and every base.")
-    mean_repair_time: float = Field(
+    repair_turnaround_time_sru_in_stock: float = Field(
         ge=0,
-        description=(
-            "Time to repair a defect LRU at the depot workshop when a spare of the SRU it needs is in stock, in "
-            "mean_repair_time_unit; may be 0."
-        ),
+        description=f"{DEPOT_LRU_REPAIR_DESCRIPTION} In repair_turnaround_time_sru_in_stock_unit; may be 0.",
     )
-    mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    repair_turnaround_time_sru_in_stock_unit: TimeUnit = Field(
+        default="day", description="Time unit of repair_turnaround_time_sru_in_stock."
+    )
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
     mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
@@ -120,12 +124,13 @@ class SRURawInput(_Model5SRURawInput):
     """One SRU, as a row of the `srus` sheet: Model 5's, with the LRU it
     belongs to and its existing quantity."""
 
-    share_of_lru_failures: float | None = Field(
+    share_of_lru_removals: float | None = Field(
         default=None,
         gt=0,
         le=1,
         description=(
-            "Fraction of its LRU's defects that are in this SRU; the LRU's rate is its rates at the bases added up."
+            "Fraction of its LRU's removals in which this SRU is the one to replace; the LRU's rate is its rates at the bases "
+            "added up."
         ),
     )
     item_name: str = Field(description="The LRU this SRU belongs to, as on the items sheet.")
@@ -143,20 +148,20 @@ class DepotMultiBaseMultiLRUMultiSRURawInput(BaseModel):
 
     items: list[ItemRawInput] = Field(min_length=2)
     bases: list[BaseRawInput] = Field(min_length=1)
-    arrivals: list[ArrivalRawInput] = Field(default_factory=list)
+    demand_rates: list[DemandRateRawInput] = Field(default_factory=list)
     base_stocks: list[BaseStockRawInput] = Field(default_factory=list)
     srus: list[SRURawInput] = Field(min_length=1)
-    transport_time_base_to_depot: float = Field(
-        ge=0, description="Time to send a defect LRU from a base to the depot, in its _unit."
+    transit_time_base_to_depot: float = Field(
+        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit."
     )
-    transport_time_base_to_depot_unit: TimeUnit = Field(
-        default="day", description="Time unit of transport_time_base_to_depot."
+    transit_time_base_to_depot_unit: TimeUnit = Field(
+        default="day", description="Time unit of transit_time_base_to_depot."
     )
-    transport_time_depot_to_base: float = Field(
-        ge=0, description="Time to send a functioning LRU from the depot to a base, in its _unit."
+    transit_time_depot_to_base: float = Field(
+        ge=0, description=f"{TRANSIT_TO_BASE_DESCRIPTION} In its _unit."
     )
-    transport_time_depot_to_base_unit: TimeUnit = Field(
-        default="day", description="Time unit of transport_time_depot_to_base."
+    transit_time_depot_to_base_unit: TimeUnit = Field(
+        default="day", description="Time unit of transit_time_depot_to_base."
     )
     cost_cap: float | None = Field(
         default=None, gt=0, description="C^max, for what is bought; if omitted, every LRU's max_item_cost added up."
@@ -199,7 +204,7 @@ class DepotMultiBaseMultiLRUMultiSRURawInput(BaseModel):
     def _sheets_agree(self) -> DepotMultiBaseMultiLRUMultiSRURawInput:
         errors = [
             *self._shared_columns(),
-            *arrival_errors(self),
+            *demand_rate_errors(self),
             *pathless_errors(self),
             *base_stock_errors(self),
             *self._unknown_lrus(),
@@ -259,21 +264,21 @@ class DepotMultiBaseMultiLRUMultiSRURawInput(BaseModel):
             rows.setdefault(sru.item_name, []).append(sru)
         return rows
 
-    def lru_arrival_rates(self) -> dict[str, float]:
-        """Each LRU's arrival rate per day, its rates at the bases added up,
+    def lru_demand_rates(self) -> dict[str, float]:
+        """Each LRU's demand rate per day, its rates at the bases added up,
         by its first complete path."""
-        arrivals = arrivals_by_item(self)
+        demand_rates = demand_rates_by_item(self)
         rates = {}
         for item in self.items:
-            given = arrivals[item.item_name]
+            given = demand_rates[item.item_name]
             path = lru_paths(self, item, given)[0]
-            rates[item.item_name] = rounded_sum([arrival_rate_at(item, base, given, path) for base in self.bases])
+            rates[item.item_name] = rounded_sum([demand_rate_at(item, base, given, path) for base in self.bases])
         return rates
 
     def path_checks(self) -> list[Check]:
         """Model 10's checks of the LRUs' paths (`lru_path_checks`), then
         Model 4's of each SRU's, under `<sru_name> of <item_name>`."""
-        rates = self.lru_arrival_rates()
+        rates = self.lru_demand_rates()
         checks = lru_path_checks(self)
         for sru in self.srus:
             for check in sru.path_checks(rates[sru.item_name]):
@@ -290,37 +295,42 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
     `max_item_cost` added up, so that every family's curve is followed to its
     end; and `number_of_systems` the bases' added up when each base gives
     one."""
-    to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
-    to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
-    arrivals, base_stocks = arrivals_by_item(raw), base_stocks_by_item(raw)
+    to_depot = days(raw.transit_time_base_to_depot, raw.transit_time_base_to_depot_unit)
+    to_base = days(raw.transit_time_depot_to_base, raw.transit_time_depot_to_base_unit)
+    demand_rates, base_stocks = demand_rates_by_item(raw), base_stocks_by_item(raw)
     srus = raw.srus_by_item()
     items = []
     for item in raw.items:
-        name, given = item.item_name, arrivals[item.item_name]
+        name, given = item.item_name, demand_rates[item.item_name]
         path = lru_paths(raw, item, given)[0]
-        rates = {base.base_name: arrival_rate_at(item, base, given, path) for base in raw.bases}
+        rates = {base.base_name: demand_rate_at(item, base, given, path) for base in raw.bases}
         for base_name, rate in rates.items():
-            _check_positive(rate, f"{name} at {base_name}: its arrival rate per day, from the {path} path,")
+            _check_positive(rate, f"{name} at {base_name}: its demand rate per day, from the {path} path,")
         lru_rate = rounded_sum(list(rates.values()))
-        mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
-        if not math.isfinite(mean_repair_time):
-            raise ValueError(f"{name}: mean_repair_time, in days, is not a finite number")
+        repair_time = days(item.repair_turnaround_time_sru_in_stock, item.repair_turnaround_time_sru_in_stock_unit)
+        if not math.isfinite(repair_time):
+            raise ValueError(f"{name}: repair_turnaround_time_sru_in_stock, in days, is not a finite number")
         family_srus = []
         for sru in srus[name]:
-            sru_path = complete_path(sru, "arrival_rate")
-            rate = sru.arrival_rate_per_day(sru_path, lru_rate)
-            _check_positive(rate, f"{sru.sru_name} of {name}: its arrival rate per day, from the {sru_path} path,")
-            time = days(sru.mean_repair_time, sru.mean_repair_time_unit)
-            _check_positive(time, f"{sru.sru_name} of {name}: mean_repair_time, in days,")
+            sru_path = complete_path(sru, "demand_rate")
+            rate = sru.demand_rate_per_day(sru_path, lru_rate)
+            _check_positive(rate, f"{sru.sru_name} of {name}: its demand rate per day, from the {sru_path} path,")
+            time = days(sru.repair_turnaround_time, sru.repair_turnaround_time_unit)
+            _check_positive(time, f"{sru.sru_name} of {name}: repair_turnaround_time, in days,")
             family_srus.append(
-                {"sru_name": sru.sru_name, "arrival_rate": rate, "mean_repair_time": time, "unit_price": sru.unit_price}
+                {
+                    "sru_name": sru.sru_name,
+                    "demand_rate": rate,
+                    "repair_turnaround_time": time,
+                    "unit_price": sru.unit_price,
+                }
             )
-        pipeline = lru_rate * (to_base + to_depot + mean_repair_time) + math.fsum(
-            sru["arrival_rate"] * sru["mean_repair_time"] for sru in family_srus
+        pipeline = lru_rate * (to_base + to_depot + repair_time) + math.fsum(
+            sru["demand_rate"] * sru["repair_turnaround_time"] for sru in family_srus
         )
         if not math.isfinite(pipeline):
             raise ValueError(
-                f"{name}: its arrival rates times the transport and repair times are not a finite number once "
+                f"{name}: its demand rates times the transit and repair times are not a finite number once "
                 "converted to a common time unit"
             )
         max_item_cost = item.max_item_cost
@@ -338,8 +348,8 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
             {
                 "item_name": name,
                 "unit_price": item.unit_price,
-                "mean_repair_time": mean_repair_time,
-                "bases": [{"base_name": base_name, "arrival_rate": rate} for base_name, rate in rates.items()],
+                "repair_turnaround_time_sru_in_stock": repair_time,
+                "bases": [{"base_name": base_name, "demand_rate": rate} for base_name, rate in rates.items()],
                 "srus": family_srus,
                 "max_item_cost": max_item_cost,
                 "depot_existing_quantity": item.depot_existing_quantity,
@@ -368,8 +378,8 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
         number_of_systems = sum(base.number_of_systems for base in raw.bases)
     return DepotMultiBaseMultiLRUMultiSRUInput(
         items=items,
-        transport_time_base_to_depot=to_depot,
-        transport_time_depot_to_base=to_base,
+        transit_time_base_to_depot=to_depot,
+        transit_time_depot_to_base=to_base,
         cost_cap=cost_cap,
         number_of_systems=number_of_systems,
     )

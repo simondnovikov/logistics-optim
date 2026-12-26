@@ -3,9 +3,9 @@ model-ready `DepotMultiBaseMultiLRUInput`.
 
 Five sheets: `items` (one row per LRU: name, price, repair time, its
 reliability figures and its stock at the depot), `bases` (one row per base:
-its fleet and its operating hours), `arrivals` (optional: one row per LRU and
-base whose arrival rate is known), `base_stocks` (optional: one row per LRU
-and base that holds spares of it) and `settings` (transport times, cost cap, approximation, fleet
+its fleet and its operating hours), `demand_rates` (optional: one row per LRU and
+base whose demand rate is known), `base_stocks` (optional: one row per LRU
+and base that holds spares of it) and `settings` (transit times, cost cap, approximation, fleet
 size). Each time carries its own unit; `resolve()` converts them all via
 `logistics_optim.units`.
 """
@@ -27,7 +27,7 @@ from pydantic import (
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
 from logistics_optim.checks import Check
-from logistics_optim.input_paths import arrival_rate_path_checks, complete_paths
+from logistics_optim.input_paths import complete_paths, demand_rate_path_checks
 from logistics_optim.names import (
     above_horizon,
     default_cost_cap,
@@ -38,16 +38,23 @@ from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.precision import rounded_sum
 from logistics_optim.units import TimeUnit, days
 
-from ..depot_multi_base_single_lru.schema import DEPOT, Approximation
+from ..depot_multi_base_single_lru.schema import (
+    DEPOT,
+    DEPOT_TURNAROUND_DESCRIPTION,
+    TRANSIT_TO_BASE_DESCRIPTION,
+    TRANSIT_TO_DEPOT_DESCRIPTION,
+    Approximation,
+)
 from ..single_base_single_lru.compute import default_max_stock_level
 from ..single_base_single_lru.raw_schema import (
-    ARRIVAL_RATE_FIELDS,
+    DEMAND_RATE_FIELDS,
     MTBR_CALENDAR_TIME_DESCRIPTION,
     MTBR_HOURS_DESCRIPTION,
     REMOVALS_PER_1000_HOURS_DESCRIPTION,
     SingleBaseSingleLRURawInput,
-    arrival_rate_from_path,
+    demand_rate_from_path,
 )
+from ..single_base_single_lru.schema import REMOVALS_COUNTED
 from .schema import (
     DepotMultiBaseMultiLRUInput,
     shared_column_message,
@@ -59,17 +66,17 @@ _OPERATING_HOURS = "bases.operating_hours_per_system"
 
 
 class ItemRawInput(BaseModel):
-    """One LRU, as a row of the `items` sheet. Its arrival rate at every
-    base comes from one of `INPUT_PATHS`, the first that is complete: an
-    `arrivals` row for every base, or one of its own reliability figures
+    """One LRU, as a row of the `items` sheet. Its demand rate at every
+    base comes from one of `INPUT_PATHS`, the first that is complete: a
+    `demand_rates` row for every base, or one of its own reliability figures
     with the columns of `bases`. A row alone cannot tell; the whole input
     is checked by `DepotMultiBaseMultiLRURawInput`."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
-        "arrival_rate": {
-            "direct": ("arrivals.arrival_rate",),
+        "demand_rate": {
+            "direct": ("demand_rates.demand_rate",),
             "derived": ("mtbr_hours", _OPERATING_HOURS, _FLEET),
             "calendar": ("mtbr_calendar_time", _FLEET),
             "removal_rate": ("removals_per_1000_hours", _OPERATING_HOURS, _FLEET),
@@ -78,10 +85,10 @@ class ItemRawInput(BaseModel):
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare, the same at the depot and every base.")
-    mean_repair_time: float = Field(
-        gt=0, description="Expected repair time per unit at the depot workshop, in mean_repair_time_unit."
+    repair_turnaround_time: float = Field(
+        gt=0, description=f"{DEPOT_TURNAROUND_DESCRIPTION} In repair_turnaround_time_unit."
     )
-    mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    repair_turnaround_time_unit: TimeUnit = Field(default="day", description="Time unit of repair_turnaround_time.")
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
     mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
@@ -121,22 +128,22 @@ class BaseRawInput(BaseModel):
     operating_hours_time_unit: TimeUnit = Field(default="day", description="Time unit of operating_hours_per_system.")
 
 
-class ArrivalRawInput(BaseModel):
-    """The known arrival rate of one LRU at one base, as a row of the
-    `arrivals` sheet."""
+class DemandRateRawInput(BaseModel):
+    """The known demand rate of one LRU at one base, as a row of the
+    `demand_rates` sheet."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="The LRU, as on the items sheet.")
     base_name: str = Field(description="The base, as on the bases sheet.")
-    arrival_rate: float = Field(
+    demand_rate: float = Field(
         gt=0,
         description=(
-            "Defect arrivals of this LRU at this base per arrival_rate_time_unit, all installed units together. Used "
-            "when the LRU has a row for every base."
+            "Removals of this LRU at this base per demand_rate_time_unit, all installed units together. Used when the LRU "
+            f"has a row for every base. {REMOVALS_COUNTED}"
         ),
     )
-    arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
+    demand_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of demand_rate.")
 
 
 class BaseStockRawInput(BaseModel):
@@ -157,22 +164,22 @@ class BaseStockRawInput(BaseModel):
     )
 
 
-# an LRU's `arrivals` rows by base
-Arrivals = dict[str, ArrivalRawInput]
+# an LRU's `demand_rates` rows by base
+DemandRates = dict[str, DemandRateRawInput]
 
 
-def arrival_rate_at(item: ItemRawInput, base: BaseRawInput, arrivals: Arrivals, path: str) -> float:
-    """The LRU's arrival rate per day at one base, from one complete path, by
-    Model 1's formula for it (`arrival_rate_from_path`)."""
+def demand_rate_at(item: ItemRawInput, base: BaseRawInput, demand_rates: DemandRates, path: str) -> float:
+    """The LRU's demand rate per day at one base, from one complete path, by
+    Model 1's formula for it (`demand_rate_from_path`)."""
     columns: dict[str, Any] = {}
-    for row in (item, base, arrivals.get(base.base_name)):
+    for row in (item, base, demand_rates.get(base.base_name)):
         if row is not None:
-            columns |= row.model_dump(include=set(ARRIVAL_RATE_FIELDS))
+            columns |= row.model_dump(include=set(DEMAND_RATE_FIELDS))
     # its repair time and price are placeholders, not used
     model_1 = SingleBaseSingleLRURawInput(
-        **columns, mean_repair_time=1.0, unit_price=1.0, item_name=f"{item.item_name} at {base.base_name}"
+        **columns, repair_turnaround_time=1.0, unit_price=1.0, item_name=f"{item.item_name} at {base.base_name}"
     )
-    return arrival_rate_from_path(model_1, path)
+    return demand_rate_from_path(model_1, path)
 
 
 class DepotMultiBaseMultiLRURawInput(BaseModel):
@@ -182,19 +189,19 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
 
     items: list[ItemRawInput] = Field(min_length=2)
     bases: list[BaseRawInput] = Field(min_length=1)
-    arrivals: list[ArrivalRawInput] = Field(default_factory=list)
+    demand_rates: list[DemandRateRawInput] = Field(default_factory=list)
     base_stocks: list[BaseStockRawInput] = Field(default_factory=list)
-    transport_time_base_to_depot: float = Field(
-        ge=0, description="Time to send a defect unit from a base to the depot, in its _unit."
+    transit_time_base_to_depot: float = Field(
+        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit."
     )
-    transport_time_base_to_depot_unit: TimeUnit = Field(
-        default="day", description="Time unit of transport_time_base_to_depot."
+    transit_time_base_to_depot_unit: TimeUnit = Field(
+        default="day", description="Time unit of transit_time_base_to_depot."
     )
-    transport_time_depot_to_base: float = Field(
-        ge=0, description="Time to send a functioning unit from the depot to a base, in its _unit."
+    transit_time_depot_to_base: float = Field(
+        ge=0, description=f"{TRANSIT_TO_BASE_DESCRIPTION} In its _unit."
     )
-    transport_time_depot_to_base_unit: TimeUnit = Field(
-        default="day", description="Time unit of transport_time_depot_to_base."
+    transit_time_depot_to_base_unit: TimeUnit = Field(
+        default="day", description="Time unit of transit_time_depot_to_base."
     )
     cost_cap: float | None = Field(
         default=None,
@@ -237,7 +244,7 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
     def _sheets_agree(self) -> DepotMultiBaseMultiLRURawInput:
         errors = [
             *self._shared_columns(),
-            *arrival_errors(self),
+            *demand_rate_errors(self),
             *pathless_errors(self),
             *base_stock_errors(self),
             *self._above_horizon(),
@@ -267,37 +274,37 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
                 errors.append(input_error("stock_above_horizon", ("items", i), message, item))
         return errors
 
-    def arrivals_by_item(self) -> dict[str, Arrivals]:
-        """Each LRU's `arrivals` rows by base."""
-        return arrivals_by_item(self)
+    def demand_rates_by_item(self) -> dict[str, DemandRates]:
+        """Each LRU's `demand_rates` rows by base."""
+        return demand_rates_by_item(self)
 
-    def paths(self, item: ItemRawInput, arrivals: Arrivals) -> list[str]:
+    def paths(self, item: ItemRawInput, demand_rates: DemandRates) -> list[str]:
         """The LRU's complete paths, the first of them the one used:
-        `direct` only when its `arrivals` cover every base."""
-        return lru_paths(self, item, arrivals)
+        `direct` only when its `demand_rates` cover every base."""
+        return lru_paths(self, item, demand_rates)
 
     def path_checks(self) -> list[Check]:
-        """Per LRU, which path gave its arrival rates, and per base a warning
+        """Per LRU, which path gave its demand rates, and per base a warning
         for each other complete path more than 1% away or not computable."""
         return lru_path_checks(self)
 
 
 class LRUSheets(Protocol):
-    """The sheets an LRU's arrival rate at each base comes from: `items`,
-    rows with `ItemRawInput`'s `INPUT_PATHS` and arrival-rate columns, and
-    `bases` and `arrivals` as here; and `base_stocks`. Model 10's raw input,
+    """The sheets an LRU's demand rate at each base comes from: `items`,
+    rows with `ItemRawInput`'s `INPUT_PATHS` and demand-rate columns, and
+    `bases` and `demand_rates` as here; and `base_stocks`. Model 10's raw input,
     and any other with these four sheets."""
 
     items: Sequence[Any]
     bases: Sequence[BaseRawInput]
-    arrivals: Sequence[ArrivalRawInput]
+    demand_rates: Sequence[DemandRateRawInput]
     base_stocks: Sequence[BaseStockRawInput]
 
 
-def arrivals_by_item(raw: LRUSheets) -> dict[str, Arrivals]:
-    """Each LRU's `arrivals` rows by base."""
-    rows: dict[str, Arrivals] = {item.item_name: {} for item in raw.items}
-    for row in raw.arrivals:
+def demand_rates_by_item(raw: LRUSheets) -> dict[str, DemandRates]:
+    """Each LRU's `demand_rates` rows by base."""
+    rows: dict[str, DemandRates] = {item.item_name: {} for item in raw.items}
+    for row in raw.demand_rates:
         rows.setdefault(row.item_name, {})[row.base_name] = row
     return rows
 
@@ -311,45 +318,45 @@ def base_stocks_by_item(raw: LRUSheets) -> dict[str, dict[str, int]]:
     return stocks
 
 
-def lru_paths(raw: LRUSheets, item: Any, arrivals: Arrivals) -> list[str]:
+def lru_paths(raw: LRUSheets, item: Any, demand_rates: DemandRates) -> list[str]:
     """The LRU's complete paths, the first of them the one used: `direct`
-    only when its `arrivals` cover every base."""
-    covered = all(base.base_name in arrivals for base in raw.bases)
-    sheets = {"bases": raw.bases, "arrivals": list(arrivals.values()) if covered else []}
-    return complete_paths(item, "arrival_rate", sheets)
+    only when its `demand_rates` cover every base."""
+    covered = all(base.base_name in demand_rates for base in raw.bases)
+    sheets = {"bases": raw.bases, "demand_rates": list(demand_rates.values()) if covered else []}
+    return complete_paths(item, "demand_rate", sheets)
 
 
 def lru_path_checks(raw: LRUSheets) -> list[Check]:
-    """Per LRU, which path gave its arrival rates, and per base a warning for
+    """Per LRU, which path gave its demand rates, and per base a warning for
     each other complete path more than 1% away or not computable."""
-    arrivals = arrivals_by_item(raw)
+    demand_rates = demand_rates_by_item(raw)
     checks = []
     for item in raw.items:
-        given = arrivals[item.item_name]
+        given = demand_rates[item.item_name]
         paths = lru_paths(raw, item, given)
 
         def rate_at(base: BaseRawInput, path: str, item=item, given=given) -> float:
-            return arrival_rate_at(item, base, given, path)
+            return demand_rate_at(item, base, given, path)
 
         def fleet_rate(path: str, rate_at=rate_at) -> float:
             return rounded_sum([rate_at(base, path) for base in raw.bases])
 
-        chosen, *_ = arrival_rate_path_checks(f"{item.item_name}, all bases", paths, fleet_rate)
+        chosen, *_ = demand_rate_path_checks(f"{item.item_name}, all bases", paths, fleet_rate)
         checks.append(chosen)
         if len(paths) == 1:
             continue
         for base in raw.bases:
-            _, *others = arrival_rate_path_checks(
+            _, *others = demand_rate_path_checks(
                 f"{item.item_name} at {base.base_name}", paths, lambda path, base=base, rate_at=rate_at: rate_at(base, path)
             )
             checks += others
     return checks
 
 
-def arrival_errors(raw: LRUSheets) -> list[InitErrorDetails]:
-    """The `arrivals` rows naming an LRU or a base the other sheets do not
+def demand_rate_errors(raw: LRUSheets) -> list[InitErrorDetails]:
+    """The `demand_rates` rows naming an LRU or a base the other sheets do not
     have, and those repeating a pair, each at its row."""
-    return _pair_errors(raw, "arrivals", "repeated_arrival")
+    return _pair_errors(raw, "demand_rates", "repeated_demand_rate")
 
 
 def base_stock_errors(raw: LRUSheets) -> list[InitErrorDetails]:
@@ -379,21 +386,21 @@ def _pair_errors(raw: LRUSheets, sheet: str, repeated: str) -> list[InitErrorDet
 
 def pathless_errors(raw: LRUSheets) -> list[InitErrorDetails]:
     """The LRUs with no complete path, each at its row of `items`, naming the
-    bases its `arrivals` lack and the other paths."""
-    arrivals = arrivals_by_item(raw)
-    # `TabularLayout.missing_inputs` reports an LRU without a path itself, unless the arrivals sheet has rows:
+    bases its `demand_rates` lack and the other paths."""
+    demand_rates = demand_rates_by_item(raw)
+    # `TabularLayout.missing_inputs` reports an LRU without a path itself, unless the demand_rates sheet has rows:
     # it then counts that path as given for every LRU
-    kind = "uncovered_arrival_rate" if raw.arrivals else "missing_input_path"
+    kind = "uncovered_demand_rate" if raw.demand_rates else "missing_input_path"
     errors = []
     for i, item in enumerate(raw.items):
-        given = arrivals[item.item_name]
+        given = demand_rates[item.item_name]
         if lru_paths(raw, item, given):
             continue
-        others = [path for name, path in type(item).INPUT_PATHS["arrival_rate"].items() if name != "direct"]
+        others = [path for name, path in type(item).INPUT_PATHS["demand_rate"].items() if name != "direct"]
         ways = ", or ".join(" + ".join(path) for path in others)
         lacking = ", ".join(base.base_name for base in raw.bases if base.base_name not in given)
         message = (
-            f"{item.item_name}: give its arrival_rate on the arrivals sheet for every base (it has none for "
+            f"{item.item_name}: give its demand_rate on the demand_rates sheet for every base (it has none for "
             f"{lacking}), or {ways}"
         )
         errors.append(input_error(kind, ("items", i), message, item))
@@ -413,22 +420,22 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
     bases, and stock at one place is no spare at another. `cost_cap` is the
     cost of buying every LRU from its existing quantity up to its horizon, and
     `number_of_systems` the bases' added up when each base gives one."""
-    to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
-    to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
-    arrivals, base_stocks = arrivals_by_item(raw), base_stocks_by_item(raw)
+    to_depot = days(raw.transit_time_base_to_depot, raw.transit_time_base_to_depot_unit)
+    to_base = days(raw.transit_time_depot_to_base, raw.transit_time_depot_to_base_unit)
+    demand_rates, base_stocks = demand_rates_by_item(raw), base_stocks_by_item(raw)
     items, to_buy = [], []
     for item in raw.items:
-        name, given = item.item_name, arrivals[item.item_name]
+        name, given = item.item_name, demand_rates[item.item_name]
         path = lru_paths(raw, item, given)[0]
-        rates = {base.base_name: arrival_rate_at(item, base, given, path) for base in raw.bases}
+        rates = {base.base_name: demand_rate_at(item, base, given, path) for base in raw.bases}
         for base_name, rate in rates.items():
-            _check_positive(rate, f"{name} at {base_name}: its arrival rate per day, from the {path} path,")
-        mean_repair_time = days(item.mean_repair_time, item.mean_repair_time_unit)
-        _check_positive(mean_repair_time, f"{name}: mean_repair_time, in days,")
-        pipeline = rounded_sum(list(rates.values())) * (to_base + to_depot + mean_repair_time)
+            _check_positive(rate, f"{name} at {base_name}: its demand rate per day, from the {path} path,")
+        repair_turnaround_time = days(item.repair_turnaround_time, item.repair_turnaround_time_unit)
+        _check_positive(repair_turnaround_time, f"{name}: repair_turnaround_time, in days,")
+        pipeline = rounded_sum(list(rates.values())) * (to_base + to_depot + repair_turnaround_time)
         if not math.isfinite(pipeline):
             raise ValueError(
-                f"{name}: its arrival rates at the bases times the transport and repair times are not a finite "
+                f"{name}: its demand rates at the bases times the transit and repair times are not a finite "
                 "number once converted to a common time unit"
             )
         at_bases = base_stocks[name]
@@ -441,8 +448,8 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
             {
                 "item_name": name,
                 "unit_price": item.unit_price,
-                "mean_repair_time": mean_repair_time,
-                "bases": [{"base_name": base_name, "arrival_rate": rate} for base_name, rate in rates.items()],
+                "repair_turnaround_time": repair_turnaround_time,
+                "bases": [{"base_name": base_name, "demand_rate": rate} for base_name, rate in rates.items()],
                 "max_stock_level": max_stock_level,
                 "depot_existing_quantity": item.depot_existing_quantity,
                 "start_at_pipeline_mean": item.start_at_pipeline_mean,
@@ -460,8 +467,8 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
         number_of_systems = sum(base.number_of_systems for base in raw.bases)
     return DepotMultiBaseMultiLRUInput(
         items=items,
-        transport_time_base_to_depot=to_depot,
-        transport_time_depot_to_base=to_base,
+        transit_time_base_to_depot=to_depot,
+        transit_time_depot_to_base=to_base,
         cost_cap=cost_cap,
         approximation=raw.approximation,
         number_of_systems=number_of_systems,

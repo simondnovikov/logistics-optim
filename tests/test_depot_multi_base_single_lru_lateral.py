@@ -40,14 +40,14 @@ def poisson_ebo(mean: float, stock: int, terms: int = 400) -> float:
     return sum((k - stock) * math.exp(-mean + k * math.log(mean) - math.lgamma(k + 1)) for k in range(stock + 1, stock + terms))
 
 
-def small(lateral_supply_time: float = 2.0, cost_cap: float = 12.0) -> DepotMultiBaseSingleLRULateralInput:
+def small(lateral_transit_time: float = 2.0, cost_cap: float = 12.0) -> DepotMultiBaseSingleLRULateralInput:
     return DepotMultiBaseSingleLRULateralInput(
         unit_price=1.0,
-        mean_repair_time=3.0,
-        transport_time_base_to_depot=1.0,
-        transport_time_depot_to_base=1.0,
-        lateral_supply_time=lateral_supply_time,
-        bases=[Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=0.3)],
+        repair_turnaround_time=3.0,
+        transit_time_base_to_depot=1.0,
+        transit_time_depot_to_base=1.0,
+        lateral_transit_time=lateral_transit_time,
+        bases=[Base(base_name="a", demand_rate=0.5), Base(base_name="b", demand_rate=0.3)],
         cost_cap=cost_cap,
         number_of_systems=10,
     )
@@ -93,17 +93,17 @@ def test_a_split_of_the_table_gives_its_row():
     assert result["expected_backorders_pooled"] == pytest.approx(row["expected_backorders_pooled"], rel=1e-12)
 
 
-def test_no_lateral_supply_time_is_the_pooled_system_and_a_long_one_model_3():
-    instant = analytic_lateral_curve(small(lateral_supply_time=0.0))
-    long = analytic_lateral_curve(small(lateral_supply_time=1e6))
+def test_no_lateral_transit_time_is_the_pooled_system_and_a_long_one_model_3():
+    instant = analytic_lateral_curve(small(lateral_transit_time=0.0))
+    long = analytic_lateral_curve(small(lateral_transit_time=1e6))
 
-    assert interpolation_value(small(lateral_supply_time=0.0)) == 0.0
+    assert interpolation_value(small(lateral_transit_time=0.0)) == 0.0
     assert instant["expected_backorders"].tolist() == instant["expected_backorders_pooled"].tolist()
     assert long["expected_backorders"].tolist() == pytest.approx(long["expected_backorders_without_laterals"].tolist())
 
 
-def test_expected_backorders_rise_with_the_lateral_supply_time():
-    tables = [analytic_lateral_curve(small(lateral_supply_time=t))["expected_backorders"] for t in (1.0, 2.0, 4.0)]
+def test_expected_backorders_rise_with_the_lateral_transit_time():
+    tables = [analytic_lateral_curve(small(lateral_transit_time=t))["expected_backorders"] for t in (1.0, 2.0, 4.0)]
 
     assert ((tables[0] <= tables[1]) & (tables[1] <= tables[2])).all()
     assert (tables[0] < tables[2]).any()
@@ -162,7 +162,7 @@ def test_raised_precision_agrees_with_doubles():
 def test_a_large_pooled_pipeline_is_computed_in_doubles_as_at_raised_precision():
     # 1,300 a day over 1 + 3 + 1 days: a pooled mean of 6,500, where exp(-mean) is below the range of a double
     params = small(cost_cap=3.0).model_copy(
-        update={"bases": [Base(base_name="a", arrival_rate=812.5), Base(base_name="b", arrival_rate=487.5)]}
+        update={"bases": [Base(base_name="a", demand_rate=812.5), Base(base_name="b", demand_rate=487.5)]}
     )
 
     checks = [check for check in precompute(None, params) if check.item != "interpolation"]
@@ -175,30 +175,30 @@ def test_a_large_pooled_pipeline_is_computed_in_doubles_as_at_raised_precision()
 
 
 def test_inputs_outside_the_fitted_range_are_warned_about_one_by_one():
-    params = small(lateral_supply_time=12.0)
+    params = small(lateral_transit_time=12.0)
 
     warnings = [check for check in precompute(None, params) if check.level == "warning"]
 
     findings = [check.finding for check in warnings]
     assert all(check.item == "interpolation" for check in warnings)
     assert [finding.split(",")[0] for finding in findings] == [
-        "The order and ship time S (transport_time_depot_to_base)",
-        "The depot repair time R (transport_time_base_to_depot + mean_repair_time)",
-        "The lateral supply time T",
-        "The lateral supply time T",
+        "The order and shipping time S (transit_time_depot_to_base)",
+        "The depot repair and transit time R (transit_time_base_to_depot + repair_turnaround_time)",
+        "The lateral transit time T",
+        "The lateral transit time T",
     ]
-    assert "longer than the order and ship time S" in findings[-1]
+    assert "longer than the order and shipping time S" in findings[-1]
 
 
 def within_fitted_range(**update) -> DepotMultiBaseSingleLRULateralInput:
     """Ten like bases, every input within the range the interpolation was fitted on."""
     return DepotMultiBaseSingleLRULateralInput(
         unit_price=1.0,
-        mean_repair_time=40.0,
-        transport_time_base_to_depot=2.0,
-        transport_time_depot_to_base=10.0,
-        lateral_supply_time=3.0,
-        bases=[Base(base_name=f"b{i}", arrival_rate=0.2) for i in range(10)],
+        repair_turnaround_time=40.0,
+        transit_time_base_to_depot=2.0,
+        transit_time_depot_to_base=10.0,
+        lateral_transit_time=3.0,
+        bases=[Base(base_name=f"b{i}", demand_rate=0.2) for i in range(10)],
         cost_cap=1.0,
     ).model_copy(update=update)
 
@@ -211,8 +211,8 @@ def test_an_input_within_the_fitted_range_is_recorded_so():
     ]
 
 
-def test_with_no_lateral_supply_time_the_fit_does_not_enter_and_nothing_is_warned():
-    params = small(lateral_supply_time=0.0)
+def test_with_no_lateral_transit_time_the_fit_does_not_enter_and_nothing_is_warned():
+    params = small(lateral_transit_time=0.0)
 
     checks = precompute(None, params)
 
@@ -223,9 +223,9 @@ def test_with_no_lateral_supply_time_the_fit_does_not_enter_and_nothing_is_warne
 @pytest.mark.parametrize(("update", "kind"), [({"bases": 25}, "number of bases"), ({"rates": (0.1, 0.5)}, "largest base")])
 def test_many_bases_or_unlike_ones_are_outside_the_fitted_range(update, kind):
     if "bases" in update:
-        params = within_fitted_range(bases=[Base(base_name=f"b{i}", arrival_rate=0.2) for i in range(update["bases"])])
+        params = within_fitted_range(bases=[Base(base_name=f"b{i}", demand_rate=0.2) for i in range(update["bases"])])
     else:
-        params = within_fitted_range(bases=[Base(base_name=f"b{i}", arrival_rate=r) for i, r in enumerate(update["rates"])])
+        params = within_fitted_range(bases=[Base(base_name=f"b{i}", demand_rate=r) for i, r in enumerate(update["rates"])])
 
     (warning,) = [check for check in precompute(None, params) if check.level == "warning"]
 
@@ -233,19 +233,19 @@ def test_many_bases_or_unlike_ones_are_outside_the_fitted_range(update, kind):
 
 
 @pytest.mark.parametrize("function", [analytic_lateral_curve, lambda params: precompute(None, params)])
-def test_no_order_and_ship_time_is_refused_before_anything_is_computed(monkeypatch, function):
+def test_no_order_and_shipping_time_is_refused_before_anything_is_computed(monkeypatch, function):
     def computed(*args, **kwargs):
         raise AssertionError("a table was computed")
 
     monkeypatch.setattr(compute, "backorder_table", computed)
     monkeypatch.setattr(model_3.compute, "backorder_columns", computed)
 
-    with pytest.raises(ValueError, match="interpolation is not defined at an order and ship time"):
-        function(small().model_copy(update={"transport_time_depot_to_base": 0.0}))
+    with pytest.raises(ValueError, match="interpolation is not defined at an order and shipping time"):
+        function(small().model_copy(update={"transit_time_depot_to_base": 0.0}))
 
 
-def test_no_order_and_ship_time_with_no_lateral_supply_time_is_the_pooled_system():
-    params = small(lateral_supply_time=0.0).model_copy(update={"transport_time_depot_to_base": 0.0})
+def test_no_order_and_shipping_time_with_no_lateral_transit_time_is_the_pooled_system():
+    params = small(lateral_transit_time=0.0).model_copy(update={"transit_time_depot_to_base": 0.0})
 
     table = analytic_lateral_curve(params)
 
@@ -254,7 +254,7 @@ def test_no_order_and_ship_time_with_no_lateral_supply_time_is_the_pooled_system
 
 def test_interpolation_parameter_is_the_regression_computed_directly():
     params = within_fitted_range()
-    values = {"order_and_ship_time": 10.0, "depot_repair_time": 42.0, "base_demand": 0.2}
+    values = {"order_and_shipping_time": 10.0, "depot_repair_and_transit_time": 42.0, "base_demand": 0.2}
 
     direct = compute.REGRESSION_CONSTANT
     for name, (scale, power) in compute.REGRESSION_TERMS.items():
@@ -264,8 +264,8 @@ def test_interpolation_parameter_is_the_regression_computed_directly():
     assert interpolation_value(params) == pytest.approx(1 - math.exp(-direct * 3.0), rel=1e-13)
 
 
-def test_a_tiny_order_and_ship_time_leaves_the_whole_gap():
-    params = small().model_copy(update={"transport_time_depot_to_base": 1e-320})
+def test_a_tiny_order_and_shipping_time_leaves_the_whole_gap():
+    params = small().model_copy(update={"transit_time_depot_to_base": 1e-320})
 
     assert interpolation_parameter(params) > 1e150
     assert interpolation_value(params) == 1.0
@@ -273,9 +273,9 @@ def test_a_tiny_order_and_ship_time_leaves_the_whole_gap():
 
 def test_a_pooled_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision():
     # beyond 1e49: the pooled system's 0.8 * 1.5e49, with base a's 0.5 * 1.5e49 still within
-    params = small().model_copy(update={"mean_repair_time": 1.0, "transport_time_base_to_depot": 0.0})
-    at_the_depot = params.model_copy(update={"mean_repair_time": 1e50})
-    pooled = params.model_copy(update={"transport_time_depot_to_base": 1.5e49})
+    params = small().model_copy(update={"repair_turnaround_time": 1.0, "transit_time_base_to_depot": 0.0})
+    at_the_depot = params.model_copy(update={"repair_turnaround_time": 1e50})
+    pooled = params.model_copy(update={"transit_time_depot_to_base": 1.5e49})
     precompute(None, at_the_depot)
     precompute(None, pooled)
 
@@ -287,7 +287,7 @@ def test_a_pooled_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised
 
 @pytest.mark.parametrize("bounds_reversed", [False, True])
 def test_postcheck_records_the_rows_whose_pipelines_were_taken_as_empty(bounds_reversed):
-    params = small(lateral_supply_time=0.0).model_copy(update={"transport_time_depot_to_base": 0.0})
+    params = small(lateral_transit_time=0.0).model_copy(update={"transit_time_depot_to_base": 0.0})
     table = analytic_lateral_curve(params)
     table.loc[8, "depot_expected_backorders"] = 0.0
     if bounds_reversed:
@@ -315,15 +315,15 @@ def test_postcheck_flags_a_lower_bound_above_the_upper_one():
     assert not check.suggests_raised_precision
 
 
-def test_at_no_lateral_supply_time_a_reversal_keeps_the_pooled_answer():
-    # a short order and ship time, where VARI-METRIC comes out below the pooled system
+def test_at_no_lateral_transit_time_a_reversal_keeps_the_pooled_answer():
+    # a short order and shipping time, where VARI-METRIC comes out below the pooled system
     params = DepotMultiBaseSingleLRULateralInput(
         unit_price=1.0,
-        mean_repair_time=20.0,
-        transport_time_base_to_depot=0.0,
-        transport_time_depot_to_base=0.01,
-        lateral_supply_time=0.0,
-        bases=[Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=0.5)],
+        repair_turnaround_time=20.0,
+        transit_time_base_to_depot=0.0,
+        transit_time_depot_to_base=0.01,
+        lateral_transit_time=0.0,
+        bases=[Base(base_name="a", demand_rate=0.5), Base(base_name="b", demand_rate=0.5)],
         cost_cap=40.0,
     )
     table = analytic_lateral_curve(params)
@@ -333,7 +333,7 @@ def test_at_no_lateral_supply_time_a_reversal_keeps_the_pooled_answer():
     assert "expected_backorders_pooled, the model's answer" in reversal.decision
     assert "read expected_backorders_without_laterals" not in reversal.decision
     assert "read expected_backorders_without_laterals" in postcheck(
-        params.model_copy(update={"lateral_supply_time": 0.005}), table
+        params.model_copy(update={"lateral_transit_time": 0.005}), table
     )[-1].decision
 
 
@@ -381,18 +381,18 @@ def test_lateral_curve_takes_tables_not_the_schema():
 
 def test_one_base_is_refused_since_nothing_can_be_sent_between_bases():
     with pytest.raises(ValidationError):
-        small().model_validate(small().model_dump() | {"bases": [{"base_name": "a", "arrival_rate": 0.5}]})
+        small().model_validate(small().model_dump() | {"bases": [{"base_name": "a", "demand_rate": 0.5}]})
     with pytest.raises(ValidationError):
         raw(bases=raw().bases[:1])
 
 
 @pytest.mark.parametrize("name", ["depot", "pooled system"])
 def test_a_base_may_not_take_a_reserved_name(name):
-    bases = [{"base_name": name, "arrival_rate": 0.5}, {"base_name": "b", "arrival_rate": 0.3}]
+    bases = [{"base_name": name, "demand_rate": 0.5}, {"base_name": "b", "demand_rate": 0.3}]
     with pytest.raises(ValidationError):
         small().model_validate(small().model_dump() | {"bases": bases})
     with pytest.raises(ValidationError) as caught:
-        raw(bases=[BaseRawInput(base_name=name, arrival_rate=1.0), *raw().bases[1:]])
+        raw(bases=[BaseRawInput(base_name=name, demand_rate=1.0), *raw().bases[1:]])
 
     assert [error["type"] for error in caught.value.errors()] == ["reserved_base_name"]
 
@@ -400,26 +400,26 @@ def test_a_base_may_not_take_a_reserved_name(name):
 def raw(**settings) -> DepotMultiBaseSingleLRULateralRawInput:
     return DepotMultiBaseSingleLRULateralRawInput(
         **{
-            "items": [ItemRawInput(item_name="pump", unit_price=100.0, mean_repair_time=240.0, mean_repair_time_unit="hour")],
+            "items": [ItemRawInput(item_name="pump", unit_price=100.0, repair_turnaround_time=240.0, repair_turnaround_time_unit="hour")],
             "bases": [
-                BaseRawInput(base_name="north", arrival_rate=7.0, arrival_rate_time_unit="week"),
+                BaseRawInput(base_name="north", demand_rate=7.0, demand_rate_time_unit="week"),
                 BaseRawInput(base_name="south", number_of_systems=10, operating_hours_per_system=6.0, mtbr_hours=120.0),
             ],
-            "transport_time_base_to_depot": 1.0,
-            "transport_time_depot_to_base": 36.0,
-            "transport_time_depot_to_base_unit": "hour",
-            "lateral_supply_time": 12.0,
-            "lateral_supply_time_unit": "hour",
+            "transit_time_base_to_depot": 1.0,
+            "transit_time_depot_to_base": 36.0,
+            "transit_time_depot_to_base_unit": "hour",
+            "lateral_transit_time": 12.0,
+            "lateral_transit_time_unit": "hour",
         }
         | settings
     )
 
 
-def test_resolve_is_model_3s_with_the_lateral_supply_time_in_days():
+def test_resolve_is_model_3s_with_the_lateral_transit_time_in_days():
     params = resolve(raw())
 
     assert params.as_model_3() == model_3.resolve(raw().as_model_3())
-    assert params.lateral_supply_time == pytest.approx(0.5)
+    assert params.lateral_transit_time == pytest.approx(0.5)
     assert params.as_model_3().approximation == "vari-metric"
 
 
@@ -444,7 +444,7 @@ def test_plots_return_figures():
 @pytest.mark.parametrize("raised_precision", [False, True])
 def test_from_the_pipelines_means_no_split_with_no_less_anywhere_has_fewer_backorders(raised_precision):
     # 3.2 units on their way to the depot or in repair, 2 and 1.2 on their way to the bases
-    params = small(cost_cap=11.0).model_copy(update={"transport_time_depot_to_base": 4.0})
+    params = small(cost_cap=11.0).model_copy(update={"transit_time_depot_to_base": 4.0})
 
     table = analytic_lateral_curve(
         params.model_copy(update={"start_at_pipeline_mean": True}), raised_precision=raised_precision

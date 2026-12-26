@@ -5,6 +5,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ...names import check_finite_spares, check_unique
 from ...pipeline_start import START_DESCRIPTION
 from ..depot_multi_base_single_lru.schema import Approximation
+from ..single_base_single_lru.schema import REMOVALS_COUNTED
+
+# the end of the LRU's repair time's description, the same in every model with SRUs (Models 4, 5 and 11)
+SRU_WAIT_ADDED = (
+    "The wait for a spare SRU is not in it: the model adds that, so a measured turnaround time, which has it, would "
+    "count it twice. Do not enter one here."
+)
+LRU_REPAIR_DESCRIPTION = (
+    "Mean time to repair a removed LRU, from its removal to its return to the shelf, when a spare of the SRU it needs "
+    f"is in stock. {SRU_WAIT_ADDED}"
+)
+SRU_TURNAROUND_DESCRIPTION = (
+    "Mean time from the removal of this SRU from the LRU to its return to the shelf of the same workshop as a spare. "
+    "Every wait in between is in it: the model adds none."
+)
 
 
 class SRU(BaseModel):
@@ -13,29 +28,29 @@ class SRU(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     sru_name: str = Field(description="Label for this SRU, used in output tables and plots.")
-    arrival_rate: float = Field(
-        gt=0, description="Poisson intensity of defects of this SRU (lambda_i), in units per time unit."
+    demand_rate: float = Field(
+        gt=0,
+        description=(
+            f"Poisson intensity of removals of this SRU (lambda_i), in units per time unit. {REMOVALS_COUNTED}"
+        ),
     )
-    mean_repair_time: float = Field(gt=0, description="Expected repair time of a defect unit of this SRU (T_i).")
+    repair_turnaround_time: float = Field(gt=0, description=f"{SRU_TURNAROUND_DESCRIPTION} (T_i.)")
     unit_price: float = Field(gt=0, description="Price of one spare of this SRU (c_i).")
 
 
 class SingleBaseSingleLRUMultiSRUInput(BaseModel):
-    """Inputs for Model 4: one base, one repairable LRU whose every defect
-    is in exactly one of several SRUs (Svanberg, Section 4). The LRU's
-    arrival rate is the SRUs' added up. All times are in the time unit of
-    the SRUs' arrival rates."""
+    """Inputs for Model 4: one base, one repairable LRU, of which every
+    removed unit needs exactly one of several SRUs replaced (Svanberg, Section 4). The LRU's
+    demand rate is the SRUs' added up. All times are in the time unit of
+    the SRUs' demand rates."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare LRU (c_0).")
-    mean_repair_time: float = Field(
+    repair_turnaround_time_sru_in_stock: float = Field(
         ge=0,
-        description=(
-            "Time to repair a defect LRU when a spare of the SRU it needs is in stock (T_0): finding and "
-            "removing the defect SRU, then fitting a spare and testing."
-        ),
+        description=f"{LRU_REPAIR_DESCRIPTION} (T_0.)",
     )
     srus: list[SRU] = Field(min_length=1)
     cost_cap: float = Field(gt=0, description="C^max: only solutions costing at most this are computed.")

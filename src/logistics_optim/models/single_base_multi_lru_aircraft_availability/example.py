@@ -1,6 +1,6 @@
 """One filled-in input for Model 8: what
 `examples/single_base_multi_lru_aircraft_availability.xlsx` holds. Two
-product variants with different operating hours; four items given their arrival rates in
+product variants with different operating hours; four items given their demand rates in
 four ways, installed once, twice, or on half of one product variant's aircraft;
 the lowest availability target (80%) needs stock of every item."""
 
@@ -13,23 +13,23 @@ from .raw_schema import (
 
 EXAMPLE = AircraftAvailabilityRawInput(
     items=[
-        ItemRawInput(item_name="radar", mtbr_hours=150.0, mean_repair_time=20.0, unit_price=120_000.0),
+        ItemRawInput(item_name="radar", mtbr_hours=150.0, repair_turnaround_time=20.0, unit_price=120_000.0),
         ItemRawInput(
-            item_name="hydraulic_pump", removals_per_1000_hours=10.0, mean_repair_time=10.0, unit_price=8_500.0
+            item_name="hydraulic_pump", removals_per_1000_hours=10.0, repair_turnaround_time=10.0, unit_price=8_500.0
         ),
         ItemRawInput(
             item_name="seat_sequencer",
-            arrival_rate=0.7,
-            arrival_rate_time_unit="week",
-            mean_repair_time=30.0,
+            demand_rate=0.7,
+            demand_rate_time_unit="week",
+            repair_turnaround_time=30.0,
             unit_price=15_000.0,
         ),
         ItemRawInput(
             item_name="ecm_pod",
             mtbr_calendar_time=2.0,
             mtbr_calendar_time_unit="month",
-            mean_repair_time=360.0,
-            mean_repair_time_unit="hour",
+            repair_turnaround_time=360.0,
+            repair_turnaround_time_unit="hour",
             unit_price=40_000.0,
         ),
     ],

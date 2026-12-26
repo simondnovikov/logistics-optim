@@ -1,7 +1,7 @@
 # Model 3: a central depot and several bases, one LRU
 
 One type of repairable item ("LRU") held at a central depot, which has the
-only workshop, and at several bases, which send their defect units to it.
+only workshop, and at several bases, which send their removed units to it.
 The result is the efficient curve: for every number of spares bought, the
 best split between the depot and the bases, and which of those splits are
 efficient. This file documents the code in this directory — how to use the
@@ -9,17 +9,17 @@ schemas and what each function computes.
 
 ## Final input (`schema.py`)
 
-`DepotMultiBaseSingleLRUInput`, every time in the time unit of the arrival
+`DepotMultiBaseSingleLRUInput`, every time in the time unit of the demand
 rates. Every number is finite.
 
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text, default `item` | Label for the LRU. |
 | `unit_price` | float, above 0 | Price of one spare, the same at the depot and every base. |
-| `mean_repair_time` | float, above 0 | Expected repair time at the depot workshop. |
-| `transport_time_base_to_depot` | float, at least 0 | Time to send a defect unit from a base to the depot; may be 0. |
-| `transport_time_depot_to_base` | float, at least 0 | Time to send a functioning unit from the depot to a base; may be 0. |
-| `bases` | list of at least one `Base` | `base_name` and the `arrival_rate` (above 0) of defects at that base. Names are unique, and none may be `depot`, which names the depot's column in the result. |
+| `repair_turnaround_time` | float, above 0 | Mean time from a removed unit's arrival at the depot's workshop to the depot's shelf, the waits in the workshop included. The model adds the transit both ways and a base's wait while the depot has none. |
+| `transit_time_base_to_depot` | float, at least 0 | Mean time from the removal of a unit at a base to its arrival at the depot's workshop; may be 0. |
+| `transit_time_depot_to_base` | float, at least 0 | Mean time from the dispatch of a spare at the depot to its arrival at the base; the model adds the wait while the depot has none; may be 0. |
+| `bases` | list of at least one `Base` | `base_name` and the `demand_rate` (above 0) of the LRU at that base. Names are unique, and none may be `depot`, which names the depot's column in the result. |
 | `cost_cap` | float, above 0 | The table covers every total number of spares up to the largest one costing at most this. |
 | `approximation` | `vari-metric` (default) or `metric` | The distribution taken for the number of units in a base's pipeline (see `base_tables`). |
 | `number_of_systems` | int above 0, optional | Fleet size across all bases, used only for the `availability` column and its target lookups. |
@@ -31,18 +31,20 @@ rates. Every number is finite.
 sheets:
 
 - `items` — exactly one `ItemRawInput` row: `item_name`, `unit_price`,
-  `mean_repair_time`, `mean_repair_time_unit`, `quantity_per_system` and
-  `start_at_pipeline_mean`, the same columns as Models 1 and 2 have on their `items` sheet.
+  `repair_turnaround_time`, `repair_turnaround_time_unit`,
+  `quantity_per_system` and `start_at_pipeline_mean`, the same columns as
+  Models 1 and 2 have on their `items` sheet; but here `repair_turnaround_time`
+  leaves out the transit, which `settings` gives.
 - `bases` — one `BaseRawInput` row per base: `base_name`, and the base's
-  arrival rate in any of Model 1's four ways, with Model 1's column names,
+  demand rate in any of Model 1's four ways, with Model 1's column names,
   units and meaning (`INPUT_PATHS` is Model 1's). `number_of_systems` here
   is the fleet at that base. `as_model_1()` turns the row into Model 1's
-  raw input (its `arrival_rate_columns`, with placeholder repair time and
-  cost); the arrival rate is
-  Model 1's `arrival_rate_from_path`, and `path_checks()` is Model 1's.
+  raw input (its `demand_rate_columns`, with placeholder repair time and
+  cost); the demand rate is
+  Model 1's `demand_rate_from_path`, and `path_checks()` is Model 1's.
   Base names must differ (`repeated_base_name`) and none may be `depot`
   (`reserved_base_name`).
-- `settings` — one row: both transport times, each with its own `_unit`
+- `settings` — one row: both transit times, each with its own `_unit`
   column; `cost_cap`; `approximation`, read in any letter case;
   `number_of_systems`.
 
@@ -53,44 +55,47 @@ blank.
 |---|---|---|---|
 | `items` | `item_name` | Label of the LRU; `item` when blank. | — |
 | `items` | `unit_price` | Price of one spare, the same at the depot and every base (required). | price |
-| `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
-| `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `repair_turnaround_time` | Mean time from a removed unit's arrival at the depot's workshop to the depot's shelf, the waits in the workshop included. The model adds the transit both ways and a base's wait while the depot has none (required). | `repair_turnaround_time_unit` |
+| `items` | `repair_turnaround_time_unit` | Time unit of `repair_turnaround_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
 | `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `bases` | `base_name` | Label of the base (required). | — |
-| `bases` | `arrival_rate` | Defect arrivals at this base, if already known. | per `arrival_rate_time_unit` |
-| `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `bases` | `demand_rate` | Removals at this base, if already known. | per `demand_rate_time_unit` |
+| `bases` | `demand_rate_time_unit` | Time unit of `demand_rate`. | time unit |
 | `bases` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
 | `bases` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
-| `bases` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
-| `bases` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
+| `bases` | `mtbr_hours` | Mean time between removals (MTBR) on one system, in operating hours. | operating hours |
+| `bases` | `mtbr_calendar_time` | Mean time between removals (MTBR) on one system, in calendar time. | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `bases` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
-| `settings` | `transport_time_base_to_depot` | Time to send a defect unit from a base to the depot (required). | `transport_time_base_to_depot_unit` |
-| `settings` | `transport_time_base_to_depot_unit` | Its time unit. | time unit |
-| `settings` | `transport_time_depot_to_base` | Time to send a functioning unit from the depot to a base (required). | `transport_time_depot_to_base_unit` |
-| `settings` | `transport_time_depot_to_base_unit` | Its time unit. | time unit |
+| `settings` | `transit_time_base_to_depot` | Mean time from the removal of a unit at a base to its arrival at the depot's workshop (required). | `transit_time_base_to_depot_unit` |
+| `settings` | `transit_time_base_to_depot_unit` | Its time unit. | time unit |
+| `settings` | `transit_time_depot_to_base` | Mean time from the dispatch of a spare at the depot to its arrival at the base; the model adds the wait while the depot has none (required). | `transit_time_depot_to_base_unit` |
+| `settings` | `transit_time_depot_to_base_unit` | Its time unit. | time unit |
 | `settings` | `cost_cap` | `C^max`; when blank, see `resolve()`. | cost |
 | `settings` | `approximation` | `vari-metric` (default) or `metric`. | — |
 | `settings` | `number_of_systems` | Fleet size across all bases; when blank, see `resolve()`. | systems |
 
-Each row of `bases` gives its arrival rate by one of `INPUT_PATHS`
+Each row of `bases` gives its demand rate by one of `INPUT_PATHS`
 (Model 1's):
 
 | Target field | Path | Columns |
 |---|---|---|
-| `arrival_rate` of the base | `direct` | `arrival_rate` |
-| `arrival_rate` of the base | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` |
-| `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
-| `arrival_rate` of the base | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+| `demand_rate` of the base | `direct` | `demand_rate` |
+| `demand_rate` of the base | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` |
+| `demand_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
+| `demand_rate` of the base | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
-Every path gives the base's removals as the repair shop receives them, all
-installed units together: `quantity_per_system` does not enter the rate. Models
-8 and 9 read their `mtbr_hours` and `removals_per_1000_hours` (Model 8 also
-`mtbr_calendar_time`) per installed unit, as their sources define them, so
-where a part has more than one unit per system (`quantity_per_system` above 1)
-the same column means a different rate to them.
+Every path gives the base's removals as the workshop receives them, all
+installed units together: `quantity_per_system` does not enter the rate. Every
+removal that sends a unit to the workshop counts, scheduled ones included,
+since each needs a spare; a mean time between failures (MTBF) is another
+figure. Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system
+(`quantity_per_system` above 1) the same column means a different rate to
+them.
 
 ### `resolve(raw)`
 
@@ -118,13 +123,13 @@ The largest number of spares, depot and bases together, costing at most
 `cost_cap`; a cap within `COST_CAP_TOLERANCE` (a billionth of a spare) of a
 whole number of spares' cost buys that number.
 
-### `depot_arrival_rate(params)`
+### `depot_demand_rate(params)`
 
-The bases' arrival rates added up.
+The bases' demand rates added up.
 
 ### `depot_time(params)`
 
-Transport to the depot plus repair there.
+Transit to the depot plus repair there.
 
 ### `depot_table(params, *, raised_precision=False)`
 
@@ -162,7 +167,7 @@ Which distribution each base's pipeline is taken as at that depot stock:
 `("empty", mean)`, `("poisson", pipeline_time)` or `("negative binomial",
 mean, excess)`. `base_tables` builds its tables from it.
 
-### `pipeline_distribution(arrival_rate, pipeline, number=float)`
+### `pipeline_distribution(demand_rate, pipeline, number=float)`
 
 A pipeline of `base_pipelines` as its mean and excess, in
 `number`s (`float` or `Decimal`), the form
@@ -173,11 +178,11 @@ Poisson pipeline, a mean of 0 for an empty one.
 
 Every base's backorder table for each base stock the remaining budget
 allows (0..`levels` if given), with the distribution `base_pipelines`
-takes for each base's pipeline. Bases with the same arrival rate share one
+takes for each base's pipeline. Bases with the same demand rate share one
 table, computed once, each with its own name:
 
 - Poisson under `metric`, and under `vari-metric` when the depot holds no
-  stock: Model 1's `backorder_table` with the base's arrival rate and its
+  stock: Model 1's `backorder_table` with the base's demand rate and its
   pipeline time.
 - Negative binomial (`negative_binomial_table`) under `vari-metric` when
   the depot holds stock.
@@ -189,7 +194,7 @@ table, computed once, each with its own name:
   fraction of a unit. The excess is then 0 to a double, and the backorders
   it could change are far below any that matter.
 - Empty (`empty_pipeline_table`) where the pipeline mean is not positive:
-  no transport time from the depot, and the depot's expected backorders at
+  no transit time from the depot, and the depot's expected backorders at
   or below zero in the arithmetic used (`postcheck` reports it).
 
 ### `fixed_depot_solutions(params, depot_stock, *, raised_precision=False, least_stocks=None)`
@@ -296,9 +301,9 @@ efficient row.
 ## Range, precision and checks
 
 With `start_at_pipeline_mean` on, the depot starts at the mean number of units
-on their way to it or in repair there, the bases' arrival rates added up times
-the transport and repair times, and each base at the mean number on their way
-to it from the depot, its own arrival rate times that transport time, each
+on their way to it or in repair there, the bases' demand rates added up times
+the transit and repair times, and each base at the mean number on their way
+to it from the depot, its own demand rate times that transit time, each
 rounded down. A base's wait for a unit the depot is short of is not in its
 mean.
 
@@ -316,7 +321,7 @@ off. `precompute` then records a `warning` naming the limit, and otherwise an
 `table_rows` and `work` count from the start.
 
 With a `quantity_per_system` above 1 the installed units are one pooled
-item: each base's arrival rate, as given, is that of all its units, and a
+item: each base's demand rate, as given, is that of all its units, and a
 backorder is a unit missing from any system there. `availability` is still
 `1 - systems_down / number_of_systems`, with `systems_down` taking every
 missing unit to hold down a system of its own. It is therefore not the
@@ -336,10 +341,10 @@ no stock at the depot.
   (`logistics_optim.tails`), which keeps its relative precision at any mean
   and any stock, but for the depot's variance less its mean, the difference
   of two nearly equal doubles where the depot's pipeline is far below a unit.
-  With no transport time from the depot, where the bases then wait for next
+  With no transit time from the depot, where the bases then wait for next
   to nothing, their expected backorders are off by up to a few times 1e-15
   over the depot's mean, relatively (about `3e-11` at a mean of 1e-4, `2e-7`
-  at 1e-8, at base stocks up to 5); with a transport time the units in
+  at 1e-8, at base stocks up to 5); with a transit time the units in
   transit hide it. On the example every row of `expected_backorders` is
   within about `1e-14` of its own size, down to the last, `6e-16`, and
   none is negative.
@@ -371,7 +376,7 @@ no stock at the depot.
   depot stock is left out that rounding alone could have put first. The
   example computes 35 of its 88 depot stocks. Every depot stock is computed
   with stocks far below the pipelines' means, where a spare lowers the
-  backorders by about one wherever it is, and with no transport time from
+  backorders by about one wherever it is, and with no transit time from
   the depot, where the spares are best held there. `work` counts them all.
 - Time and memory grow at most with the square of `max_total_stock` times
   the number of bases (one allocation over the bases per depot stock
@@ -420,7 +425,7 @@ Gives a `warning` for each of:
   (`logistics_optim.availability.availability_findings`).
 
 It suggests raised precision when the table was computed in doubles, and
-gives one `info` check when it finds nothing. With no transport time from
+gives one `info` check when it finds nothing. With no transit time from
 the depot it also records the rows where the depot holds stock but
 `depot_expected_backorders` is 0, where the bases' pipelines were taken as
 empty (`empty_findings`): `info` in doubles, where that number is below the
@@ -442,7 +447,7 @@ One more than `max_total_stock` (of what is bought above the start of
 An upper bound on the elementary steps `analytic_efficient_curve` takes at
 that precision, in Model 1's unit, known without running it. Each depot
 stock s_0 gives every base a table of s^max - s_0 + 1 rows, computed once
-for each distinct arrival rate, at Model 1's `SUMMED_ROW_WORK` (0.5) a row
+for each distinct demand rate, at Model 1's `SUMMED_ROW_WORK` (0.5) a row
 and `LEVEL_BEYOND_WORK` (0.15) for each stock level it reads beyond them
 (`logistics_optim.tails.levels_beyond`, with `base_pipeline_bounds`, the
 least and largest mean and the largest variance-to-mean ratio a base's

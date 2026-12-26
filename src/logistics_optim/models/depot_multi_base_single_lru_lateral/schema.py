@@ -6,12 +6,17 @@ from ...names import check_finite_spares, check_unique
 from ...pipeline_start import START_DESCRIPTION
 from ..depot_multi_base_single_lru.schema import (
     DEPOT,
+    DEPOT_TURNAROUND_DESCRIPTION,
+    TRANSIT_TO_BASE_DESCRIPTION,
+    TRANSIT_TO_DEPOT_DESCRIPTION,
     Base,
     DepotMultiBaseSingleLRUInput,
 )
 
 # the label of the pooled system's pipeline in the checks, so no base may be called this
 POOLED = "pooled system"
+
+LATERAL_TRANSIT_DESCRIPTION = "Mean time from the dispatch of a spare at another base to its arrival at the base that lacks it."
 
 
 class DepotMultiBaseSingleLRULateralInput(BaseModel):
@@ -25,17 +30,17 @@ class DepotMultiBaseSingleLRULateralInput(BaseModel):
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare (c), the same at the depot and every base.")
-    mean_repair_time: float = Field(gt=0, description="Expected repair time at the depot workshop, in days.")
-    transport_time_base_to_depot: float = Field(
-        ge=0, description="Days to send a defect unit from a base to the depot."
+    repair_turnaround_time: float = Field(gt=0, description=f"{DEPOT_TURNAROUND_DESCRIPTION} In days.")
+    transit_time_base_to_depot: float = Field(
+        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In days."
     )
-    transport_time_depot_to_base: float = Field(
-        ge=0, description="Days to send a functioning unit from the depot to a base: the order and ship time S."
+    transit_time_depot_to_base: float = Field(
+        ge=0, description=f"{TRANSIT_TO_BASE_DESCRIPTION} In days: the order and shipping time S."
     )
-    lateral_supply_time: float = Field(
-        ge=0, description="Days to send a functioning unit from one base to another: the lateral supply time T."
+    lateral_transit_time: float = Field(
+        ge=0, description=f"{LATERAL_TRANSIT_DESCRIPTION} In days: the lateral transit time T."
     )
-    bases: list[Base] = Field(min_length=2, description="At least two bases, arrival rates per day.")
+    bases: list[Base] = Field(min_length=2, description="At least two bases, demand rates per day.")
     cost_cap: float = Field(gt=0, description="C^max: only solutions costing at most this are computed.")
     number_of_systems: int | None = Field(
         default=None,
@@ -69,9 +74,9 @@ class DepotMultiBaseSingleLRULateralInput(BaseModel):
         return DepotMultiBaseSingleLRUInput.model_construct(
             item_name=self.item_name,
             unit_price=self.unit_price,
-            mean_repair_time=self.mean_repair_time,
-            transport_time_base_to_depot=self.transport_time_base_to_depot,
-            transport_time_depot_to_base=self.transport_time_depot_to_base,
+            repair_turnaround_time=self.repair_turnaround_time,
+            transit_time_base_to_depot=self.transit_time_base_to_depot,
+            transit_time_depot_to_base=self.transit_time_depot_to_base,
             bases=self.bases,
             cost_cap=self.cost_cap,
             approximation="vari-metric",

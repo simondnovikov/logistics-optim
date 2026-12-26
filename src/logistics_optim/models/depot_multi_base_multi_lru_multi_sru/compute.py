@@ -53,17 +53,18 @@ def pipeline_start(params: DepotMultiBaseMultiLRUMultiSRUInput) -> PipelineStart
     """Where the table starts (`logistics_optim.pipeline_start`), by LRU, and
     `depot`, base and SRU name: at the pipelines of Model 5's
     `pipeline_start`."""
-    depot_time = params.transport_time_base_to_depot
+    depot_time = params.transit_time_base_to_depot
     items = []
     for item in params.items:
-        means = {DEPOT: rounded_sum([base.arrival_rate for base in item.bases]) * (depot_time + item.mean_repair_time)}
-        means |= {base.base_name: base.arrival_rate * params.transport_time_depot_to_base for base in item.bases}
+        time = depot_time + item.repair_turnaround_time_sru_in_stock
+        means = {DEPOT: rounded_sum([base.demand_rate for base in item.bases]) * time}
+        means |= {base.base_name: base.demand_rate * params.transit_time_depot_to_base for base in item.bases}
         prices = dict.fromkeys(means, item.unit_price)
         items.append(
             ItemStart(
                 item.item_name,
                 on=item.start_at_pipeline_mean,
-                means=means | {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in item.srus},
+                means=means | {sru.sru_name: sru.demand_rate * sru.repair_turnaround_time for sru in item.srus},
                 unit_prices=prices | {sru.sru_name: sru.unit_price for sru in item.srus},
                 held=item.existing_quantity,
                 max_item_cost=item.max_item_cost,
@@ -112,11 +113,11 @@ def as_model_5(params: DepotMultiBaseMultiLRUMultiSRUInput, item: LRUItem) -> De
     return DepotMultiBaseSingleLRUMultiSRUInput(
         item_name=item.item_name,
         depot_unit_price=item.unit_price,
-        mean_repair_time=item.mean_repair_time,
-        transport_time_base_to_depot=params.transport_time_base_to_depot,
-        transport_time_depot_to_base=params.transport_time_depot_to_base,
+        repair_turnaround_time_sru_in_stock=item.repair_turnaround_time_sru_in_stock,
+        transit_time_base_to_depot=params.transit_time_base_to_depot,
+        transit_time_depot_to_base=params.transit_time_depot_to_base,
         bases=[
-            {"base_name": base.base_name, "arrival_rate": base.arrival_rate, "unit_price": item.unit_price}
+            {"base_name": base.base_name, "demand_rate": base.demand_rate, "unit_price": item.unit_price}
             for base in item.bases
         ],
         srus=item.srus,

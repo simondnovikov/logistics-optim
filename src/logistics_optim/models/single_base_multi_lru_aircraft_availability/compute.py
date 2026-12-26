@@ -48,8 +48,8 @@ from .schema import AircraftAvailabilityInput, Item
 
 def _as_model_1(item: Item, max_stock_level: int | None = None) -> SingleBaseSingleLRUInput:
     return SingleBaseSingleLRUInput(
-        arrival_rate=item.arrival_rate,
-        mean_repair_time=item.mean_repair_time,
+        demand_rate=item.demand_rate,
+        repair_turnaround_time=item.repair_turnaround_time,
         unit_price=item.unit_price,
         max_stock_level=item.max_stock_level if max_stock_level is None else max_stock_level,
         item_name=item.item_name,
@@ -65,7 +65,7 @@ def pipeline_start(params: AircraftAvailabilityInput) -> PipelineStart:
             ItemStart(
                 item.item_name,
                 on=item.start_at_pipeline_mean,
-                means={item.item_name: item.arrival_rate * item.mean_repair_time},
+                means={item.item_name: item.demand_rate * item.repair_turnaround_time},
                 unit_prices={item.item_name: item.unit_price},
                 held={item.item_name: item.existing_quantity},
                 max_stock_level=item.max_stock_level,
@@ -400,7 +400,7 @@ def check_slots(
             + ". More units are expected to be waiting than the product variant's share of the installed units. Raise "
             "existing_quantity, if that stock is owned, until it is at most 1, "
             + ("or start from a stock that is bought, with start_at_pipeline_mean, " if off else "")
-            + "or check the arrival rate, repair time, quantity_per_system and application_share."
+            + "or check the demand rate, repair time, quantity_per_system and application_share."
             + (f" start_at_pipeline_mean is on, but not every start is made. {not_made}" if not_made else "")
         )
 
@@ -798,7 +798,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         use = Check(
             "precompute",
             "all items",
-            "No item's arrival rate was given per operating hour.",
+            "No item's demand rate was given per operating hour.",
             "Every use factor is 1: an item's backorders fall on its installed units in proportion to their number "
             "(equation 2.1).",
             "info",
@@ -808,7 +808,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         use = Check(
             "precompute",
             "all items",
-            f"The arrival rates of {', '.join(by_hour)} are treated as per operating hour: a complete input path gives "
+            f"The demand rates of {', '.join(by_hour)} are treated as per operating hour: a complete input path gives "
             "them so.",
             "Their backorders fall on their installed units in proportion to the hours they operate (use factors, "
             f"equation 2.3), from {_text(min(hourly))} to {_text(max(hourly))}; every other item's use factor is 1 "

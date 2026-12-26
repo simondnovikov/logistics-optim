@@ -2,7 +2,7 @@
 
 A raw input class declares them as data:
 
-    INPUT_PATHS = {"arrival_rate": {"direct": ("arrival_rate",),
+    INPUT_PATHS = {"demand_rate": {"direct": ("demand_rate",),
                                     "derived": ("operating_hours_per_system", ...)}}
 
 and calls `check_input_paths(self)` from a model validator, so the rule that
@@ -67,8 +67,8 @@ def complete_path(model: BaseModel, target: str, sheets: Sheets | None = None) -
     return complete_paths(model, target, sheets)[0]
 
 
-def arrival_rate_path_checks(item: str, paths: Sequence[str], rate_from: Callable[[str], float]) -> list[Check]:
-    """Which of the complete `paths` gave `item`'s arrival rate, the first,
+def demand_rate_path_checks(item: str, paths: Sequence[str], rate_from: Callable[[str], float]) -> list[Check]:
+    """Which of the complete `paths` gave `item`'s demand rate, the first,
     and a warning for each other one whose rate is more than
     `PATHS_AGREE_WITHIN` away from it or cannot be computed. `rate_from`
     gives a path's rate per day."""
@@ -78,7 +78,7 @@ def arrival_rate_path_checks(item: str, paths: Sequence[str], rate_from: Callabl
         Check(
             "precompute",
             item,
-            f"The arrival rate can be computed from: {', '.join(paths)}.",
+            f"The demand rate can be computed from: {', '.join(paths)}.",
             f"It is taken from the {used} path: {rate:g} per day.",
             "info",
         )
@@ -90,13 +90,13 @@ def arrival_rate_path_checks(item: str, paths: Sequence[str], rate_from: Callabl
                 raise ArithmeticError(f"it comes out as {other_rate:g}")
         except (ValueError, ArithmeticError) as error:
             # a path not used never stops a run that the used one allows
-            finding = f"The {other} path's arrival rate cannot be computed: {error}."
+            finding = f"The {other} path's demand rate cannot be computed: {error}."
             decision = f"The {used} path's value is used; check the {other} path's inputs."
         else:
             if abs(other_rate - rate) <= PATHS_AGREE_WITHIN * rate:
                 continue
             finding = (
-                f"The {other} path gives an arrival rate of {other_rate:g} per day, "
+                f"The {other} path gives a demand rate of {other_rate:g} per day, "
                 f"more than {PATHS_AGREE_WITHIN:.0%} away from the {used} path's {rate:g}."
             )
             decision = f"The {used} path's value is used; check which of the two inputs is right."

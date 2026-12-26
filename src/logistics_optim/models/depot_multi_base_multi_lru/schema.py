@@ -6,7 +6,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ...names import check_unique, check_within_horizon
 from ...pipeline_start import START_DESCRIPTION
-from ..depot_multi_base_single_lru.schema import DEPOT, Approximation, Base
+from ..depot_multi_base_single_lru.schema import (
+    DEPOT,
+    DEPOT_TURNAROUND_DESCRIPTION,
+    TRANSIT_TO_BASE_DESCRIPTION,
+    TRANSIT_TO_DEPOT_DESCRIPTION,
+    Approximation,
+    Base,
+)
 
 
 class BaseStock(BaseModel):
@@ -19,15 +26,15 @@ class BaseStock(BaseModel):
 
 
 class LRUItem(BaseModel):
-    """One LRU type: its repair, its price and where its defects arrive."""
+    """One LRU type: its repair, its price and where it is removed."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare (c_j), the same at the depot and every base.")
-    mean_repair_time: float = Field(gt=0, description="Expected repair time at the depot workshop.")
+    repair_turnaround_time: float = Field(gt=0, description=DEPOT_TURNAROUND_DESCRIPTION)
     bases: list[Base] = Field(
-        min_length=1, description="The arrival rate of this LRU's defects at each base; the same bases for every LRU."
+        min_length=1, description="The demand rate of this LRU at each base; the same bases for every LRU."
     )
     max_stock_level: int = Field(
         ge=0, description="The most spares of this LRU to consider, at the depot and the bases together."
@@ -70,16 +77,16 @@ def check_base_stocks(item_name: str, bases: Sequence[Base], base_stocks: Sequen
 class DepotMultiBaseMultiLRUInput(BaseModel):
     """Inputs for Model 10: a central depot with the only workshop, several
     bases with local stock, several independent repairable LRUs (Svanberg,
-    Section 3.6). All times are in the time unit of the arrival rates."""
+    Section 3.6). All times are in the time unit of the demand rates."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     items: list[LRUItem] = Field(min_length=2)
-    transport_time_base_to_depot: float = Field(
-        ge=0, description="Time to send a defect unit of any LRU from a base to the depot (T_bd)."
+    transit_time_base_to_depot: float = Field(
+        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} The same for every LRU (T_bd)."
     )
-    transport_time_depot_to_base: float = Field(
-        ge=0, description="Time to send a functioning unit of any LRU from the depot to a base (T_db)."
+    transit_time_depot_to_base: float = Field(
+        ge=0, description=f"{TRANSIT_TO_BASE_DESCRIPTION} The same for every LRU (T_db)."
     )
     cost_cap: float = Field(gt=0, description="C^max: no row of the table costs more than this.")
     approximation: Approximation = Field(

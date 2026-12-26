@@ -2,7 +2,7 @@
 model-ready `SingleBaseSingleLRUInput`.
 
 Different organizations know different metrics. This schema accepts a
-directly known arrival rate, or one of three sets of fleet/reliability
+directly known demand rate, or one of three sets of fleet/reliability
 metrics to derive it from, each tagged with its own time unit so
 `resolve()` can normalize everything (via `logistics_optim.units`) before
 computing.
@@ -17,30 +17,38 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import (
-    arrival_rate_path_checks,
     check_input_paths,
     complete_path,
     complete_paths,
+    demand_rate_path_checks,
 )
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days, per_day
 
 from .compute import default_max_stock_level
-from .schema import SingleBaseSingleLRUInput
+from .schema import (
+    REMOVALS_COUNTED,
+    TURNAROUND_DESCRIPTION,
+    SingleBaseSingleLRUInput,
+)
 
-# the rate columns' descriptions, the same in every model that has them: the item's removals as the repair
-# shop receives them, whatever quantity_per_system (Models 8 and 9 read theirs per installed unit)
+# for every mean time between removals
+NOT_MTBF = "A mean time between failures (MTBF) is another figure: do not enter it here."
+# the rate columns' descriptions, the same in every model that has them: the item's removals as the
+# workshop receives them, whatever quantity_per_system (Models 8 and 9 read theirs per installed unit)
 MTBR_HOURS_DESCRIPTION = (
-    "Mean operating hours between removals of the item on one system, all its installed units together, as the "
-    "repair shop receives them (not calendar time: see mtbr_calendar_time); quantity_per_system does not change it."
+    "Mean time between removals (MTBR) of the item on one system, in operating hours, all its installed units "
+    "together, as the workshop receives them (not calendar time: see mtbr_calendar_time); quantity_per_system does "
+    f"not change it. {REMOVALS_COUNTED} {NOT_MTBF}"
 )
 MTBR_CALENDAR_TIME_DESCRIPTION = (
-    "Mean calendar time between removals of the item on one operating system, all its installed units "
-    "together, in mtbr_calendar_time_unit; quantity_per_system does not change it."
+    "Mean time between removals (MTBR) of the item on one operating system, in calendar time, all its installed "
+    "units together, in mtbr_calendar_time_unit; quantity_per_system does not change it. "
+    f"{REMOVALS_COUNTED} {NOT_MTBF}"
 )
 REMOVALS_PER_1000_HOURS_DESCRIPTION = (
     "Removals of the item per 1,000 operating hours of a system, all its installed units together: "
-    "1000 / mtbr_hours; quantity_per_system does not change it."
+    f"1000 / mtbr_hours; quantity_per_system does not change it. {REMOVALS_COUNTED}"
 )
 
 
@@ -50,7 +58,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
     Provide at least one of (the first complete one is used, and the
     others are compared with it in `path_checks()`):
 
-    - `arrival_rate` directly;
+    - `demand_rate` directly;
     - `operating_hours_per_system` + `mtbr_hours` + `number_of_systems`, MTBR in
       operating hours: `number_of_systems * operating_hours_per_system / mtbr_hours`;
     - `mtbr_calendar_time` + `number_of_systems`, MTBR in calendar time per
@@ -65,23 +73,26 @@ class SingleBaseSingleLRURawInput(BaseModel):
     # final field -> the alternative sets of raw fields that can supply it;
     # at least one set must be complete (`check_input_paths`); the first is used
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
-        "arrival_rate": {
-            "direct": ("arrival_rate",),
+        "demand_rate": {
+            "direct": ("demand_rate",),
             "derived": ("operating_hours_per_system", "mtbr_hours", "number_of_systems"),
             "calendar": ("mtbr_calendar_time", "number_of_systems"),
             "removal_rate": ("operating_hours_per_system", "removals_per_1000_hours", "number_of_systems"),
         }
     }
 
-    # --- direct arrival-rate path ---
-    arrival_rate: float | None = Field(
+    # --- direct demand-rate path ---
+    demand_rate: float | None = Field(
         default=None,
         gt=0,
-        description="Defect arrivals per arrival_rate_time_unit, all installed units together, if already known.",
+        description=(
+            "Removals of the item per demand_rate_time_unit, all installed units together, if already known. "
+            f"{REMOVALS_COUNTED}"
+        ),
     )
-    arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
+    demand_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of demand_rate.")
 
-    # --- derived arrival-rate path ---
+    # --- derived demand-rate path ---
     operating_hours_per_system: float | None = Field(
         default=None,
         gt=0,
@@ -117,10 +128,10 @@ class SingleBaseSingleLRURawInput(BaseModel):
     )
 
     # --- repair time ---
-    mean_repair_time: float = Field(
-        gt=0, description="Expected repair time per unit, in mean_repair_time_unit."
+    repair_turnaround_time: float = Field(
+        gt=0, description=f"{TURNAROUND_DESCRIPTION} In repair_turnaround_time_unit."
     )
-    mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
+    repair_turnaround_time_unit: TimeUnit = Field(default="day", description="Time unit of repair_turnaround_time.")
 
     # --- cost ---
     unit_price: float = Field(gt=0, description="Price of one spare.")
@@ -130,7 +141,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
     max_stock_level: int | None = Field(
         default=None,
         ge=0,
-        description="Tabulation horizon; auto-computed from the resolved arrival rate/repair time if omitted.",
+        description="Tabulation horizon; auto-computed from the resolved demand rate and repair turnaround time if omitted.",
     )
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
@@ -140,16 +151,16 @@ class SingleBaseSingleLRURawInput(BaseModel):
         return self
 
     def path_checks(self) -> list[Check]:
-        """Which path gave the arrival rate, and a warning for each other
-        complete path whose arrival rate is more than 1% away from it."""
-        paths = complete_paths(self, "arrival_rate")
-        return arrival_rate_path_checks(self.item_name, paths, lambda path: arrival_rate_from_path(self, path))
+        """Which path gave the demand rate, and a warning for each other
+        complete path whose demand rate is more than 1% away from it."""
+        paths = complete_paths(self, "demand_rate")
+        return demand_rate_path_checks(self.item_name, paths, lambda path: demand_rate_from_path(self, path))
 
 
-# the columns that give an arrival rate, in any raw input that has them with this meaning
-ARRIVAL_RATE_FIELDS = (
-    "arrival_rate",
-    "arrival_rate_time_unit",
+# the columns that give a demand rate, in any raw input that has them with this meaning
+DEMAND_RATE_FIELDS = (
+    "demand_rate",
+    "demand_rate_time_unit",
     "operating_hours_per_system",
     "operating_hours_time_unit",
     "mtbr_hours",
@@ -160,19 +171,19 @@ ARRIVAL_RATE_FIELDS = (
 )
 
 
-def arrival_rate_columns(row: BaseModel, name: str) -> SingleBaseSingleLRURawInput:
-    """Another model's `row` with `ARRIVAL_RATE_FIELDS` as this raw input,
-    called `name`, for `arrival_rate_from_path` and `path_checks()`; its
+def demand_rate_columns(row: BaseModel, name: str) -> SingleBaseSingleLRURawInput:
+    """Another model's `row` with `DEMAND_RATE_FIELDS` as this raw input,
+    called `name`, for `demand_rate_from_path` and `path_checks()`; its
     repair time and price are placeholders, not used."""
     return SingleBaseSingleLRURawInput(
-        **row.model_dump(include=set(ARRIVAL_RATE_FIELDS)), mean_repair_time=1.0, unit_price=1.0, item_name=name
+        **row.model_dump(include=set(DEMAND_RATE_FIELDS)), repair_turnaround_time=1.0, unit_price=1.0, item_name=name
     )
 
 
-def arrival_rate_from_path(raw: SingleBaseSingleLRURawInput, path: str) -> float:
-    """The arrival rate per day, from one complete path."""
+def demand_rate_from_path(raw: SingleBaseSingleLRURawInput, path: str) -> float:
+    """The demand rate per day, from one complete path."""
     if path == "direct":
-        return per_day(raw.arrival_rate, raw.arrival_rate_time_unit)
+        return per_day(raw.demand_rate, raw.demand_rate_time_unit)
     if path == "calendar":
         mtbr = days(raw.mtbr_calendar_time, raw.mtbr_calendar_time_unit)
         if mtbr == 0:
@@ -187,14 +198,14 @@ def arrival_rate_from_path(raw: SingleBaseSingleLRURawInput, path: str) -> float
 def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
     """Derive the model-ready input, normalizing all rates/durations to a
     common time unit before computing."""
-    arrival_rate = arrival_rate_from_path(raw, complete_path(raw, "arrival_rate"))
+    demand_rate = demand_rate_from_path(raw, complete_path(raw, "demand_rate"))
 
-    mean_repair_time = days(raw.mean_repair_time, raw.mean_repair_time_unit)
+    repair_turnaround_time = days(raw.repair_turnaround_time, raw.repair_turnaround_time_unit)
 
-    lam_t = arrival_rate * mean_repair_time
+    lam_t = demand_rate * repair_turnaround_time
     if not math.isfinite(lam_t):
         raise ValueError(
-            f"{raw.item_name}: arrival_rate * mean_repair_time is not a finite number "
+            f"{raw.item_name}: demand_rate * repair_turnaround_time is not a finite number "
             "once converted to a common time unit"
         )
     max_stock_level = raw.max_stock_level
@@ -203,8 +214,8 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
         max_stock_level = default_max_stock_level(lam_t)
 
     return SingleBaseSingleLRUInput(
-        arrival_rate=arrival_rate,
-        mean_repair_time=mean_repair_time,
+        demand_rate=demand_rate,
+        repair_turnaround_time=repair_turnaround_time,
         unit_price=raw.unit_price,
         max_stock_level=max_stock_level,
         item_name=raw.item_name,

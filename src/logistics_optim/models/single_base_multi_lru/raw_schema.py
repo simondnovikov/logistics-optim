@@ -3,7 +3,7 @@ model-ready `SingleBaseMultiLRUInput`.
 
 Each item is Model 1's own raw schema with the existing quantity added, and
 reuses its `resolve()` directly — the per-item unit conversion and
-arrival-rate derivation are identical to Model 1, just repeated once per LRU.
+demand-rate derivation are identical to Model 1, just repeated once per LRU.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from .schema import LRUItem, SingleBaseMultiLRUInput
 
 class ItemRawInput(SingleBaseSingleLRURawInput):
     """One LRU, as a row of the `items` sheet: Model 1's raw input (see that
-    class for the alternative arrival-rate paths) and the existing quantity."""
+    class for the alternative demand-rate paths) and the existing quantity."""
 
     existing_quantity: int = Field(
         default=0,
@@ -120,8 +120,8 @@ def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
         items.append(
             LRUItem(
                 item_name=item.item_name,
-                arrival_rate=item.arrival_rate,
-                mean_repair_time=item.mean_repair_time,
+                demand_rate=item.demand_rate,
+                repair_turnaround_time=item.repair_turnaround_time,
                 unit_price=item.unit_price,
                 # Model 1's default may be below the existing quantity; one that is given is not
                 max_stock_level=max(item.max_stock_level, raw_item.existing_quantity),

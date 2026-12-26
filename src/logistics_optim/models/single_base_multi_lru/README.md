@@ -22,8 +22,8 @@ existing quantity:
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text | Label for this LRU in tables and plots. |
-| `arrival_rate` | float, above 0 | `lambda_j`, defects per time unit. |
-| `mean_repair_time` | float, above 0 | `T_j`, in the time unit of `arrival_rate`. |
+| `demand_rate` | float, above 0 | `lambda_j`, removals per time unit. |
+| `repair_turnaround_time` | float, above 0 | `T_j`, in the time unit of `demand_rate`. Mean time from the removal of a unit to its return to the shelf, every wait in between included: the model adds none. |
 | `unit_price` | float, above 0 | `c_j`, the price of one spare. |
 | `max_stock_level` | int, at least 0 | How far to tabulate this item. |
 | `existing_quantity` | int, at least 0, default 0, at most `max_stock_level` | The spares already owned, where the table starts. |
@@ -33,7 +33,7 @@ existing quantity:
 
 `SingleBaseMultiLRURawInput` + `resolve()`: `items` is a list of `ItemRawInput`
 (one per LRU), Model 1's own `SingleBaseSingleLRURawInput` with
-`existing_quantity` after its columns — reuses its arrival-rate derivation and
+`existing_quantity` after its columns — reuses its demand-rate derivation and
 unit conversion unchanged, once per item. As tables, the raw input is two
 sheets: `items`, one row per LRU with Model 1's columns and
 `existing_quantity`, and `settings`, a single optional row holding `cost_cap`
@@ -43,18 +43,18 @@ and `number_of_systems`. A time unit is one of `hour`, `day`, `week`, `month`,
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | Label of the LRU; must differ between rows (`repeated_item_name`). | — |
-| `items` | `arrival_rate` | Defect arrivals, if already known. | per `arrival_rate_time_unit` |
-| `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
+| `items` | `demand_rate` | Removals of the item, if already known. | per `demand_rate_time_unit` |
+| `items` | `demand_rate_time_unit` | Time unit of `demand_rate`. | time unit |
 | `items` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
 | `items` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
-| `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
-| `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
+| `items` | `mtbr_hours` | Mean time between removals (MTBR) on one system, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean time between removals (MTBR) on one system, in calendar time. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units of the item installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
-| `items` | `number_of_systems` | Fleet size the item is installed across, for its arrival-rate paths. | systems |
-| `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
-| `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `number_of_systems` | Fleet size the item is installed across, for its demand-rate paths. | systems |
+| `items` | `repair_turnaround_time` | Mean time from the removal of a unit to its return to the shelf, every wait in between included: the model adds none (required). | `repair_turnaround_time_unit` |
+| `items` | `repair_turnaround_time_unit` | Time unit of `repair_turnaround_time`. | time unit |
 | `items` | `unit_price` | Price of one spare (required). | price |
 | `items` | `max_stock_level` | The item's tabulation horizon; Model 1's default, or `existing_quantity` if that is more, when blank. One below `existing_quantity` is refused (`stock_above_horizon`). | stock level |
 | `items` | `existing_quantity` | Spares already owned; the table starts from them and buys more; 0 when blank. | units |
@@ -62,22 +62,25 @@ and `number_of_systems`. A time unit is one of `hour`, `day`, `week`, `month`,
 | `settings` | `cost_cap` | `C^max`, for what is bought; auto-computed if omitted (see `resolve()`). | cost |
 | `settings` | `number_of_systems` | Shared fleet size, for the availability column and targets. | systems |
 
-Each row of `items` gives its arrival rate by one of Model 1's input paths
+Each row of `items` gives its demand rate by one of Model 1's input paths
 (Model 1's `INPUT_PATHS`, with its column names, units and meaning):
 
 | Target field | Path | Columns |
 |---|---|---|
-| `arrival_rate` of the item | `direct` | `arrival_rate` |
-| `arrival_rate` of the item | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` |
-| `arrival_rate` of the item | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
-| `arrival_rate` of the item | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+| `demand_rate` of the item | `direct` | `demand_rate` |
+| `demand_rate` of the item | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` |
+| `demand_rate` of the item | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
+| `demand_rate` of the item | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
-Every path gives the item's removals as the repair shop receives them, all
-installed units together: `quantity_per_system` does not enter the rate. Models
-8 and 9 read their `mtbr_hours` and `removals_per_1000_hours` (Model 8 also
-`mtbr_calendar_time`) per installed unit, as their sources define them, so
-where a part has more than one unit per system (`quantity_per_system` above 1)
-the same column means a different rate to them.
+Every path gives the item's removals as the workshop receives them, all
+installed units together: `quantity_per_system` does not enter the rate. Every
+removal that sends a unit to the workshop counts, scheduled ones included,
+since each needs a spare; a mean time between failures (MTBF) is another
+figure. Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
+(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
+define them, so where a part has more than one unit per system
+(`quantity_per_system` above 1) the same column means a different rate to
+them.
 
 ### `resolve(raw)`
 
@@ -101,8 +104,8 @@ naming the item, or saying that the total is not finite, and suggesting
 
 Each item's own Model 1-shaped `backorder_table` (items are independent,
 so this is literally Model 1 applied per item — including its range and
-precision: an item is tabulated in doubles at any finite `arrival_rate *
-mean_repair_time`, every row computed from its definitions). Items of one
+precision: an item is tabulated in doubles at any finite `demand_rate *
+repair_turnaround_time`, every row computed from its definitions). Items of one
 pipeline (the same product and `max_stock_level`) share one computed
 table (Model 1's `backorder_tables`). With `raised_precision`, every item
 is tabulated in decimal arithmetic and its table keeps the unrounded
@@ -202,7 +205,7 @@ while stocks (4, 1, 1) reach it for 11.
 ## Range, precision and checks
 
 With `start_at_pipeline_mean` on, an item starts at the mean number of its
-units in repair, its arrival rate times its repair time, rounded down. An item
+units in repair, its demand rate times its repair time, rounded down. An item
 starts from its existing quantity at a place where that is more, and the items
 with the option off start there.
 
@@ -222,7 +225,7 @@ limit that a start is beyond, and, where some item does start at its means, an
 `table_rows` and `work` count from the start.
 
 With a `quantity_per_system` above 1 an item's installed units are one
-pooled item: its arrival rate, as given, is that of all of them, and a
+pooled item: its demand rate, as given, is that of all of them, and a
 backorder is a unit missing from any system. `availability` is still the
 product over items of `1 - EBO_j / N` (`aircraft_availability` with every
 quantity 1, as `step_availability` computes it), which takes every system
@@ -336,7 +339,7 @@ that counts them. Every item's stock is in the table, in its
 The rest:
 
 - `example.py` — `EXAMPLE`, one filled-in raw input (three items, two
-  given by fleet and reliability figures, one by its arrival rate), the
+  given by fleet and reliability figures, one by its demand rate), the
   one in `examples/single_base_multi_lru.xlsx`; it is `SPEC.example`.
 - `__init__.py` — `SPEC`: this model's entry in `logistics_optim.registry`
   (`core_table` is `analytic_efficient_solutions`; `table_rows`,

@@ -15,7 +15,7 @@ from .compute import (
     basket_for_target,
     check_computable,
     efficient_curve,
-    lru_arrival_rate,
+    lru_demand_rate,
     lru_spares_within,
     lru_stock_column,
     lru_table,
@@ -38,7 +38,7 @@ from .raw_schema import (
     SingleBaseSingleLRUMultiSRURawInput,
     SRURawInput,
     resolve,
-    sru_arrival_rates,
+    sru_demand_rates,
 )
 from .schema import SRU, SingleBaseSingleLRUMultiSRUInput
 
@@ -71,7 +71,7 @@ __all__ = [
     "basket_for_target",
     "check_computable",
     "efficient_curve",
-    "lru_arrival_rate",
+    "lru_demand_rate",
     "lru_spares_within",
     "lru_stock_column",
     "lru_table",
@@ -82,7 +82,7 @@ __all__ = [
     "raised_precision_needed",
     "resolve",
     "restricted_curves",
-    "sru_arrival_rates",
+    "sru_demand_rates",
     "sru_solutions",
     "sru_steps",
     "sru_tables",

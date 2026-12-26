@@ -113,8 +113,8 @@ def pipeline_start(params: SingleBaseSingleLRUMultiSRUInput) -> PipelineStart:
     """Where the curve starts (`logistics_optim.pipeline_start`), by the
     LRU's and the SRUs' names: the LRU's pipeline is the units being
     repaired, with no wait for an SRU."""
-    means = {params.item_name: lru_arrival_rate(params) * params.mean_repair_time} | {
-        sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus
+    means = {params.item_name: lru_demand_rate(params) * params.repair_turnaround_time_sru_in_stock} | {
+        sru.sru_name: sru.demand_rate * sru.repair_turnaround_time for sru in params.srus
     }
     prices = {params.item_name: params.unit_price} | {sru.sru_name: sru.unit_price for sru in params.srus}
     return starting_stocks(
@@ -181,7 +181,7 @@ def step_1_work(
     prices, levels = sru_levels(params)
     held = [as_work(stock) for stock in _least_sru_stocks(params, least_stocks).values()]
     steps = allocation_steps(prices, levels, params.cost_cap)
-    means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
+    means = [sru.demand_rate * sru.repair_turnaround_time for sru in params.srus]
     return (
         sum(
             table_work(level + 1 + least, mean, in_decimal=in_decimal)
@@ -206,10 +206,10 @@ def lru_pipeline_bounds(
     each SRU's bounded as Model 3 bounds its depot's."""
     held, stocks = _least_sru_stocks(params, least_stocks), max_sru_stock(params)
     srus = [
-        (sru.arrival_rate * sru.mean_repair_time, as_work(held[sru.sru_name] + stocks[sru.sru_name]))
+        (sru.demand_rate * sru.repair_turnaround_time, as_work(held[sru.sru_name] + stocks[sru.sru_name]))
         for sru in params.srus
     ]
-    least = lru_arrival_rate(params) * params.mean_repair_time + sum(least_backorders(*sru) for sru in srus)
+    least = lru_demand_rate(params) * params.repair_turnaround_time_sru_in_stock + sum(least_backorders(*sru) for sru in srus)
     if params.approximation == "metric":
         return least, 1.0
     most = max(most_relative_excess(mean) for mean, _ in srus)
@@ -258,16 +258,16 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
     )
 
 
-def lru_arrival_rate(params: SingleBaseSingleLRUMultiSRUInput) -> float:
-    """lambda_0: the SRUs' arrival rates added up, infinite beyond a double."""
-    return rounded_sum([sru.arrival_rate for sru in params.srus])
+def lru_demand_rate(params: SingleBaseSingleLRUMultiSRUInput) -> float:
+    """lambda_0: the SRUs' demand rates added up, infinite beyond a double."""
+    return rounded_sum([sru.demand_rate for sru in params.srus])
 
 
 def pipeline_means(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, float]:
     """The largest mean of each pipeline the computation tabulates: the
     LRU's with no SRU stock (4.7), and each SRU's."""
-    srus = {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
-    return {params.item_name: lru_arrival_rate(params) * params.mean_repair_time + sum(srus.values())} | srus
+    srus = {sru.sru_name: sru.demand_rate * sru.repair_turnaround_time for sru in params.srus}
+    return {params.item_name: lru_demand_rate(params) * params.repair_turnaround_time_sru_in_stock + sum(srus.values())} | srus
 
 
 def check_computable(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> None:
@@ -312,18 +312,18 @@ def _path_checks(raw: object, params: SingleBaseSingleLRUMultiSRUInput) -> list[
     if not items:
         return []
     (item,) = items
-    lru_rate = item.arrival_rate_per_day()
+    lru_rate = item.demand_rate_per_day()
     checks = item.as_model_1().path_checks() if lru_rate is not None else []
     checks += [check for sru in raw.srus for check in sru.path_checks(lru_rate)]
-    total = lru_arrival_rate(params)
+    total = lru_demand_rate(params)
     if lru_rate is not None and abs(total - lru_rate) > 0.01 * lru_rate:
         checks.append(
             Check(
                 "precompute",
                 params.item_name,
-                f"The SRUs' arrival rates add up to {total:g} per day, more than 1% away from the LRU's own "
-                f"{lru_rate:g}; the model has every defect LRU with a defect in exactly one SRU.",
-                "The SRUs' sum is used as the LRU's arrival rate; check the SRUs' rates or shares.",
+                f"The SRUs' demand rates add up to {total:g} per day, more than 1% away from the LRU's own "
+                f"{lru_rate:g}; the model has every removed LRU need exactly one of its SRUs replaced.",
+                "The SRUs' sum is used as the LRU's demand rate; check the SRUs' rates or shares.",
                 "warning",
             )
         )
@@ -413,8 +413,8 @@ def sru_tables(
     levels = max_sru_stock(params)
     inputs = [
         SingleBaseSingleLRUInput(
-            arrival_rate=sru.arrival_rate,
-            mean_repair_time=sru.mean_repair_time,
+            demand_rate=sru.demand_rate,
+            repair_turnaround_time=sru.repair_turnaround_time,
             unit_price=sru.unit_price,
             max_stock_level=least[sru.sru_name] + levels[sru.sru_name] + 1,
             item_name=sru.sru_name,
@@ -511,8 +511,8 @@ def lru_table(
     number = type(sru_ebo)
     fleet = params.number_of_systems
     with localcontext(decimal_context()):
-        lam_0 = number(lru_arrival_rate(params))
-        in_repair = lam_0 * number(params.mean_repair_time)
+        lam_0 = number(lru_demand_rate(params))
+        in_repair = lam_0 * number(params.repair_turnaround_time_sru_in_stock)
         mean = in_repair + sru_ebo
         pipeline_time = float(mean / lam_0)
         if pipeline_time <= 0:
@@ -528,8 +528,8 @@ def lru_table(
                 insert_availability(table, _negative_binomial_availability(table, mean, excess, fleet))
             return table, "negative binomial"
     poisson = SingleBaseSingleLRUInput(
-        arrival_rate=lru_arrival_rate(params),
-        mean_repair_time=pipeline_time,
+        demand_rate=lru_demand_rate(params),
+        repair_turnaround_time=pipeline_time,
         unit_price=params.unit_price,
         max_stock_level=max_stock_level,
         item_name=params.item_name,

@@ -125,25 +125,25 @@ def pipeline_means(item: LRUItem, hours: ProgramHours, day: int) -> dict[str, fl
     """Mean (and variance) of the units in each pipeline at the end of
     `day` (T), demand being FF x FHP(k) x QPA on day k (3-26): in base
     repair, the base repair inductions of days T-BRT+1..T (3-27); in order
-    and ship, the depot inductions of days T-OST+1..T (3-28); and in depot
+    and shipping, the depot inductions of days T-OST+1..T (3-28); and in depot
     repair at T-OST, the depot inductions of days T-OST-DRT+1..T-OST (3-29).
     `hours` is the program's `ProgramHours`. Each mean is formed exactly
     from the inputs and rounded once, so it is a double wherever its value
-    is, however many hours its days have; a pipeline no failure goes into
-    (an NRTS share of 0 or 1) is 0."""
-    rate, rate_denominator = item.failures_per_operating_hour.as_integer_ratio()
-    nrts, nrts_denominator = item.nrts_share.as_integer_ratio()
+    is, however many hours its days have; a pipeline no removed unit goes into
+    (a depot repair share of 0 or 1) is 0."""
+    rate, rate_denominator = item.removals_per_operating_hour.as_integer_ratio()
+    to_depot, share_denominator = item.depot_repair_share.as_integer_ratio()
     rate *= item.quantity_per_system
-    denominator = rate_denominator * nrts_denominator << _UNIT_BITS
-    ost = item.order_and_ship_time
+    denominator = rate_denominator * share_denominator << _UNIT_BITS
+    ost = item.order_and_shipping_time
 
     def demand(share: int, first: int, last: int) -> float:
         return _rounded(rate * share * hours.units(first, last), denominator)
 
     return {
-        "base_repair": demand(nrts_denominator - nrts, day - item.base_repair_time + 1, day),
-        "order_and_ship": demand(nrts, day - ost + 1, day),
-        "depot_repair": demand(nrts, day - ost - item.depot_repair_time + 1, day - ost),
+        "base_repair": demand(share_denominator - to_depot, day - item.base_repair_turnaround_time + 1, day),
+        "order_and_shipping": demand(to_depot, day - ost + 1, day),
+        "depot_repair": demand(to_depot, day - ost - item.depot_repair_and_transit_time + 1, day - ost),
     }
 
 
@@ -179,7 +179,7 @@ def _check_mean(item: LRUItem, mean: float, day: int, *, raised_precision: bool)
     if not math.isfinite(mean):
         raise ValueError(
             f"{item.item_name}: the mean number of units in its pipeline on day {day} is beyond the range of a "
-            "double: its failures per operating hour times the operating hours of the days its pipelines reach back to"
+            "double: its removals per operating hour times the operating hours of the days its pipelines reach back to"
         )
     if raised_precision and mean > DECIMALS_RESOLVE_UP_TO:
         raise ValueError(
@@ -276,8 +276,8 @@ def _depot_table(item: LRUItem, means: dict[str, float], in_decimal: bool) -> pd
     mean = means["depot_repair"]
     if mean > 0:
         depot = SingleBaseSingleLRUInput(
-            arrival_rate=mean,
-            mean_repair_time=1.0,
+            demand_rate=mean,
+            repair_turnaround_time=1.0,
             unit_price=item.unit_price,
             max_stock_level=item.max_stock_level,
             item_name=item.item_name,
@@ -337,8 +337,8 @@ def _base_table(
         excess = _base_excess(params, depot_stock, mean, depot_ebo, depot_vbo)
         if excess == 0:
             poisson = SingleBaseSingleLRUInput(
-                arrival_rate=float(mean),
-                mean_repair_time=1.0,
+                demand_rate=float(mean),
+                repair_turnaround_time=1.0,
                 unit_price=item.unit_price,
                 max_stock_level=max_stock_level,
                 item_name=item.item_name,
@@ -351,14 +351,14 @@ def _base_moments(means: dict[str, float], depot_ebo: float, depot_vbo: float) -
     """The base's pipeline mean (3-30) and variance (3-31), in the
     arithmetic of the depot's."""
     number = type(depot_ebo)
-    local = number(means["base_repair"]) + number(means["order_and_ship"])
+    local = number(means["base_repair"]) + number(means["order_and_shipping"])
     return local + depot_ebo, local + depot_vbo
 
 
 def _base_excess(params: Params, depot_stock: int, mean: float, depot_ebo: float, depot_vbo: float) -> float:
     """The variance-to-mean ratio, less 1, the base's pipeline, of positive
     mean, is taken with (`base_table`): 0 where it is taken as Poisson. The
-    base repair and order-and-ship pipelines add the same to the variance
+    base repair and order-and-shipping pipelines add the same to the variance
     and the mean, so it is (VDBO - DEBO) / mean."""
     if params.approximation == "metric" or depot_stock == 0:
         return 0
@@ -718,7 +718,7 @@ def _base_pipeline_bounds(params: Params, means: dict[str, float], top: float) -
     stock up to `top`, and at least its largest variance-to-mean ratio, 1 +
     (VDBO - DEBO) / (BRpipe + OSpipe + DEBO), bounded as in Model 3."""
     depot = means["depot_repair"]
-    least = means["base_repair"] + means["order_and_ship"] + least_backorders(depot, top)
+    least = means["base_repair"] + means["order_and_shipping"] + least_backorders(depot, top)
     if params.approximation == "metric":
         return least, 1.0
     most = most_relative_excess(depot)
@@ -781,7 +781,7 @@ def work(params: Params, *, raised_precision: bool = False) -> float:
 
 def precompute(raw: object, params: Params, *, raised_precision: bool = False) -> list[Check]:
     """How this input's table will be computed, as a record: each item's
-    failure-rate path, its pipelines on the evaluation day and the
+    removal-rate path, its pipelines on the evaluation day and the
     arithmetic, then the start at the pipelines' means (`start_checks`) and
     the approximation. `ValueError` if it cannot be
     computed at all (`check_computable`)."""
@@ -805,8 +805,8 @@ def _item_checks(params: Params, item: LRUItem, means: dict[str, float], *, rais
         "precompute",
         item.item_name,
         f"At the end of day {day} the item has on average {means['base_repair']:g} units in base repair, "
-        f"{means['order_and_ship']:g} in order and ship, and {means['depot_repair']:g} in depot repair on day "
-        f"{day - item.order_and_ship_time}, from the operating hours of the days each pipeline reaches back to.",
+        f"{means['order_and_shipping']:g} in order and shipping, and {means['depot_repair']:g} in depot repair on day "
+        f"{day - item.order_and_shipping_time}, from the operating hours of the days each pipeline reaches back to.",
         "These are the means (and variances) its base and depot tables are computed from.",
         "info",
     )
@@ -850,7 +850,7 @@ ROUNDING_FALL = 1e-12
 # At raised precision, the error taken for a change in a log confidence next to 0, in units of the last of
 # DECIMAL_DIGITS digits per cube of the rows the item's table runs over. Chosen from measurements, not a bound:
 # against 160 digits the largest error found was 6.2, over some 480 random items with pipeline means of 2 to 250,
-# maximum stocks of 60 to 560, NRTS shares of 0.001 to 1 and 1 to 3 systems.
+# maximum stocks of 60 to 560, depot repair shares of 0.001 to 1 and 1 to 3 systems.
 CHANGE_ERROR = 10.0
 
 
