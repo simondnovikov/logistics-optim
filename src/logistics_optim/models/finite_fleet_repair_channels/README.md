@@ -1,10 +1,10 @@
-# Model 7: a finite fleet with finite repair channels at the base and the depot
+# Model 7: a finite fleet with finite repair channels at the site and the depot
 
 A fleet of `number_of_systems` (M) systems, each with one repairable LRU
 installed (or `quantity_per_system` of them, which the model takes as one:
 see the range below), `y` spare LRUs, and two workshops with a finite number of repair
-channels each: `c_B` at the base, `c_D` at the depot. A removed LRU goes to
-the base workshop or straight to the depot; the base sends on those it
+channels each: `c_B` at the site, `c_D` at the depot. A removed LRU goes to
+the site workshop or straight to the depot; the site sends on those it
 cannot fix. A system whose LRU has been removed is down until a spare is
 available. Spares and channels both cost money, so a *design* is a choice
 of `(y, c_B, c_D)`, and the model finds the designs that buy the most
@@ -30,22 +30,22 @@ are the source's; this file only names them.
 |---|---|---|
 | `number_of_systems` | int, above 0 | M, the systems that should be operating. |
 | `demand_rate_per_system` | float, above 0 | `mu_U`, the removals of the LRU per time unit on one operating system, all its `quantity_per_system` units together. A system that is down has none. |
-| `share_to_base_repair` | float, 0 to 1 | `alpha`, the share of removed LRUs sent to the base workshop; `1 - alpha` go straight to the depot. |
-| `share_base_repair_to_depot` | float, 0 to 1 | `beta`, the share of those sent to the base that it cannot fix and sends on to the depot after its own repair time. |
-| `base_mean_repair_time` | float, above 0 | `1 / mu_B`. Mean time of one LRU in one base repair channel, from the start of its repair to its end. The model adds the wait for a free channel, so a measured turnaround time, which has it, is not this figure. |
+| `share_to_site_repair` | float, 0 to 1 | `alpha`, the share of removed LRUs sent to the site workshop; `1 - alpha` go straight to the depot. |
+| `share_site_repair_to_depot` | float, 0 to 1 | `beta`, the share of those sent to the site that it cannot fix and sends on to the depot after its own repair time. |
+| `site_mean_repair_time` | float, above 0 | `1 / mu_B`. Mean time of one LRU in one site repair channel, from the start of its repair to its end. The model adds the wait for a free channel, so a measured turnaround time, which has it, is not this figure. |
 | `depot_mean_repair_time` | float, above 0 | `1 / mu_D`. Mean time of one LRU in one depot repair channel, from the start of its repair to its end. The model adds the wait for a free channel, so a measured turnaround time, which has it, is not this figure. |
 | `unit_price` | float, above 0 | `k_y`, the price of one spare. |
-| `base_channel_cost` | float, above 0 | `k_B`, the cost of one base channel. |
+| `site_channel_cost` | float, above 0 | `k_B`, the cost of one site channel. |
 | `depot_channel_cost` | float, above 0 | `k_D`, the cost of one depot channel. |
 | `max_stock_level` | int, at least 0 | The box's bound on `y`. |
-| `max_base_channels` | int, above 0 | The box's bound on `c_B`. |
+| `max_site_channels` | int, above 0 | The box's bound on `c_B`. |
 | `max_depot_channels` | int, above 0 | The box's bound on `c_D`. |
 | `item_name` | text, default `item` | The LRU's label in tables and plots. |
 
 Times are exponential; there is no transit time. A design costs `k_y y +
 k_B c_B + k_D c_D` (the objective (1)). The three bounds are the box of
 designs searched: `0 <= y <= max_stock_level`, `1 <= c_B <=
-max_base_channels`, `1 <= c_D <= max_depot_channels`.
+max_site_channels`, `1 <= c_D <= max_depot_channels`.
 
 ## Raw input (`raw_schema.py`)
 
@@ -77,17 +77,17 @@ blank.
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It changes neither the rate nor the availability (see the range). | units |
-| `items` | `share_to_base_repair` | Share of removed LRUs sent to the base workshop, 0 to 1 (required). | fraction |
-| `items` | `share_base_repair_to_depot` | Share of the LRUs sent to the base workshop that it cannot fix and sends on to the depot, 0 to 1 (required). | fraction |
-| `items` | `base_mean_repair_time` | Mean time of one LRU in one base repair channel, from the start of its repair to its end. The model adds the wait for a free channel, so a measured turnaround time, which has it, is not this figure (required). | `base_mean_repair_time_unit` |
-| `items` | `base_mean_repair_time_unit` | Its time unit. | time unit |
+| `items` | `share_to_site_repair` | Share of removed LRUs sent to the site workshop, 0 to 1 (required). | fraction |
+| `items` | `share_site_repair_to_depot` | Share of the LRUs sent to the site workshop that it cannot fix and sends on to the depot, 0 to 1 (required). | fraction |
+| `items` | `site_mean_repair_time` | Mean time of one LRU in one site repair channel, from the start of its repair to its end. The model adds the wait for a free channel, so a measured turnaround time, which has it, is not this figure (required). | `site_mean_repair_time_unit` |
+| `items` | `site_mean_repair_time_unit` | Its time unit. | time unit |
 | `items` | `depot_mean_repair_time` | Mean time of one LRU in one depot repair channel, from the start of its repair to its end. The model adds the wait for a free channel, so a measured turnaround time, which has it, is not this figure (required). | `depot_mean_repair_time_unit` |
 | `items` | `depot_mean_repair_time_unit` | Its time unit. | time unit |
 | `items` | `unit_price` | Price of one spare LRU (required). | price |
-| `items` | `base_channel_cost` | Cost per repair channel at the base (required). | cost, as `unit_price` |
+| `items` | `site_channel_cost` | Cost per repair channel at the site (required). | cost, as `unit_price` |
 | `items` | `depot_channel_cost` | Cost per repair channel at the depot (required). | cost, as `unit_price` |
 | `items` | `max_stock_level` | Most spares a design may hold; when blank, see `default_bounds`. | stock level |
-| `items` | `max_base_channels` | Most base repair channels a design may have; when blank, see `default_bounds`. | channels |
+| `items` | `max_site_channels` | Most site repair channels a design may have; when blank, see `default_bounds`. | channels |
 | `items` | `max_depot_channels` | Most depot repair channels a design may have; when blank, see `default_bounds`. | channels |
 
 `INPUT_PATHS` (Model 1's), each giving the fleet's demand rate while
@@ -121,7 +121,7 @@ Returns the three bounds: those given, and for each one left out sets `max_stock
 horizon (`default_max_stock_level`, `load + 10 sqrt(load) + 10`) on the
 repair pipeline, and each workshop's channel bound to the same horizon on
 its load, but at most `number_of_systems + max_stock_level`, and 1 for a
-workshop no LRU is routed to (`share_to_base_repair` 0 for the base, `1 -
+workshop no LRU is routed to (`share_to_site_repair` 0 for the site, `1 -
 alpha + alpha beta` 0 for the depot; a load that underflows to 0 gets the
 horizon, 10). A workshop whose load is infinite in doubles gets
 `number_of_systems + max_stock_level`, and its `info` check says so. A
@@ -129,7 +129,7 @@ bound that is given needs no load, so an input with every bound given
 resolves whatever its loads; one leaving `max_stock_level` out with a
 pipeline that is not finite raises `ValueError`. A workshop's load is the
 mean number of LRUs in repair there with every system operating and a
-channel free for every LRU: base `M mu_U alpha / mu_B`, depot `M mu_U (1 -
+channel free for every LRU: site `M mu_U alpha / mu_B`, depot `M mu_U (1 -
 alpha + alpha beta) / mu_D`; the pipeline is their sum.
 
 ### `resolve(raw)`
@@ -166,8 +166,8 @@ bound above it costs neither time nor memory.
 The logarithms of the source's `x_U`, `x_B`, `x_D` (its solution of the
 traffic equations (6), p. 10), which weigh the network's states; `-inf`
 for an x of 0. `x_D` is 0 when no LRU reaches the depot
-(`share_to_base_repair` 1, `share_base_repair_to_depot` 0). With
-`share_to_base_repair` 0 the source's solution, normalized to `x_B = 1`,
+(`share_to_site_repair` 1, `share_site_repair_to_depot` 0). With
+`share_to_site_repair` 0 the source's solution, normalized to `x_B = 1`,
 does not exist; the function returns another solution of (6), with `x_B =
 0` (the probabilities do not depend on which), and the result is the limit
 of a small share.
@@ -178,10 +178,10 @@ For every design of the box, `E[w(n_U)]` under the source's steady-state
 distribution (3) for each named weight `w` (an array of non-negative
 integers over `n_U = 0..M + max_stock_level`), where `n_U` is the number of
 LRUs installed and operating or on the shelf. The arrays have shape (stock
-levels, base channels, depot channels) of the box; a design with more
+levels, site channels, depot channels) of the box; a design with more
 channels at a workshop than `M + y` is NaN. The normalizing constant is
 computed with Buzen's convolution algorithm, U with D for each number of
-depot channels, then that with B for each number of base channels and each
+depot channels, then that with B for each number of site channels and each
 `y`.
 
 - In double precision every factor and partial sum is carried as its
@@ -203,10 +203,10 @@ depot channels, then that with B for each number of base channels and each
 - With `raised_precision=True` the same convolution runs in
   `DECIMAL_DIGITS` (50) decimal digits, with the results rounded to
   doubles; it is about 5 to 50 times slower, and more for a box with many
-  base channels and no spares, where the exponentials are most of the run:
+  site channels and no spares, where the exponentials are most of the run:
   over repeated measurements of version 0.29.0, about 65 to 95 times at
-  1,000 systems with 100 to 150 base channels and one or two depot
-  channels, and, with as many base channels as systems, about 90 to 310
+  1,000 systems with 100 to 150 site channels and one or two depot
+  channels, and, with as many site channels as systems, about 90 to 310
   times at 100 and 200 systems with one to three depot channels and about
   230 to 420 times at 320 to 800 systems with one to eight (the run in
   doubles takes milliseconds there, and its time varies by half from one
@@ -215,7 +215,7 @@ depot channels, then that with B for each number of base channels and each
   products of factors (Python's `Decimal` holds their range, which a double
   does not). An exponential of 50 digits costs some 80 products, and one
   per term, as in doubles, would take some 50 times as long for the same
-  digits. The base's factors are kept from one number of depot channels to
+  digits. The site's factors are kept from one number of depot channels to
   the next up to `KEPT_FACTORS` (100,000) of them, about 10 MB, and
   computed again for each beyond, so memory too grows with `M +
   max_stock_level` and the size of the box.
@@ -227,7 +227,7 @@ The objective (1) for every design of the box.
 ### `design_table(params, *, raised_precision=False)`
 
 One row per design of the box (with at most `M + y` channels at each
-workshop): `item`, `stock_level` (`y`), `base_channels`, `depot_channels`,
+workshop): `item`, `stock_level` (`y`), `site_channels`, `depot_channels`,
 `cumulative_cost`, `expected_backorders` (`E[(M - n_U)+]`, the systems
 down for want of an LRU), `availability` (`1 - expected_backorders / M`,
 `logistics_optim.availability.single_lru_availability`: the expected share
@@ -238,7 +238,7 @@ source's A1, which it calls the availability).
 
 The core table: the designs whose expected backorders are below those of
 every design costing no more, in order of cost, index `design` from 0. Of
-designs equal in both, the one with the fewest spares, then base channels,
+designs equal in both, the one with the fewest spares, then site channels,
 is kept. It takes a table of designs, not the schema, so the same function
 runs on designs evaluated another way (a simulation). A design whose
 expected backorders are NaN is kept and is not taken to beat any other, so
@@ -298,8 +298,8 @@ instead, so check `table_rows` first. `expectations`, `design_table`,
 ### `precompute(raw, params, *, raised_precision=False)`
 
 The raw input's `precompute_checks()` when there is a raw input; the `x`
-used, and when `share_to_base_repair` is 0 why it is not the source's (the
-base's channels then change nothing, so every efficient design has one);
+used, and when `share_to_site_repair` is 0 why it is not the source's (the
+site's channels then change nothing, so every efficient design has one);
 an `info` check when a channel bound exceeds M, saying that designs with
 more than `M + y` channels at a workshop are left out and bounds above
 `M + max_stock_level` lowered to it (the extra channels are never busy, so
@@ -344,18 +344,18 @@ the backorders) at `LOG_TERM_WORK` (0.012), or `DECIMAL_TERM_WORK` (0.2)
 at raised precision with `DECIMAL_FACTOR_WORK` (6) for each factor
 exponentiated (`decimal_factors(params)`), plus `DESIGN_WORK` (0.5) per design,
 `DEPOT_CHANNEL_WORK` (160) per number of depot channels and
-`CHANNEL_PAIR_WORK` (12) per pair of numbers of base and depot channels
+`CHANNEL_PAIR_WORK` (12) per pair of numbers of site and depot channels
 (each costs a few array operations, however few its terms), and `RUN_WORK`
 (2,000). At 2.5 microseconds a unit the bound was about 0.6 to 4.5 times
 the measured run: below 1 (0.61 at worst, a unit taking about 4.1
-microseconds) for large fleets with as many base channels, one to three
-depot channels and up to three spares, where each base channel's cost
+microseconds) for large fleets with as many site channels, one to three
+depot channels and up to three spares, where each site channel's cost
 does not shrink with the spares; about 4.5 for square boxes without
 spares. At raised precision, measured for version 0.29.0 without spares, each
-run time an average of 10 runs, it was about 0.59 to 0.80 with as many base
+run time an average of 10 runs, it was about 0.59 to 0.80 with as many site
 channels as systems (100 to 400 of each, one to three depot channels; a
 unit taking up to about 4.3 microseconds), and about 0.79 to 0.91 at 1,000
-systems with 100 to 150 base channels (one or two depot channels; up to
+systems with 100 to 150 site channels (one or two depot channels; up to
 about 3.2 microseconds). These runs are mostly exponentials.
 
 ## Plots, example, registry
@@ -368,7 +368,7 @@ Model 1's, re-exported: cost vs. expected backorders.
 
 ### `plot_designs(table)`
 
-Spares, base channels and depot channels of each efficient design vs. its
+Spares, site channels and depot channels of each efficient design vs. its
 cost.
 
 ### `plot_availability(table)`
@@ -377,14 +377,14 @@ Availability and the probability that every system operates vs. cost.
 
 The rest:
 
-- `example.py` — `EXAMPLE`: 24 aircraft, some 6.7 LRUs in repair with
-  ample channels; the one in `examples/finite_fleet_repair_channels.xlsx`,
-  and `SPEC.example`.
+- `example.py` — `EXAMPLE`: a civil fleet of 24 aircraft, some 6.7 LRUs in
+  repair with ample channels; the one in
+  `examples/finite_fleet_repair_channels.xlsx`, and `SPEC.example`.
 - `__init__.py` — `SPEC`: `core_table` is `analytic_efficient_designs`;
   the raw input is one sheet, `items`, with a single row.
 
 The tests: `tests/test_finite_fleet_repair_channels.py` checks every
-design of small boxes, including no base repair and no depot repair,
+design of small boxes, including no site repair and no depot repair,
 against the network's balance equations solved directly (without the
 product form), the traffic equations, Section 5's monotonicity theorem on
 every design, the efficient set and `cheapest_designs` against brute

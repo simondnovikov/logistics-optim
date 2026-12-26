@@ -1,5 +1,5 @@
 """Model 7: the closed queueing network of a finite fleet, its spares and
-the repair channels at the base and the depot; the efficient designs and
+the repair channels at the site and the depot; the efficient designs and
 the source's cheapest design for a service level.
 
 Reference: Gross, Miller & Soland (1981), Sections 4-7, problem (1)-(2)
@@ -21,7 +21,7 @@ from ...availability import single_lru_availability
 from ...checks import Check, out_of_range
 from ...poisson import decimal_log_integers
 from ...precision import DECIMAL_DIGITS, decimal_context
-from ..single_base_single_lru.compute import (
+from ..single_site_single_lru.compute import (
     as_work,
     finite_or_inf,
 )
@@ -31,7 +31,7 @@ from .schema import FiniteFleetRepairChannelsInput
 # block by block, so that memory grows with M + y, not with its square
 BLOCK_SIZE = 1_000_000
 
-# the most of the base's 50-digit factors kept from one number of depot channels
+# the most of the site's 50-digit factors kept from one number of depot channels
 # to the next, about 10 MB; a wider box exponentiates them again for each
 KEPT_FACTORS = 100_000
 
@@ -41,7 +41,7 @@ def box(params: FiniteFleetRepairChannelsInput) -> tuple[int, int, int]:
     bound at most M + max_stock_level, beyond which every design is left
     out (`_valid`)."""
     ceiling = params.number_of_systems + params.max_stock_level
-    return params.max_stock_level, min(params.max_base_channels, ceiling), min(params.max_depot_channels, ceiling)
+    return params.max_stock_level, min(params.max_site_channels, ceiling), min(params.max_depot_channels, ceiling)
 
 
 # numpy refuses an array from a little below sys.maxsize bytes ("array is too
@@ -64,41 +64,41 @@ def check_computable(params: FiniteFleetRepairChannelsInput) -> None:
             f"{params.item_name}: number_of_systems ({_count(systems)}) is more than an array of the "
             "network's states can hold"
         )
-    stock, base, depot = box(params)
+    stock, site, depot = box(params)
     too_large = []
     if (systems + stock + 1) * 8 > ARRAY_BYTES_LIMIT:
         too_large.append(
             f"the network's {_count(systems + stock + 1)} states (number_of_systems + max_stock_level + 1)"
         )
-    if (stock + 1) * base * depot * 8 > ARRAY_BYTES_LIMIT:
+    if (stock + 1) * site * depot * 8 > ARRAY_BYTES_LIMIT:
         too_large.append(
-            f"the box's {_count((stock + 1) * base * depot)} designs (max_stock_level + 1 times its base and "
+            f"the box's {_count((stock + 1) * site * depot)} designs (max_stock_level + 1 times its site and "
             "depot channel bounds, each at most number_of_systems + max_stock_level)"
         )
     if too_large:
         raise ValueError(
             f"{params.item_name}: {' and '.join(too_large)} are more than an array can hold; give lower bounds "
-            "of the design (max_stock_level, max_base_channels, max_depot_channels)"
+            "of the design (max_stock_level, max_site_channels, max_depot_channels)"
         )
 
 
 def log_relative_utilizations(params: FiniteFleetRepairChannelsInput) -> dict[str, float]:
     """The logarithms of x_U, x_B, x_D, a solution of the traffic equations
     (6), taken from the logarithms of the inputs so that no ratio over- or
-    underflows; `-inf` for an x of 0. With LRUs going to the base, the
-    source's solution with x_B = 1 (p. 10). With none (share_to_base_repair
+    underflows; `-inf` for an x of 0. With LRUs going to the site, the
+    source's solution with x_B = 1 (p. 10). With none (share_to_site_repair
     0) (6) forces x_B = 0, so x_B = 1 cannot be taken; x_U = 1 / mu_U, x_D =
     1 / mu_D is used instead, as the source's x_B = 1 is an arbitrary
     normalization of a solution that the probabilities (3) do not depend on."""
-    if params.share_to_base_repair == 0:
+    if params.share_to_site_repair == 0:
         return {"U": -math.log(params.demand_rate_per_system), "B": -math.inf, "D": math.log(params.depot_mean_repair_time)}
-    log_alpha = math.log(params.share_to_base_repair)
-    log_base_time = math.log(params.base_mean_repair_time)
-    to_depot = 1 - params.share_to_base_repair + params.share_to_base_repair * params.share_base_repair_to_depot
+    log_alpha = math.log(params.share_to_site_repair)
+    log_site_time = math.log(params.site_mean_repair_time)
+    to_depot = 1 - params.share_to_site_repair + params.share_to_site_repair * params.share_site_repair_to_depot
     return {
-        "U": -math.log(params.demand_rate_per_system) - log_alpha - log_base_time,
+        "U": -math.log(params.demand_rate_per_system) - log_alpha - log_site_time,
         "B": 0.0,
-        "D": (math.log(to_depot) + math.log(params.depot_mean_repair_time) - log_alpha - log_base_time)
+        "D": (math.log(to_depot) + math.log(params.depot_mean_repair_time) - log_alpha - log_site_time)
         if to_depot > 0
         else -math.inf,
     }
@@ -118,7 +118,7 @@ def _log_factors(log_x: float, channels: int, log_factorial: np.ndarray) -> np.n
     return powers - log_a
 
 
-def _log_base_factors(log_x: float, first: int, last: int, log_factorial: np.ndarray) -> np.ndarray:
+def _log_site_factors(log_x: float, first: int, last: int, log_factorial: np.ndarray) -> np.ndarray:
     """`_log_factors` for every number of channels from `first` to `last`
     at once, one row each: the same values in a few array operations."""
     channels = np.arange(first, last + 1)[:, None]
@@ -152,15 +152,15 @@ def _logsumexp(terms: np.ndarray, axis: int) -> np.ndarray:
 
 
 def _valid(params: FiniteFleetRepairChannelsInput) -> np.ndarray:
-    """Which designs of the box are kept, shape (stock levels, base channels,
+    """Which designs of the box are kept, shape (stock levels, site channels,
     depot channels): those with at most M + y channels at each workshop,
     more of which can never all be busy."""
     systems = params.number_of_systems
-    stock_max, base_max, depot_max = box(params)
+    stock_max, site_max, depot_max = box(params)
     stock = np.arange(stock_max + 1)[:, None, None]
-    base = np.arange(1, base_max + 1)[None, :, None]
+    site = np.arange(1, site_max + 1)[None, :, None]
     depot = np.arange(1, depot_max + 1)[None, None, :]
-    return (base <= systems + stock) & (depot <= systems + stock)
+    return (site <= systems + stock) & (depot <= systems + stock)
 
 
 def _log_sums(
@@ -174,14 +174,14 @@ def _log_sums(
     terms: the factors themselves leave the range of a double at large
     fleets."""
     systems = params.number_of_systems
-    stock, base_channels, depot_channels = box(params)
+    stock, site_channels, depot_channels = box(params)
     n_max = systems + stock
     log_x = log_relative_utilizations(params)
     log_factorial = _log_factorials(n_max)
     log_up = _log_factors(log_x["U"], systems, log_factorial)
     states = np.arange(n_max + 1)
     rows = max(1, BLOCK_SIZE // (n_max + 1))
-    sums = {key: np.empty((stock + 1, base_channels, depot_channels)) for key in log_weights}
+    sums = {key: np.empty((stock + 1, site_channels, depot_channels)) for key in log_weights}
     for depot_channel in range(1, depot_channels + 1):
         log_depot = np.append(_log_factors(log_x["D"], depot_channel, log_factorial), -np.inf)
         # U with D: for t at the two together, the sum over n at U, with t - n at D
@@ -198,11 +198,11 @@ def _log_sums(
             at_up_depot = systems + np.arange(first, last)[None, :] - states[:, None]
             index = np.where(at_up_depot < 0, n_max + 1, at_up_depot)
             per_block = max(1, BLOCK_SIZE // ((n_max + 1) * (last - first)))
-            for low in range(0, base_channels, per_block):
-                high = min(low + per_block, base_channels)
-                log_base = _log_base_factors(log_x["B"], low + 1, high, log_factorial)
+            for low in range(0, site_channels, per_block):
+                high = min(low + per_block, site_channels)
+                log_site = _log_site_factors(log_x["B"], low + 1, high, log_factorial)
                 for key in log_weights:
-                    terms = log_base[:, :, None] + up_depot[key][index][None, :, :]
+                    terms = log_site[:, :, None] + up_depot[key][index][None, :, :]
                     sums[key][first:last, low:high, depot_channel - 1] = _logsumexp(terms, axis=1).T
     return sums
 
@@ -218,25 +218,25 @@ def _decimal_sums(
     exponential costs some 80 products, so one per term would take some 50
     times as long, for the same digits."""
     systems = params.number_of_systems
-    stock, base_channels, depot_channels = box(params)
+    stock, site_channels, depot_channels = box(params)
     n_max = systems + stock
-    sums = {name: np.empty((stock + 1, base_channels, depot_channels), dtype=object) for name in weights}
+    sums = {name: np.empty((stock + 1, site_channels, depot_channels), dtype=object) for name in weights}
     with localcontext(decimal_context()):
-        alpha, beta = Decimal(params.share_to_base_repair), Decimal(params.share_base_repair_to_depot)
-        base_time, depot_time = Decimal(params.base_mean_repair_time), Decimal(params.depot_mean_repair_time)
+        alpha, beta = Decimal(params.share_to_site_repair), Decimal(params.share_site_repair_to_depot)
+        site_time, depot_time = Decimal(params.site_mean_repair_time), Decimal(params.depot_mean_repair_time)
         if alpha:
-            x_up, x_base = 1 / (Decimal(params.demand_rate_per_system) * alpha * base_time), Decimal(1)
-            x_depot = (1 - alpha + alpha * beta) * depot_time / (alpha * base_time)
+            x_up, x_site = 1 / (Decimal(params.demand_rate_per_system) * alpha * site_time), Decimal(1)
+            x_depot = (1 - alpha + alpha * beta) * depot_time / (alpha * site_time)
         else:
-            x_up, x_base, x_depot = 1 / Decimal(params.demand_rate_per_system), Decimal(0), depot_time
+            x_up, x_site, x_depot = 1 / Decimal(params.demand_rate_per_system), Decimal(0), depot_time
         log_integers = decimal_log_integers(n_max + 1)
 
         def factors(x: Decimal, channels: int) -> list[Decimal]:
             return [log.exp() for log in _decimal_log_factors(x, channels, log_integers)]
 
-        base_factors = factors
-        if base_channels * (n_max + 1) <= KEPT_FACTORS:
-            base_factors = lru_cache(maxsize=None)(factors)
+        site_factors = factors
+        if site_channels * (n_max + 1) <= KEPT_FACTORS:
+            site_factors = lru_cache(maxsize=None)(factors)
         up = factors(x_up, systems)
         for depot_channel in range(1, depot_channels + 1):
             depot = factors(x_depot, depot_channel)
@@ -247,13 +247,13 @@ def _decimal_sums(
                     sum((weighted[n] * depot[t - n] for n in range(t + 1) if weighted[n] is not None), Decimal(0))
                     for t in range(n_max + 1)
                 ]
-            for c in range(base_channels):
-                base = base_factors(x_base, c + 1)
+            for c in range(site_channels):
+                site = site_factors(x_site, c + 1)
                 for name, up_depot in up_depots.items():
                     for y in range(stock + 1):
                         total = systems + y
                         sums[name][y, c, depot_channel - 1] = sum(
-                            (base[b] * up_depot[total - b] for b in range(total + 1)), Decimal(0)
+                            (site[b] * up_depot[total - b] for b in range(total + 1)), Decimal(0)
                         )
     return sums
 
@@ -263,7 +263,7 @@ def expectations(
 ) -> dict[str, np.ndarray]:
     """E[weight(n_U)] under the steady-state distribution (3) of every design
     in the box, for each of `weights` (non-negative integers over n_U = 0..M
-    + max_stock_level), shape (stock levels, base channels, depot channels);
+    + max_stock_level), shape (stock levels, site channels, depot channels);
     NaN for a design left out of the box (`_valid`). The normalizing
     constant G(N) is the sum of the states with n_U below M and those with
     n_U at least M, so the share of the latter is at most 1 as computed.
@@ -300,11 +300,11 @@ def _core_weights(params: FiniteFleetRepairChannelsInput) -> dict[str, np.ndarra
 
 def design_costs(params: FiniteFleetRepairChannelsInput) -> np.ndarray:
     """k_y y + k_B c_B + k_D c_D, the objective (1), for every design of the box."""
-    stock_max, base_max, depot_max = box(params)
+    stock_max, site_max, depot_max = box(params)
     stock = np.arange(stock_max + 1)[:, None, None]
-    base = np.arange(1, base_max + 1)[None, :, None]
+    site = np.arange(1, site_max + 1)[None, :, None]
     depot = np.arange(1, depot_max + 1)[None, None, :]
-    return params.unit_price * stock + params.base_channel_cost * base + params.depot_channel_cost * depot
+    return params.unit_price * stock + params.site_channel_cost * site + params.depot_channel_cost * depot
 
 
 def design_table(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> pd.DataFrame:
@@ -317,13 +317,13 @@ def design_table(params: FiniteFleetRepairChannelsInput, *, raised_precision: bo
     check_computable(params)
     values = expectations(params, _core_weights(params), raised_precision=raised_precision)
     valid = _valid(params)
-    stock, base, depot = np.nonzero(valid)
+    stock, site, depot = np.nonzero(valid)
     backorders = values["expected_backorders"][valid]
     return pd.DataFrame(
         {
             "item": params.item_name,
             "stock_level": stock,
-            "base_channels": base + 1,
+            "site_channels": site + 1,
             "depot_channels": depot + 1,
             "cumulative_cost": design_costs(params)[valid].astype(float),
             "expected_backorders": backorders,
@@ -337,7 +337,7 @@ def efficient_designs(designs: pd.DataFrame) -> pd.DataFrame:
     """The designs no other design beats: every design whose expected
     backorders are below those of every design costing no more, in order of
     cost (index `design`, from 0). Of designs equal in cost and expected
-    backorders, the one with the fewest spares, then base channels, is kept.
+    backorders, the one with the fewest spares, then site channels, is kept.
     A design whose expected backorders are NaN is kept too, and beats no
     other, so that a failed computation shows in the table (`postcheck`).
 
@@ -346,7 +346,7 @@ def efficient_designs(designs: pd.DataFrame) -> pd.DataFrame:
     order = np.lexsort(
         (
             designs["depot_channels"].to_numpy(),
-            designs["base_channels"].to_numpy(),
+            designs["site_channels"].to_numpy(),
             designs["stock_level"].to_numpy(),
             designs["expected_backorders"].to_numpy(dtype=float),
             designs["cumulative_cost"].to_numpy(dtype=float),
@@ -420,15 +420,15 @@ def cheapest_designs(
             feasible &= values[columns[k]] >= (target if level is None else level)
         if not feasible.any():
             raise ValueError(f"no design within the bounds meets target {target!r}; raise the bounds")
-        stock, base, depot = np.nonzero(feasible)
-        best = np.lexsort((depot, base, stock, -values[target_column][feasible], costs[feasible]))[0]
-        at = (stock[best], base[best], depot[best])
+        stock, site, depot = np.nonzero(feasible)
+        best = np.lexsort((depot, site, stock, -values[target_column][feasible], costs[feasible]))[0]
+        at = (stock[best], site[best], depot[best])
         backorders = float(values["expected_backorders"][at])
         records.append(
             {
                 "target": target,
                 "stock_level": int(stock[best]),
-                "base_channels": int(base[best]) + 1,
+                "site_channels": int(site[best]) + 1,
                 "depot_channels": int(depot[best]) + 1,
                 "cumulative_cost": float(costs[at]),
                 "expected_backorders": backorders,
@@ -463,7 +463,7 @@ def basket_for_availability_targets(table: pd.DataFrame, availability_targets: l
 def table_rows(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> int:
     """The number of designs `design_table` holds, the most rows
     `analytic_efficient_designs` can have, known without computing them:
-    the sum over y of min(max_base_channels, M + y) * min(max_depot_channels,
+    the sum over y of min(max_site_channels, M + y) * min(max_depot_channels,
     M + y), in closed form."""
     systems = params.number_of_systems
     stock, *channels = box(params)
@@ -496,7 +496,7 @@ DECIMAL_TERM_WORK = 0.2
 # one factor at raised precision: its logarithm and its exponential
 DECIMAL_FACTOR_WORK = 6.0
 DESIGN_WORK = 0.5
-# each number of depot channels, and each pair of numbers of base and depot
+# each number of depot channels, and each pair of numbers of site and depot
 # channels, costs a few array operations, however few its terms
 DEPOT_CHANNEL_WORK = 160.0
 CHANNEL_PAIR_WORK = 12.0
@@ -507,23 +507,23 @@ def sum_terms(params: FiniteFleetRepairChannelsInput) -> float:
     """At most how many terms `_log_sums` adds for `design_table`: for each
     number of depot channels and each of its three distinct weights (the
     two halves of G, and the backorders), the convolution of U with D over
-    every pair of totals, and for each number of base channels a sum over
+    every pair of totals, and for each number of site channels a sum over
     n_B for every stock level."""
-    stock_max, base_max, depot_max = box(params)
+    stock_max, site_max, depot_max = box(params)
     n = as_work(params.number_of_systems + stock_max + 1)
-    depot, base, stock = (as_work(v) for v in (depot_max, base_max, stock_max + 1))
-    return finite_or_inf(3 * depot * (n * n + base * n * stock))
+    depot, site, stock = (as_work(v) for v in (depot_max, site_max, stock_max + 1))
+    return finite_or_inf(3 * depot * (n * n + site * n * stock))
 
 
 def decimal_factors(params: FiniteFleetRepairChannelsInput) -> float:
     """How many factors `_decimal_sums` exponentiates: M + y max + 1 for U,
-    for each number of depot channels, and for each number of base
+    for each number of depot channels, and for each number of site
     channels, once or, beyond `KEPT_FACTORS`, for each number of depot
     channels."""
-    stock_max, base_max, depot_max = box(params)
+    stock_max, site_max, depot_max = box(params)
     n = as_work(params.number_of_systems + stock_max + 1)
-    base, depot = as_work(base_max), as_work(depot_max)
-    return finite_or_inf(n * (1 + depot + base * (1 if base * n <= KEPT_FACTORS else depot)))
+    site, depot = as_work(site_max), as_work(depot_max)
+    return finite_or_inf(n * (1 + depot + site * (1 if site * n <= KEPT_FACTORS else depot)))
 
 
 def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> float:
@@ -534,14 +534,14 @@ def work(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = Fal
     `DECIMAL_TERM_WORK` with `decimal_factors` at `DECIMAL_FACTOR_WORK`,
     `DESIGN_WORK` per design of the box, `DEPOT_CHANNEL_WORK`
     per number of depot channels and `CHANNEL_PAIR_WORK` per pair of
-    numbers of base and depot channels."""
+    numbers of site and depot channels."""
     if raised_precision:
         sums = DECIMAL_TERM_WORK * sum_terms(params) + DECIMAL_FACTOR_WORK * decimal_factors(params)
     else:
         sums = LOG_TERM_WORK * sum_terms(params)
     designs = as_work(table_rows(params))
-    _, base_max, depot_max = box(params)
-    pairs = as_work(base_max) * as_work(depot_max)
+    _, site_max, depot_max = box(params)
+    pairs = as_work(site_max) * as_work(depot_max)
     return finite_or_inf(
         RUN_WORK
         + sums
@@ -566,14 +566,14 @@ def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_pr
         return f"x_{node} = {math.exp(value):.6g}" if abs(value) < 700 else f"log x_{node} = {value:.6g}"
 
     values = ", ".join(shown(node, value) for node, value in log_x.items())
-    if params.share_to_base_repair == 0:
+    if params.share_to_site_repair == 0:
         checks.append(
             Check(
                 "precompute",
                 params.item_name,
-                "No removed LRU goes to the base (share_to_base_repair 0), so the traffic equations (6) give x_B = 0 "
+                "No removed LRU goes to the site (share_to_site_repair 0), so the traffic equations (6) give x_B = 0 "
                 f"and the source's normalization x_B = 1 cannot be taken. Another solution of (6) is: {values}.",
-                "The probabilities (3) do not depend on which solution weighs the states. The base's channels "
+                "The probabilities (3) do not depend on which solution weighs the states. The site's channels "
                 "change nothing, so every efficient design has one.",
                 "info",
             )
@@ -589,7 +589,7 @@ def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_pr
             )
         )
     systems = params.number_of_systems
-    if max(params.max_base_channels, params.max_depot_channels) > systems:
+    if max(params.max_site_channels, params.max_depot_channels) > systems:
         checks.append(
             Check(
                 "precompute",
@@ -608,7 +608,7 @@ def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_pr
             Check(
                 "precompute",
                 params.item_name,
-                "Every removed LRU is repaired at the base (share_to_base_repair 1, share_base_repair_to_depot 0): "
+                "Every removed LRU is repaired at the site (share_to_site_repair 1, share_site_repair_to_depot 0): "
                 "none reaches the depot.",
                 "The depot's channels change nothing, so every efficient design has one.",
                 "info",

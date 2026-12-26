@@ -1,3 +1,4 @@
+import importlib
 import pkgutil
 
 import pytest
@@ -18,34 +19,57 @@ def test_every_model_subpackage_is_registered_under_its_own_name():
 
 
 def test_get_model_returns_the_spec_and_rejects_unknown_names():
-    assert get_model("single_base_single_lru") is SPECS["single_base_single_lru"]
+    assert get_model("single_site_single_lru") is SPECS["single_site_single_lru"]
     with pytest.raises(KeyError, match="unknown model"):
         get_model("no_such_model")
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "single_base_single_lru",
+        "single_base_multi_lru",
+        "single_base_single_lru_multi_sru",
+        "single_base_multi_lru_aircraft_availability",
+        "depot_multi_base_single_lru",
+        "depot_multi_base_single_lru_lateral",
+        "depot_multi_base_single_lru_multi_sru",
+        "depot_multi_base_multi_lru",
+        "depot_multi_base_multi_lru_multi_sru",
+        "depot_single_base_multi_lru_flying_program",
+    ],
+)
+def test_the_names_the_packages_had_before_version_0_33_0_are_gone(name):
+    with pytest.raises(KeyError, match="unknown model"):
+        get_model(name)
+    # a module of the package, since a folder that git left behind for its `__pycache__` can itself be imported
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(f"logistics_optim.models.{name}.schema")
+
+
 def test_title_is_the_readme_heading():
-    assert SPECS["single_base_single_lru"].title == "Model 1: single base, single LRU"
-    assert SPECS["single_base_multi_lru"].title == "Model 2: one base, several LRU"
-    assert SPECS["depot_multi_base_single_lru"].title == "Model 3: a central depot and several bases, one LRU"
-    assert SPECS["single_base_single_lru_multi_sru"].title == "Model 4: one base, one LRU, several SRU"
-    assert SPECS["depot_multi_base_single_lru_multi_sru"].title == (
-        "Model 5: a central depot and several bases, one LRU, several SRU"
+    assert SPECS["single_site_single_lru"].title == "Model 1: single site, single LRU"
+    assert SPECS["single_site_multi_lru"].title == "Model 2: one site, several LRU"
+    assert SPECS["depot_multi_site_single_lru"].title == "Model 3: a central depot and several sites, one LRU"
+    assert SPECS["single_site_single_lru_multi_sru"].title == "Model 4: one site, one LRU, several SRU"
+    assert SPECS["depot_multi_site_single_lru_multi_sru"].title == (
+        "Model 5: a central depot and several sites, one LRU, several SRU"
     )
-    assert SPECS["depot_single_base_multi_lru_flying_program"].title == (
-        "Model 9: readiness on day T under a time-varying flying program"
+    assert SPECS["depot_single_site_multi_lru_operating_program"].title == (
+        "Model 9: readiness on day T under a time-varying operating program"
     )
-    assert SPECS["depot_multi_base_single_lru_lateral"].title == (
-        "Model 6: a central depot and several bases, one LRU, lateral supply between bases"
+    assert SPECS["depot_multi_site_single_lru_lateral"].title == (
+        "Model 6: a central depot and several sites, one LRU, lateral supply between sites"
     )
     assert SPECS["finite_fleet_repair_channels"].title == (
-        "Model 7: a finite fleet with finite repair channels at the base and the depot"
+        "Model 7: a finite fleet with finite repair channels at the site and the depot"
     )
-    assert SPECS["single_base_multi_lru_aircraft_availability"].title == (
+    assert SPECS["single_site_multi_lru_aircraft_availability"].title == (
         "Model 8: aircraft availability over several LRU (the Aircraft Availability Model)"
     )
-    assert SPECS["depot_multi_base_multi_lru"].title == "Model 10: a central depot and several bases, several LRU"
-    assert SPECS["depot_multi_base_multi_lru_multi_sru"].title == (
-        "Model 11: a central depot and several bases, several LRU, each with its SRUs"
+    assert SPECS["depot_multi_site_multi_lru"].title == "Model 10: a central depot and several sites, several LRU"
+    assert SPECS["depot_multi_site_multi_lru_multi_sru"].title == (
+        "Model 11: a central depot and several sites, several LRU, each with its SRUs"
     )
 
 
@@ -78,7 +102,7 @@ def test_spec_pointers_run_the_model_end_to_end(name):
     below_zero = [check for check in checks if check.finding.startswith("availability is below 0")]
     assert [check.level for check in checks if check not in below_zero] == ["info"]
     assert (len(below_zero) == 1) == (raised["availability"] < 0).any()
-    assert (len(below_zero) == 1) == (name == "depot_multi_base_single_lru_lateral")
+    assert (len(below_zero) == 1) == (name == "depot_multi_site_single_lru_lateral")
 
     baskets = spec.availability_baskets(table, [0.80, 0.90, 0.95])
     assert list(baskets.index) == [0.80, 0.90, 0.95]
@@ -90,7 +114,7 @@ def test_spec_pointers_run_the_model_end_to_end(name):
 
 
 def test_input_paths_match_what_the_validator_accepts():
-    raw_input = SPECS["single_base_single_lru"].raw_input
+    raw_input = SPECS["single_site_single_lru"].raw_input
     required = {"repair_turnaround_time": 10.0, "unit_price": 8500.0}
     values = {
         "demand_rate": 2.0,

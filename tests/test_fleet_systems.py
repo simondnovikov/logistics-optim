@@ -10,10 +10,10 @@ import pytest
 
 from logistics_optim import availability
 from logistics_optim.availability import fleet_systems
-from logistics_optim.models.depot_multi_base_single_lru.compute import (
+from logistics_optim.models.depot_multi_site_single_lru.compute import (
     negative_binomial_table,
 )
-from logistics_optim.models.single_base_single_lru_multi_sru.compute import (
+from logistics_optim.models.single_site_single_lru_multi_sru.compute import (
     _negative_binomial_availability,
 )
 from logistics_optim.negative_binomial import decimal_log_negative_binomial

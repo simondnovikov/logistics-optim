@@ -28,11 +28,18 @@ _TURNAROUND_TIME = {
     "mean_repair_time": "repair_turnaround_time",
     "mean_repair_time_unit": "repair_turnaround_time_unit",
 }
-# the names that versions 0.31.0 and 0.32.0 replaced, read nowhere: only for the message that refuses one
+_SITE_NAME = {"base_name": "site_name"}
+_SITES = {**_SITE_NAME, "unit_cost": "unit_price", **_OPERATING_HOURS, **_DEMAND_RATE}
+_SITE_STOCKS = {**_SITE_NAME, "stock_on_hand": "existing_quantity"}
+_DEMAND_RATES = {**_SITE_NAME, **_DEMAND_RATE}
+# the names that versions 0.31.0, 0.32.0 and 0.33.0 replaced, read nowhere, each with today's: only for the message
+# that refuses one
 RETIRED_SHEETS = {
     "flying_program": "operating_program",
     "subtypes": "product_variants",
     "arrivals": "demand_rates",
+    "bases": "sites",
+    "base_stocks": "site_stocks",
 }
 # by sheet, a renamed sheet under both of its names
 RETIRED_COLUMNS: dict[str, dict[str, str]] = {
@@ -43,15 +50,24 @@ RETIRED_COLUMNS: dict[str, dict[str, str]] = {
         "depot_stock_on_hand": "depot_existing_quantity",
         **_DEMAND_RATE,
         **_TURNAROUND_TIME,
-        "base_repair_time": "base_repair_turnaround_time",
-        "base_repair_time_unit": "base_repair_turnaround_time_unit",
+        "base_repair_time": "site_repair_turnaround_time",
+        "base_repair_time_unit": "site_repair_turnaround_time_unit",
+        "base_repair_turnaround_time": "site_repair_turnaround_time",
+        "base_repair_turnaround_time_unit": "site_repair_turnaround_time_unit",
         "depot_repair_time": "depot_repair_and_transit_time",
         "depot_repair_time_unit": "depot_repair_and_transit_time_unit",
         "order_and_ship_time": "order_and_shipping_time",
         "order_and_ship_time_unit": "order_and_shipping_time_unit",
         "nrts_share": "depot_repair_share",
+        "base_mean_repair_time": "site_mean_repair_time",
+        "base_mean_repair_time_unit": "site_mean_repair_time_unit",
+        "max_base_channels": "max_site_channels",
+        "base_channel_cost": "site_channel_cost",
+        "share_to_base_repair": "share_to_site_repair",
+        "share_base_repair_to_depot": "share_site_repair_to_depot",
     },
-    "bases": {"unit_cost": "unit_price", **_OPERATING_HOURS, **_DEMAND_RATE},
+    "bases": _SITES,
+    "sites": _SITES,
     "srus": {
         "unit_cost": "unit_price",
         "stock_on_hand": "existing_quantity",
@@ -59,13 +75,18 @@ RETIRED_COLUMNS: dict[str, dict[str, str]] = {
         **_TURNAROUND_TIME,
         "share_of_lru_failures": "share_of_lru_removals",
     },
-    "base_stocks": {"stock_on_hand": "existing_quantity"},
+    "base_stocks": _SITE_STOCKS,
+    "site_stocks": _SITE_STOCKS,
     "settings": {
         "depot_unit_cost": "depot_unit_price",
-        "transport_time_base_to_depot": "transit_time_base_to_depot",
-        "transport_time_base_to_depot_unit": "transit_time_base_to_depot_unit",
-        "transport_time_depot_to_base": "transit_time_depot_to_base",
-        "transport_time_depot_to_base_unit": "transit_time_depot_to_base_unit",
+        "transport_time_base_to_depot": "transit_time_site_to_depot",
+        "transport_time_base_to_depot_unit": "transit_time_site_to_depot_unit",
+        "transport_time_depot_to_base": "transit_time_depot_to_site",
+        "transport_time_depot_to_base_unit": "transit_time_depot_to_site_unit",
+        "transit_time_base_to_depot": "transit_time_site_to_depot",
+        "transit_time_base_to_depot_unit": "transit_time_site_to_depot_unit",
+        "transit_time_depot_to_base": "transit_time_depot_to_site",
+        "transit_time_depot_to_base_unit": "transit_time_depot_to_site_unit",
         "lateral_supply_time": "lateral_transit_time",
         "lateral_supply_time_unit": "lateral_transit_time_unit",
     },
@@ -74,8 +95,8 @@ RETIRED_COLUMNS: dict[str, dict[str, str]] = {
     "product_variants": _PRODUCT_VARIANTS,
     "flying_program": _OPERATING_PROGRAM,
     "operating_program": _OPERATING_PROGRAM,
-    "arrivals": _DEMAND_RATE,
-    "demand_rates": _DEMAND_RATE,
+    "arrivals": _DEMAND_RATES,
+    "demand_rates": _DEMAND_RATES,
 }
 # on `items`, what replaced an LRU's repair time in the models with SRUs instead
 RETIRED_WITH_SRUS = {

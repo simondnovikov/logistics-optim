@@ -59,14 +59,14 @@ def lru_repair_time(row: BaseModel) -> str:
 
 
 def _lru_means(p: BaseModel, item: BaseModel) -> dict[str, float]:
-    at_depot = p.transit_time_base_to_depot + getattr(item, lru_repair_time(item))
-    means = {"depot": sum(base.demand_rate for base in item.bases) * at_depot}
-    return means | {base.base_name: base.demand_rate * p.transit_time_depot_to_base for base in item.bases}
+    at_depot = p.transit_time_site_to_depot + getattr(item, lru_repair_time(item))
+    means = {"depot": sum(site.demand_rate for site in item.sites) * at_depot}
+    return means | {site.site_name: site.demand_rate * p.transit_time_depot_to_site for site in item.sites}
 
 
-def of_one_lru_at_bases(p: BaseModel) -> list[Place]:
+def of_one_lru_at_sites(p: BaseModel) -> list[Place]:
     prices = {"depot": getattr(p, "depot_unit_price", None) or p.unit_price}
-    prices |= {base.base_name: getattr(base, "unit_price", prices["depot"]) for base in p.bases}
+    prices |= {site.site_name: getattr(site, "unit_price", prices["depot"]) for site in p.sites}
     places = [Place(p.item_name, f"stock_level_{at}", mean, prices[at]) for at, mean in _lru_means(p, p).items()]
     return places + of_srus(p)
 
@@ -83,7 +83,7 @@ def of_an_lru_and_its_srus(p: BaseModel) -> list[Place]:
     return [Place(p.item_name, f"stock_level_{p.item_name}", in_repair, p.unit_price), *of_srus(p)]
 
 
-def of_lrus_at_bases(p: BaseModel) -> list[Place]:
+def of_lrus_at_sites(p: BaseModel) -> list[Place]:
     places = []
     for item in p.items:
         name, held = item.item_name, item.existing_quantity
@@ -104,22 +104,22 @@ def of_an_operating_program(p: BaseModel) -> list[Place]:
     places = []
     for i in p.items:
         demand = i.removals_per_operating_hour * i.quantity_per_system * period.operating_hours_per_day
-        at_base, away = (1 - i.depot_repair_share) * i.base_repair_turnaround_time, i.depot_repair_share * (i.order_and_shipping_time + i.depot_repair_and_transit_time)
-        places.append(Place(i.item_name, f"stock_level_{i.item_name}", demand * (at_base + away), i.unit_price))
+        at_site, away = (1 - i.depot_repair_share) * i.site_repair_turnaround_time, i.depot_repair_share * (i.order_and_shipping_time + i.depot_repair_and_transit_time)
+        places.append(Place(i.item_name, f"stock_level_{i.item_name}", demand * (at_site + away), i.unit_price))
     return places
 
 
 PLACES: dict[str, Callable[[BaseModel], list[Place]]] = {
-    "single_base_single_lru": of_one_item,
-    "single_base_multi_lru": of_items,
-    "depot_multi_base_single_lru": of_one_lru_at_bases,
-    "single_base_single_lru_multi_sru": of_an_lru_and_its_srus,
-    "depot_multi_base_single_lru_multi_sru": of_one_lru_at_bases,
-    "depot_multi_base_single_lru_lateral": of_one_lru_at_bases,
-    "single_base_multi_lru_aircraft_availability": of_items,
-    "depot_single_base_multi_lru_flying_program": of_an_operating_program,
-    "depot_multi_base_multi_lru": of_lrus_at_bases,
-    "depot_multi_base_multi_lru_multi_sru": of_lrus_at_bases,
+    "single_site_single_lru": of_one_item,
+    "single_site_multi_lru": of_items,
+    "depot_multi_site_single_lru": of_one_lru_at_sites,
+    "single_site_single_lru_multi_sru": of_an_lru_and_its_srus,
+    "depot_multi_site_single_lru_multi_sru": of_one_lru_at_sites,
+    "depot_multi_site_single_lru_lateral": of_one_lru_at_sites,
+    "single_site_multi_lru_aircraft_availability": of_items,
+    "depot_single_site_multi_lru_operating_program": of_an_operating_program,
+    "depot_multi_site_multi_lru": of_lrus_at_sites,
+    "depot_multi_site_multi_lru_multi_sru": of_lrus_at_sites,
 }
 
 EACH_MODEL = pytest.mark.parametrize("name", sorted(SPECS))
@@ -128,7 +128,7 @@ AT_BOTH_PRECISIONS = pytest.mark.parametrize("raised", [False, True])
 
 def example(name: str) -> BaseModel:
     params = SPECS[name].resolve(SPECS[name].example)
-    if name == "depot_single_base_multi_lru_flying_program":
+    if name == "depot_single_site_multi_lru_operating_program":
         program = [params.operating_program[-1].model_copy(update={"from_day": 0})]
         params = params.model_copy(update={"operating_program": program, "evaluation_day": 100})
     return params
@@ -146,8 +146,8 @@ def with_transit(params: BaseModel, **times: float) -> BaseModel:
     return params.model_copy(update={f"transit_time_{way}": time for way, time in times.items()})
 
 
-def with_stock_at(item: BaseModel, depot: int, bases: dict[str, int], srus: dict[str, int] | None = None) -> BaseModel:
-    update = {"depot_existing_quantity": depot, "base_stocks": [{"base_name": k, "existing_quantity": v} for k, v in bases.items()]}
+def with_stock_at(item: BaseModel, depot: int, sites: dict[str, int], srus: dict[str, int] | None = None) -> BaseModel:
+    update = {"depot_existing_quantity": depot, "site_stocks": [{"site_name": k, "existing_quantity": v} for k, v in sites.items()]}
     if srus is not None:
         update["sru_stocks"] = [{"sru_name": k, "existing_quantity": v} for k, v in srus.items()]
     return type(item)(**item.model_dump() | update)
@@ -163,34 +163,34 @@ def cases(name: str) -> dict[str, BaseModel]:
     time of 0, and existing quantity above the mean and below it."""
     p = example(name)
     inputs = {"example": p}
-    if name in ("depot_multi_base_single_lru", "depot_multi_base_multi_lru"):
-        # a long way to the bases, whose means then differ by whole spares
-        inputs["long transit"] = with_transit(p, depot_to_base=9.0)
-    if name.startswith("depot_multi_base"):
+    if name in ("depot_multi_site_single_lru", "depot_multi_site_multi_lru"):
+        # a long way to the sites, whose means then differ by whole spares
+        inputs["long transit"] = with_transit(p, depot_to_site=9.0)
+    if name.startswith("depot_multi_site"):
         together = {"lateral_transit_time": 0.0} if hasattr(p, "lateral_transit_time") else {}
-        inputs["all at the depot"] = with_transit(p.model_copy(update=together), depot_to_base=0.0)
+        inputs["all at the depot"] = with_transit(p.model_copy(update=together), depot_to_site=0.0)
         fast = {lru_repair_time(p.items[0] if hasattr(p, "items") else p): 1e-3}
         nearly_none = p.model_copy(
             update={"items": [item.model_copy(update=fast) for item in p.items]} if hasattr(p, "items") else fast
         )
-        inputs["none at the depot"] = with_transit(nearly_none, base_to_depot=0.0, depot_to_base=7.0)
-    if name == "single_base_single_lru_multi_sru":
+        inputs["none at the depot"] = with_transit(nearly_none, site_to_depot=0.0, depot_to_site=7.0)
+    if name == "single_site_single_lru_multi_sru":
         inputs["none of the LRU"] = p.model_copy(update={"repair_turnaround_time_sru_in_stock": 0.0})
         inputs["all of the LRU"] = p.model_copy(
             update={"repair_turnaround_time_sru_in_stock": 12.0, "srus": [s.model_copy(update={"repair_turnaround_time": 0.5}) for s in p.srus]}
         )
-    if name.startswith("single_base_multi_lru"):
+    if name.startswith("single_site_multi_lru"):
         first, second = (item.model_copy(update={"existing_quantity": stock}) for item, stock in zip(p.items, (3, 14)))
         inputs["existing quantity"] = with_items(p, first, second)
-    if name == "depot_multi_base_multi_lru":
+    if name == "depot_multi_site_multi_lru":
         inputs["existing quantity"] = with_items(
-            with_transit(p, depot_to_base=9.0),
+            with_transit(p, depot_to_site=9.0),
             with_stock_at(p.items[0], 25, {"north": 2, "east": 6}),
             with_stock_at(p.items[1], 1, {"south": 5}),
         )
-    if name == "depot_multi_base_multi_lru_multi_sru":
+    if name == "depot_multi_site_multi_lru_multi_sru":
         inputs["existing quantity"] = with_items(
-            with_transit(p, depot_to_base=6.0),
+            with_transit(p, depot_to_site=6.0),
             with_stock_at(p.items[0], 14, {"north": 2, "east": 6}, {"compressor": 9, "turbine": 1}),
             with_stock_at(p.items[1], 1, {"south": 5}, {"receiver": 4, "transmitter": 2}),
         )
@@ -319,7 +319,7 @@ def test_the_record_does_not_grow_with_the_input():
 
 
 @pytest.mark.parametrize(
-    "name", ["single_base_multi_lru", "depot_multi_base_multi_lru", "depot_multi_base_multi_lru_multi_sru"]
+    "name", ["single_site_multi_lru", "depot_multi_site_multi_lru", "depot_multi_site_multi_lru_multi_sru"]
 )
 def test_the_record_of_the_existing_quantity_does_not_say_the_table_starts_there(name):
     off = cases(name)["existing quantity"]
@@ -410,7 +410,7 @@ def test_an_item_whose_start_is_above_its_highest_stock_level_starts_as_without_
 
 
 def test_an_item_whose_start_costs_more_than_its_max_item_cost_starts_as_without_the_option():
-    name = "depot_multi_base_multi_lru_multi_sru"
+    name = "depot_multi_site_multi_lru_multi_sru"
     spec, p = SPECS[name], example(name)
     first = p.items[0].item_name
     cost = sum(started_at(place) * place.price for place in PLACES[name](p) if place.item == first)
@@ -468,9 +468,9 @@ def test_a_target_met_by_the_first_row_restarts_the_table_without_the_option(nam
 
 def with_low_demand(name: str) -> BaseModel:
     """The example with every mean below 1."""
-    if name == "depot_single_base_multi_lru_flying_program":
+    if name == "depot_single_site_multi_lru_operating_program":
         p = example(name)
-        items = [i.model_copy(update={"base_repair_turnaround_time": 0.0, "order_and_shipping_time": 0.0, "depot_repair_and_transit_time": 0.0}) for i in p.items]
+        items = [i.model_copy(update={"site_repair_turnaround_time": 0.0, "order_and_shipping_time": 0.0, "depot_repair_and_transit_time": 0.0}) for i in p.items]
         return with_items(p, *items)
     return scaled(example(name), 1e-3)
 
@@ -500,7 +500,7 @@ def test_a_start_that_buys_nothing_restarts_nothing(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["single_base_multi_lru", "depot_multi_base_multi_lru", "depot_multi_base_multi_lru_multi_sru"]
+    "name", ["single_site_multi_lru", "depot_multi_site_multi_lru", "depot_multi_site_multi_lru_multi_sru"]
 )
 def test_a_target_met_by_the_existing_quantity_restarts_nothing_where_the_start_is_not_made(name):
     off = cases(name)["existing quantity"].model_copy(update={"cost_cap": 1.0})
@@ -570,7 +570,7 @@ def test_a_table_is_paid_for_without_changing_the_one_given():
 
 
 def test_model_8_refused_at_its_existing_quantity_runs_from_its_start():
-    spec = get_model("single_base_multi_lru_aircraft_availability")
+    spec = get_model("single_site_multi_lru_aircraft_availability")
     p = spec.resolve(spec.example)
     # one item with more units in its pipeline than the fleet has slots
     crowded = items_with(p, {"demand_rate": 6.0, "max_stock_level": 400, "unit_price": 100.0})
@@ -595,7 +595,7 @@ def test_model_8_refused_at_its_existing_quantity_runs_from_its_start():
     [("cost_cap", {}, {"cost_cap": 11_000.0}), ("max_stock_level", {"max_stock_level": 100}, {})],
 )
 def test_model_8_refused_where_the_start_is_not_made_names_the_limit(limit, update, caps):
-    spec = get_model("single_base_multi_lru_aircraft_availability")
+    spec = get_model("single_site_multi_lru_aircraft_availability")
     p = spec.resolve(spec.example)
     crowded = items_with(p, {"demand_rate": 6.0, "max_stock_level": 400, "unit_price": 100.0} | update)
     name = crowded.items[0].item_name
@@ -608,7 +608,7 @@ def test_model_8_refused_where_the_start_is_not_made_names_the_limit(limit, upda
 
 
 def test_model_8_does_not_advise_a_started_item_to_lower_its_highest_stock_level():
-    spec = get_model("single_base_multi_lru_aircraft_availability")
+    spec = get_model("single_site_multi_lru_aircraft_availability")
     p = spec.resolve(spec.example)
     # raised precision's recursions leave residue far beyond an item's mean
     far = p.model_copy(

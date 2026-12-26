@@ -256,7 +256,7 @@ def test_every_test_is_in_one_part_with_all(pytestconfig: pytest.Config) -> None
 
 
 TWO_FILES = model_tests.Plan(whole=("tests/test_tails.py", "tests/test_work.py"))
-NARROWED = model_tests.Plan(narrowed=("tests/test_work.py",), models=("single_base_single_lru",))
+NARROWED = model_tests.Plan(narrowed=("tests/test_work.py",), models=("single_site_single_lru",))
 
 
 @pytest.mark.parametrize(
@@ -300,7 +300,7 @@ def test_the_scripts_result(
 def test_files_without_a_test_fail_whatever_other_files_ran() -> None:
     empty, others = ("tests/test_tails.py",), ("tests/test_work.py",)
     untimed, narrowed, timed, timed_narrowed = model_tests.parts(
-        model_tests.Plan(whole=empty, narrowed=others, models=("single_base_single_lru",))
+        model_tests.Plan(whole=empty, narrowed=others, models=("single_site_single_lru",))
     )
 
     assert model_tests.failures({untimed: 5, narrowed: 0, timed: 5, timed_narrowed: 0}) == [untimed]
@@ -317,7 +317,7 @@ def test_list_says_which_files_and_models_run_and_runs_nothing(
 
     assert model_tests.main() == 0
     said = capsys.readouterr().out.splitlines()
-    every, which = len(model_tests.test_files()), "the cases of single_base_single_lru"
+    every, which = len(model_tests.test_files()), "the cases of single_site_single_lru"
     assert said == [
         f"1 of {every} test files, {which}, on 6 workers, but for the timed tests:",
         "  tests/test_work.py",

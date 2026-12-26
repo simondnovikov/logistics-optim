@@ -21,7 +21,7 @@ from logistics_optim.registry import get_model, list_models
 for spec in list_models():
     print(spec.name, "-", spec.title)
 
-spec = get_model("single_base_multi_lru")
+spec = get_model("single_site_multi_lru")
 params = spec.resolve(raw)                 # raw is a spec.raw_input instance
 rows = spec.table_rows(params)             # size of the table, before computing it;
                                            # raised_precision=True for a run at raised precision
@@ -106,21 +106,21 @@ the run (which took at most about that a unit on the machine used), it is about
 half a unit a stock level whatever it costs: rows far past the mean, which
 are zeros, a fleet that reaches a huge mean; about 1.3 to 2 in decimals),
 about 1 to 21 times for Model 2, about 4 to 55 times for Model 3 (the
-most with many bases), about 5 to 10 times for Model 4, and 61 on an input
+most with many sites), about 5 to 10 times for Model 4, and 61 on an input
 whose steps run far past the SRUs' pipelines, where the bound counts a step
 for every spare the cap buys; for Model 5 about 5 to 86 times (the most
-with many bases, whose rows share most of the availability's joins, where
+with many sites, whose rows share most of the availability's joins, where
 the bound counts every row's in full) where its
 `work` computes those two steps (4% to 54% of the run), and about 1,200 and
 2,400 times on the two inputs where it does not (it then counts every
 point Step 2 could reach, of which few are efficient); about 4 to 140 times for Model 6
-(the most with many bases, and as much where its loop over the depot stocks
+(the most with many sites, and as much where its loop over the depot stocks
 stops early, since the bound counts every one), and, their checks included,
 about 5 to 110 times for Model 10 (up to 85 on its example, and the most where
 that starts at the pipelines' means, again as the loops stop early) and 8 to
 110 times for Model 11 (the most on ten families; since version 0.30.2, which
 leaves out depot stocks that can give no row, its runs are 11 to 14% shorter,
-measured on its example with the bases split into 40 to 160, and the bound is
+measured on its example with the sites split into 40 to 160, and the bound is
 as it was). With hundreds to a million
 spares already owned at a place, measured for version 0.29.0, it is within the same
 range for Model 2, about 1.4 to 2 times
@@ -132,8 +132,8 @@ about 1 to 1.5 microseconds (so these ratios are about twice what they
 would be at 2.5 microseconds a unit), it is about 2.3 to 6.2 times for
 Model 7 (at raised precision without spares, averages of 10 runs for
 version 0.29.0, at 2.5 microseconds a unit: about 0.59 to 0.80 with as many
-base channels as systems, 100 to 400 of each, and about 0.79 to 0.91 at
-1,000 systems with 100 to 150 base channels), about 1.5 to 16 times for
+site channels as systems, 100 to 400 of each, and about 0.79 to 0.91 at
+1,000 systems with 100 to 150 site channels), about 1.5 to 16 times for
 Model 8 (the most with few slots empty on many product variants at raised precision)
 and about 2 to 12 times for Model 9.
 It is `inf` for an input too
@@ -235,7 +235,7 @@ steps of an allocation by total expected backorders, not every stock.
   share of systems up, `1 - E[min(B, N)] / N`, for the backorders B of the
   pipeline distribution the model already computes
   (`logistics_optim.availability.share_up_availability`). In Models 3 and
-  5 B is the bases' backorders added up and N the whole fleet; in Models 4
+  5 B is the sites' backorders added up and N the whole fleet; in Models 4
   and 5 an SRU or depot backorder delays resupply and holds down no system
   of its own. The column is in [0, 1] on every row and never below
   `1 - expected_backorders / number_of_systems`, which counts every
@@ -249,24 +249,24 @@ steps of an allocation by total expected backorders, not every stock.
     the values read (`expected_backorders_beyond`,
     `systems_down_from_backorders`), so its time grows with N and its memory
     does not.
-  - Models 3 and 5 have one pipeline per base and one fleet. With several
-    bases the total's distribution is the convolution of the bases' backorder distributions
+  - Models 3 and 5 have one pipeline per site and one fleet. With several
+    sites the total's distribution is the convolution of the sites' backorder distributions
     (`logistics_optim.availability.fleet_systems`; at raised precision
-    `decimal_fleet_systems_down`): each base's from the distribution the model
+    `decimal_fleet_systems_down`): each site's from the distribution the model
     takes for its pipeline at the row's depot stock (Poisson, or negative
     binomial under Model 3's VARI-METRIC). The approximation gives each
-    base's distribution and says nothing of their joint one; the share of
+    site's distribution and says nothing of their joint one; the share of
     systems up needs the joint one, and the source does not define it.
-    Taking the bases as independent is this package's own assumption, not
-    the approximation's. Through the depot's backorders the bases'
-    backorders rise together. For two bases whose joint distribution is
+    Taking the sites as independent is this package's own assumption, not
+    the approximation's. Through the depot's backorders the sites'
+    backorders rise together. For two sites whose joint distribution is
     positively quadrant dependent, joining the same marginals
     independently understates the total's spread, and with it
     `E[(B - N)+]`, so the column understates the share of systems up
-    compared with those marginals joined as they really are; three bases
+    compared with those marginals joined as they really are; three sites
     or more need a stronger notion of dependence for the same conclusion.
-    In an exact two-base check (a Poisson depot pipeline, its backorders
-    split binomially between the bases, independent Poisson transit;
+    In an exact two-site check (a Poisson depot pipeline, its backorders
+    split binomially between the sites, independent Poisson transit;
     25,740 of the model's efficient-curve rows with at most 12 spares,
     over fleets of 1, 2, 3, 6 and 12) the exact marginals joined
     independently never gave a higher share than the exact joint.
@@ -274,40 +274,40 @@ steps of an allocation by total expected backorders, not every stock.
     approximate in their mean and in their shape, so the column is not a
     bound on the true share and can lie on either side of it. One example
     from that check, under VARI-METRIC: demand rates 0.05 and 3, a repair
-    time of 1, base-to-depot time 1, depot-to-base time 0, a fleet of 3,
-    stock 5 at the depot, 0 and 1 at the bases: the column is 0.744, the
+    time of 1, site-to-depot time 1, depot-to-site time 0, a fleet of 3,
+    stock 5 at the depot, 0 and 1 at the sites: the column is 0.744, the
     exact share 0.718. On those rows the column ran from about 0.19 below
     the exact share to about 0.03 above it under VARI-METRIC, and from
     about 0.17 below to 0.08 above under METRIC. All four extremes are at
-    no depot-to-base time, and all but VARI-METRIC's upper one (the example
+    no depot-to-site time, and all but VARI-METRIC's upper one (the example
     above, at a fleet of 3) at a fleet of 1. The
     convolution is cut at N - 1, which leaves those entries exact. In
     doubles the systems down, `sum_k k P(B = k) + N P(B >= N)`, and the
     share up, `sum_k (1 - k / N) P(B = k)`, are each a sum of positive terms
     from the pipelines' definitions, and the smaller of the two gives the
-    column, so it is always in [0, 1]. The bases' tables are computed again
+    column, so it is always in [0, 1]. The sites' tables are computed again
     for each depot stock in the result and up to N levels past their last
-    row, keeping values, not table rows. With one base this is `EBO(s) -
+    row, keeping values, not table rows. With one site this is `EBO(s) -
     EBO(s + N)`, as in Models 1 and 4, and nothing grows with N in doubles
-    (Model 3 with one base and a fleet of 4 million: 0.3 s). With several, each base's probabilities are kept for k up to
+    (Model 3 with one site and a fleet of 4 million: 0.3 s). With several, each site's probabilities are kept for k up to
     its largest stock + N - 1 for the convolution, a value per level, and
-    each join of two bases, or groups of them, is up to N x N products. In
-    doubles the bases are joined in pairs, the pairs in pairs, and so on,
+    each join of two sites, or groups of them, is up to N x N products. In
+    doubles the sites are joined in pairs, the pairs in pairs, and so on,
     and a row of the result takes from the row before it, at the same depot
     stock (in Model 5 the same expected backorders at the depot), every join
-    the two have alike: a row that differs from it at one base takes about
-    log2 of the number of bases, and one that differs at every base one join
-    fewer than the bases, which is what `work` counts for each row and what
+    the two have alike: a row that differs from it at one site takes about
+    log2 of the number of sites, and one that differs at every site one join
+    fewer than the sites, which is what `work` counts for each row and what
     each row takes at raised precision. The products bound N through `work`
     long before the values held matter (no more than two rows' joins are
     held at once); at raised precision every product is a `Decimal`'s, which is
     much slower than in doubles (Model 3's example with a fleet of 400:
     0.2 s in doubles, 7 s at raised precision).
-  - A backorder at one base may hold down a system based elsewhere in this
-    count: the bases' own fleet sizes are not kept after `resolve()`. With
-    a fleet per base the systems down would be the bases' own
+  - A backorder at one site may hold down a system based elsewhere in this
+    count: the sites' own fleet sizes are not kept after `resolve()`. With
+    a fleet per site the systems down would be the sites' own
     `min(B_j, N_j)` added up, at most this total's `min(B, N)`, so the share
-    of systems up per base would be at least this column.
+    of systems up per site would be at least this column.
   - `postcheck` warns where the column is outside [0, 1] or below
     `1 - expected_backorders / number_of_systems` by more than 64 units in
     the last place of 1: rounding residue, as for the model's other
@@ -357,16 +357,16 @@ steps of an allocation by total expected backorders, not every stock.
     positive. The availability is NaN there, and `postcheck` warns about
     those steps.
 - **Model 10** has several LRUs on every system, as Model 2, each at a depot
-  and several bases, as Model 3. Its availability is Model 2's product, each
-  LRU's expected backorders being those of its bases added up and N the
+  and several sites, as Model 3. Its availability is Model 2's product, each
+  LRU's expected backorders being those of its sites added up and N the
   whole fleet. It spreads an LRU's backorders over every system of the fleet,
-  not over those of the base that waits, and is blank, with Model 2's
+  not over those of the site that waits, and is blank, with Model 2's
   warning, where an LRU's expected backorders exceed the fleet. With one LRU
   it would not be Model 3's column, which counts the systems down from the
   backorders' distribution. The allocation does not use it, as in Model 2.
 - **Model 11** is Model 10 with each LRU's SRUs, as in Model 5: its
   availability is the same product, each LRU's expected backorders being
-  those of its bases added up, with its SRUs' backorders in them only
+  those of its sites added up, with its SRUs' backorders in them only
   through the delay they add at the depot, and N the whole fleet. It is
   blank, with Model 2's warning, where an LRU's expected backorders exceed
   the fleet, and with one LRU it would not be Model 5's column.
@@ -442,9 +442,9 @@ one per sheet (no file I/O — read and write the frames however you like):
 - `to_frames(raw)` / `from_frames(frames)` — the conversion itself.
 
 A `list` field of the raw input becomes a sheet with one row per element (Model
-2: `items`; Models 3 and 6: `items`, `bases`; Model 10: `items`, `bases`,
-`demand_rates`, `base_stocks`; Model 11: `items`, `bases`, `demand_rates`,
-`base_stocks`, `srus`; Model 4: `items`, `srus`; Model 5: `items`, `bases`,
+2: `items`; Models 3 and 6: `items`, `sites`; Model 10: `items`, `sites`,
+`demand_rates`, `site_stocks`; Model 11: `items`, `sites`, `demand_rates`,
+`site_stocks`, `srus`; Model 4: `items`, `srus`; Model 5: `items`, `sites`,
 `srus`; Model 8: `items`, `product_variants`, `applications`; Model 9: `items`,
 `operating_program`); the remaining fields are the columns of a single-row
 sheet (Models 1 and 7: `items`, Models 2 to 6 and 8 to 11: `settings`). A sheet
@@ -518,8 +518,69 @@ tagged version straight from git:
 uv add "logistics-optim @ git+https://github.com/simondnovikov/logistics-optim@<tag>"
 ```
 
+**Version 0.33.0 renamed** *base* to *site*, everywhere: the sheets, columns,
+packages, classes, functions and variables, and the results. The model of a
+time-varying program also has *operating* for *flying* in its name and speaks of
+*routine* and *peak* operation. No value changed.
+
+| Where | Old name | New name |
+|---|---|---|
+| the sheets | `bases`, `base_stocks` | `sites`, `site_stocks` |
+| `sites`, `demand_rates`, `site_stocks` | `base_name` | `site_name` |
+| `settings` | `transit_time_base_to_depot`, `transit_time_base_to_depot_unit` | `transit_time_site_to_depot`, `transit_time_site_to_depot_unit` |
+| `settings` | `transit_time_depot_to_base`, `transit_time_depot_to_base_unit` | `transit_time_depot_to_site`, `transit_time_depot_to_site_unit` |
+| `items` of Model 9 | `base_repair_turnaround_time`, `base_repair_turnaround_time_unit` | `site_repair_turnaround_time`, `site_repair_turnaround_time_unit` |
+| `items` of Model 7 | `base_mean_repair_time`, `base_mean_repair_time_unit` | `site_mean_repair_time`, `site_mean_repair_time_unit` |
+| `items` of Model 7 | `max_base_channels`, `base_channel_cost` | `max_site_channels`, `site_channel_cost` |
+| `items` of Model 7 | `share_to_base_repair`, `share_base_repair_to_depot` | `share_to_site_repair`, `share_site_repair_to_depot` |
+| Model 7's results | `base_channels` | `site_channels` |
+| Model 5's results | `base_distribution` | `site_distribution` |
+
+The packages under `logistics_optim.models`, which are the models' names in the
+registry and those of their example workbooks:
+
+| Model | Old name | New name |
+|---|---|---|
+| 1 | `single_base_single_lru` | `single_site_single_lru` |
+| 2 | `single_base_multi_lru` | `single_site_multi_lru` |
+| 3 | `depot_multi_base_single_lru` | `depot_multi_site_single_lru` |
+| 4 | `single_base_single_lru_multi_sru` | `single_site_single_lru_multi_sru` |
+| 5 | `depot_multi_base_single_lru_multi_sru` | `depot_multi_site_single_lru_multi_sru` |
+| 6 | `depot_multi_base_single_lru_lateral` | `depot_multi_site_single_lru_lateral` |
+| 8 | `single_base_multi_lru_aircraft_availability` | `single_site_multi_lru_aircraft_availability` |
+| 9 | `depot_single_base_multi_lru_flying_program` | `depot_single_site_multi_lru_operating_program` |
+| 10 | `depot_multi_base_multi_lru` | `depot_multi_site_multi_lru` |
+| 11 | `depot_multi_base_multi_lru_multi_sru` | `depot_multi_site_multi_lru_multi_sru` |
+
+In Python also:
+
+| Where | Old name | New name |
+|---|---|---|
+| the inputs of Models 1, 2 and 4 | `SingleBase...Input`, `SingleBase...RawInput` | `SingleSite...Input`, `SingleSite...RawInput` |
+| the inputs of Models 3, 5, 6, 10 and 11 | `DepotMultiBase...Input`, `DepotMultiBase...RawInput` | `DepotMultiSite...Input`, `DepotMultiSite...RawInput` |
+| the inputs of Model 9 | `DepotSingleBaseMultiLRUFlyingProgram...` | `DepotSingleSiteMultiLRUOperatingProgram...` |
+| Models 3 and 5; Models 3, 5 and 10 | `Base`; `BaseRawInput` | `Site`; `SiteRawInput` |
+| Model 10 | `BaseStock`, `BaseStockRawInput` | `SiteStock`, `SiteStockRawInput` |
+| Model 10 | `stock_at_bases()`, `check_base_stocks()`, `base_stocks_by_item()`, `base_stock_errors()` | `stock_at_sites()`, `check_site_stocks()`, `site_stocks_by_item()`, `site_stock_errors()` |
+| Model 3 | `base_pipelines()`, `base_pipeline_bounds()`, `distinct_bases()`, `least_base_backorders()` | `site_pipelines()`, `site_pipeline_bounds()`, `distinct_sites()`, `least_site_backorders()` |
+| Models 3 and 5; Model 9 | `base_tables()`; `base_table()` | `site_tables()`; `site_table()` |
+| Model 5 | `base_curve()`, `base_distribution()`, `base_spares_within()` | `site_curve()`, `site_distribution()`, `site_spares_within()` |
+| Model 6 | `average_base_demand()` | `average_site_demand()` |
+| the columns of Model 3's allocation; of Model 9's `item_table()` | `base_purchased`; `base_stock_level` | `site_purchased`; `site_stock_level` |
+| the keys of Model 9's `pipeline_means()` | `base_repair` | `site_repair` |
+| constants | `BASE_...`, `..._BASE_...`, `NUMBER_OF_BASES` | `SITE_...`, `..._SITE_...`, `NUMBER_OF_SITES` |
+| arguments and fields | `bases`, `base_stock`, `base_stocks`, ... | `sites`, `site_stock`, `site_stocks`, ... |
+| error kinds | `repeated_base_name`, `reserved_base_name`, `sru_named_as_base` | `repeated_site_name`, `reserved_site_name`, `sru_named_as_site` |
+| error kinds | `repeated_base_stock`, `unknown_base_stocks_name` | `repeated_site_stock`, `unknown_site_stocks_name` |
+
+Model 8's example has the same numbers under other names: its items
+`seat_sequencer` and `ecm_pod` are `cargo_door_actuator` and `satcom_terminal`,
+and its product variants `single_seat` and `two_seat` are `passenger` and
+`freighter`.
+
 **Version 0.32.0 renamed** these sheets and columns, and the fields, functions
-and variables called after them. No value changed.
+and variables called after them. No value changed. A new name with *base* in it has
+changed again since: version 0.33.0 (above) has *site* there.
 
 | Where | Old name | New name |
 |---|---|---|
@@ -564,7 +625,8 @@ In Python also:
 | error kinds | `uncovered_arrival_rate`, `missing_lru_arrival_rate` | `uncovered_demand_rate`, `missing_lru_demand_rate` |
 
 **Version 0.31.0 renamed** these sheets and columns, and the fields, functions
-and variables called after them. No value changed.
+and variables called after them. No value changed. A sheet with *base* in its name
+has changed since: version 0.33.0 (above) has *site* there.
 
 | Where | Old name | New name |
 |---|---|---|
@@ -591,7 +653,7 @@ in `operating_hour`. The error kind `partial_utilization` is
 `repeated_product_variant_name`.
 
 A workbook with an old name is refused, by `from_frames` and `read_frames`, and
-the message says the new one (for `mean_repair_time` on `items` that of the
+the message says today's (for `mean_repair_time` on `items` that of the
 model, and both for Models 7 and 9, which read neither): an old column is an
 `unknown_column`, an old sheet of the model a `retired_sheet`. A raw or final
 input built in Python is not checked for them: it ignores an old keyword, as it
