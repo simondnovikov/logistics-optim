@@ -24,12 +24,12 @@ arrival rates. Every number is finite.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text, default `item` | Label for the LRU. |
-| `depot_unit_cost` | float, above 0 | Cost of one spare LRU held at the depot. |
+| `depot_unit_price` | float, above 0 | Price of one spare LRU held at the depot. |
 | `mean_repair_time` | float, at least 0 | Time to repair a defect LRU at the depot's workshop when a spare of the SRU it needs is in stock (Model 4's meaning). May be 0. |
 | `transport_time_base_to_depot` | float, at least 0 | The fixed transport time of a defect LRU to the depot, as in Model 3. May be 0. |
 | `transport_time_depot_to_base` | float, at least 0 | The fixed transport time of a functioning LRU to a base, as in Model 3. May be 0. |
-| `bases` | list of at least one `Base` | Model 3's `base_name` and the `arrival_rate` of defect LRUs there, and `unit_cost` (above 0), the cost of one spare LRU held there. The LRU's arrival rate at the workshop is not a field: it is the bases' added up. |
-| `srus` | list of at least one `SRU` | Model 4's `SRU`: `sru_name`, `arrival_rate` of its defects, `mean_repair_time` of one of its defect units (above 0) and `unit_cost` of one spare. |
+| `bases` | list of at least one `Base` | Model 3's `base_name` and the `arrival_rate` of defect LRUs there, and `unit_price` (above 0), the price of one spare LRU held there. The LRU's arrival rate at the workshop is not a field: it is the bases' added up. |
+| `srus` | list of at least one `SRU` | Model 4's `SRU`: `sru_name`, `arrival_rate` of its defects, `mean_repair_time` of one of its defect units (above 0) and `unit_price` of one spare. |
 | `cost_cap` | float, above 0 | Only solutions costing at most this are computed. |
 | `number_of_systems` | int above 0, optional | Fleet size across all bases, used only for the `availability` column and its target lookups. |
 | `start_at_pipeline_mean` | bool, default `False` | Whether the table starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
@@ -44,20 +44,20 @@ four sheets, each one a sheet other models have too, with the same
 columns:
 
 - `items` — exactly one `ItemRawInput` row, the LRU: `item_name`,
-  `unit_cost`, `mean_repair_time`, `mean_repair_time_unit`,
+  `unit_price`, `mean_repair_time`, `mean_repair_time_unit`,
   `quantity_per_system` and `start_at_pipeline_mean`. Here
-  `mean_repair_time` may be 0, as in Model 4, and `unit_cost` is the price
+  `mean_repair_time` may be 0, as in Model 4, and `unit_price` is the price
   of a spare LRU wherever no other is given. The LRU's own arrival-rate
   columns of Models 1 and 4 are not read: the bases give it.
 - `bases` — one `BaseRawInput` row per base: Model 3's row (its arrival
   rate in any of Model 1's four ways, and optionally `number_of_systems`,
-  the systems operating from it), and optionally `unit_cost`, the price of
+  the systems operating from it), and optionally `unit_price`, the price of
   a spare LRU held at that base. Model 3 does not read that column.
 - `srus` — one `SRURawInput` row per SRU: Model 4's row, with its two ways
   of giving the SRU's arrival rate (`INPUT_PATHS`, below).
 - `settings` — one row: `transport_time_base_to_depot` and
   `transport_time_depot_to_base`, each with its `_unit`;
-  `depot_unit_cost`, optionally, the price of a spare LRU held at the
+  `depot_unit_price`, optionally, the price of a spare LRU held at the
   depot; `cost_cap`; `number_of_systems`. It has no `approximation` column: Models 3 and 4
   read that one, so a workbook holding it can still run this model, which
   ignores it.
@@ -68,7 +68,7 @@ blank.
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | Label of the LRU; `item` when blank. | — |
-| `items` | `unit_cost` | Price of a spare LRU wherever no other is given (required). | cost |
+| `items` | `unit_price` | Price of a spare LRU wherever no other is given (required). | price |
 | `items` | `mean_repair_time` | Time to repair a defect LRU at the depot given a spare of its SRU (required, may be 0). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
@@ -76,16 +76,16 @@ blank.
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect LRUs at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
-| `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
-| `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `bases` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
+| `bases` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
 | `bases` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
 | `bases` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `bases` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
-| `bases` | `unit_cost` | Price of a spare LRU held at this base; the item's `unit_cost` when blank. | cost |
+| `bases` | `unit_price` | Price of a spare LRU held at this base; the item's `unit_price` when blank. | price |
 | `srus` | `sru_name` | Label of the SRU (required). | — |
-| `srus` | `unit_cost` | Cost per spare unit of this SRU (required). | cost |
+| `srus` | `unit_price` | Price of one spare of this SRU (required). | price |
 | `srus` | `mean_repair_time` | Expected repair time of a defect unit of this SRU (required). | `mean_repair_time_unit` |
 | `srus` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `srus` | `arrival_rate` | Defects of this SRU, if known. | per `arrival_rate_time_unit` |
@@ -95,7 +95,7 @@ blank.
 | `settings` | `transport_time_base_to_depot_unit` | Its time unit. | time unit |
 | `settings` | `transport_time_depot_to_base` | Time to send a functioning LRU from the depot to a base (required). | `transport_time_depot_to_base_unit` |
 | `settings` | `transport_time_depot_to_base_unit` | Its time unit. | time unit |
-| `settings` | `depot_unit_cost` | Price of a spare LRU held at the depot; the item's `unit_cost` when blank. | cost |
+| `settings` | `depot_unit_price` | Price of a spare LRU held at the depot; the item's `unit_price` when blank. | price |
 | `settings` | `cost_cap` | `C^max`; when blank, see `resolve()`. | cost |
 | `settings` | `number_of_systems` | Fleet size across all bases; when blank, see `resolve()`. | systems |
 
@@ -105,19 +105,18 @@ Model 4's:
 | Target field | Path | Columns | Arrival rate |
 |---|---|---|---|
 | `arrival_rate` of the base | `direct` | `arrival_rate` | as given |
-| `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | Model 1's |
+| `arrival_rate` of the base | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` | Model 1's |
 | `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` | Model 1's |
-| `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | Model 1's |
+| `arrival_rate` of the base | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` | Model 1's |
 | `arrival_rate` of the SRU | `direct` | `arrival_rate` | as given |
 | `arrival_rate` of the SRU | `share` | `share_of_lru_failures` | the fraction of the LRU's defects that are in this SRU (above 0, at most 1), of the bases' arrival rates added up |
 
 Every path gives the base's removals as the repair shop receives them, all
-installed units together: `quantity_per_system` does not enter the rate.
-Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
-(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
-define them, so where a part has more than one unit per system (Model 8's
-`qpa`, Model 9's `quantity_per_system`) the same column means a different
-rate to them.
+installed units together: `quantity_per_system` does not enter the rate. Models
+8 and 9 read their `mtbr_hours` and `removals_per_1000_hours` (Model 8 also
+`mtbr_calendar_time`) per installed unit, as their sources define them, so
+where a part has more than one unit per system (`quantity_per_system` above 1)
+the same column means a different rate to them.
 
 Validation refuses repeated base names (`repeated_base_name`), a base named
 `depot` (`reserved_base_name`), repeated SRU names (`repeated_sru_name`),
@@ -128,7 +127,7 @@ an SRU named `depot` (`reserved_sru_name`) and an SRU named like a base
 
 `resolve()` converts every time to days and every rate to per day. A
 price of a spare LRU left blank at the depot or at a base is the item's
-`unit_cost`, so a workbook giving one price (Model 3's) runs with that
+`unit_price`, so a workbook giving one price (Model 3's) runs with that
 price everywhere. When `cost_cap` is omitted it is the cost of Model 1's
 `default_max_stock_level` of spare LRUs, each at the dearest of the
 depot's and the bases' prices, for the whole fleet's pipeline with no
@@ -160,7 +159,7 @@ a very good approximation in most cases without proving it. Enumerating
 every stock of small cases shows it can miss efficient solutions in three
 ways:
 
-- In Step 1, as in Model 4: with unequal SRU costs, Model 2's marginal
+- In Step 1, as in Model 4: with unequal SRU prices, Model 2's marginal
   allocation can skip the SRU stock that is best for a budget.
 - In Step 2, which decides the depot stock with no stock at the bases: a
   depot stock that is not efficient there can be part of an efficient
@@ -189,7 +188,7 @@ kind.
 
 The functions below with `least_stocks` take a stock by name (0 where it is
 left out): `depot`'s and each base's of the LRU, and each SRU's. Model 11
-sets it to the stock on hand; this model's own input has no such column. The
+sets it to the existing quantity; this model's own input has no such column. The
 three steps start at those stocks, at a cost of 0, no row holds less
 anywhere, and `cumulative_cost` and `cost_cap` count what is above them,
 while the `stock_level_*` columns are the whole stock. Step 2 still takes
@@ -493,7 +492,7 @@ which Model 11 records for each family): the bases' sum is used
 as the workshop's arrival rate, and each SRU's own rate for its pipeline;
 and the `quantity_per_system` warning of the range above (`logistics_optim.availability.pooled_units_checks`).
 It records as `info` each price of a spare LRU left blank, at the depot or
-at a base, and taken from the item's `unit_cost`, and a `cost_cap` left
+at a base, and taken from the item's `unit_price`, and a `cost_cap` left
 blank with the value it was given. Then the checks of the start at the
 pipelines' means, one `info` check saying
 the computation runs in doubles, with the largest pipeline mean, or, when
@@ -640,7 +639,7 @@ each base, and each SRU's, along the efficient curve.
 
 The rest:
 
-- `example.py` — `EXAMPLE`, one filled-in raw input (an engine flown from
+- `example.py` — `EXAMPLE`, one filled-in raw input (an engine operated from
   Model 3's three bases, with Model 4's three SRUs, a price of its own at
   the depot and at one base, the item's at the other two; the 80% target
   needs spare engines at the depot and at every base and spares of every

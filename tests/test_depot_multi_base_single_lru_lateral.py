@@ -42,7 +42,7 @@ def poisson_ebo(mean: float, stock: int, terms: int = 400) -> float:
 
 def small(lateral_supply_time: float = 2.0, cost_cap: float = 12.0) -> DepotMultiBaseSingleLRULateralInput:
     return DepotMultiBaseSingleLRULateralInput(
-        unit_cost=1.0,
+        unit_price=1.0,
         mean_repair_time=3.0,
         transport_time_base_to_depot=1.0,
         transport_time_depot_to_base=1.0,
@@ -193,7 +193,7 @@ def test_inputs_outside_the_fitted_range_are_warned_about_one_by_one():
 def within_fitted_range(**update) -> DepotMultiBaseSingleLRULateralInput:
     """Ten like bases, every input within the range the interpolation was fitted on."""
     return DepotMultiBaseSingleLRULateralInput(
-        unit_cost=1.0,
+        unit_price=1.0,
         mean_repair_time=40.0,
         transport_time_base_to_depot=2.0,
         transport_time_depot_to_base=10.0,
@@ -318,7 +318,7 @@ def test_postcheck_flags_a_lower_bound_above_the_upper_one():
 def test_at_no_lateral_supply_time_a_reversal_keeps_the_pooled_answer():
     # a short order and ship time, where VARI-METRIC comes out below the pooled system
     params = DepotMultiBaseSingleLRULateralInput(
-        unit_cost=1.0,
+        unit_price=1.0,
         mean_repair_time=20.0,
         transport_time_base_to_depot=0.0,
         transport_time_depot_to_base=0.01,
@@ -400,10 +400,10 @@ def test_a_base_may_not_take_a_reserved_name(name):
 def raw(**settings) -> DepotMultiBaseSingleLRULateralRawInput:
     return DepotMultiBaseSingleLRULateralRawInput(
         **{
-            "items": [ItemRawInput(item_name="pump", unit_cost=100.0, mean_repair_time=240.0, mean_repair_time_unit="hour")],
+            "items": [ItemRawInput(item_name="pump", unit_price=100.0, mean_repair_time=240.0, mean_repair_time_unit="hour")],
             "bases": [
                 BaseRawInput(base_name="north", arrival_rate=7.0, arrival_rate_time_unit="week"),
-                BaseRawInput(base_name="south", number_of_systems=10, utilization_per_system=6.0, mtbr_hours=120.0),
+                BaseRawInput(base_name="south", number_of_systems=10, operating_hours_per_system=6.0, mtbr_hours=120.0),
             ],
             "transport_time_base_to_depot": 1.0,
             "transport_time_depot_to_base": 36.0,

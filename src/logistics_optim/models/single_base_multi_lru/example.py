@@ -11,10 +11,10 @@ EXAMPLE = SingleBaseMultiLRURawInput(
         ItemRawInput(**_PUMP.model_dump()),
         ItemRawInput(
             number_of_systems=40,
-            utilization_per_system=6.0,
+            operating_hours_per_system=6.0,
             mtbr_hours=240.0,
             mean_repair_time=5.0,
-            unit_cost=3000.0,
+            unit_price=3000.0,
             item_name="avionics_module",
         ),
         ItemRawInput(
@@ -22,7 +22,7 @@ EXAMPLE = SingleBaseMultiLRURawInput(
             arrival_rate_time_unit="week",
             mean_repair_time=48.0,
             mean_repair_time_unit="hour",
-            unit_cost=500.0,
+            unit_price=500.0,
             item_name="sensor_pod",
         ),
     ],

@@ -1,4 +1,4 @@
-"""Model 9: each item's pipelines on the evaluation day under a flying
+"""Model 9: each item's pipelines on the evaluation day under an operating
 program that changes from day to day, the best split of its spares between
 the depot and the base, and the shopping list of spares that lowers the
 expected number of systems down under full cannibalization.
@@ -56,7 +56,12 @@ from ..single_base_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
 )
 from ..single_base_single_lru.schema import SingleBaseSingleLRUInput
-from .schema import DepotSingleBaseMultiLRUFlyingProgramInput, FlyingPeriod, LRUItem
+from .schema import (
+    DepotSingleBaseMultiLRUFlyingProgramInput,
+    LRUItem,
+    OperatingPeriod,
+    depot_stock_column,
+)
 
 Params = DepotSingleBaseMultiLRUFlyingProgramInput
 
@@ -71,14 +76,14 @@ def _in_units(value: float) -> int:
 
 
 class ProgramHours:
-    """The fleet's flying hours on any run of days of one flying program,
+    """The fleet's operating hours on any run of days of one operating program,
     each in O(log periods): exact running totals of the hours before each
     period starts, so that a long program costs once, not once per item
     and pipeline."""
 
-    def __init__(self, program: list[FlyingPeriod]) -> None:
+    def __init__(self, program: list[OperatingPeriod]) -> None:
         self.starts = [period.from_day for period in program]
-        self.rates = [_in_units(period.flying_hours_per_day) for period in program]
+        self.rates = [_in_units(period.operating_hours_per_day) for period in program]
         self.totals = [0]
         for index in range(1, len(program)):
             self.totals.append(
@@ -109,9 +114,9 @@ def _rounded(numerator: int, denominator: int) -> float:
         return math.inf
 
 
-def flying_hours(program: list[FlyingPeriod], first: int, last: int) -> float:
-    """The fleet's flying hours on days `first` to `last`, both included:
-    days before 0 fly the day-0 period's hours, and the last period goes
+def operating_hours(program: list[OperatingPeriod], first: int, last: int) -> float:
+    """The fleet's operating hours on days `first` to `last`, both included:
+    days before 0 have the day-0 period's hours, and the last period goes
     on for ever. 0 when `last` is before `first`."""
     return ProgramHours(program)(first, last)
 
@@ -124,9 +129,9 @@ def pipeline_means(item: LRUItem, hours: ProgramHours, day: int) -> dict[str, fl
     repair at T-OST, the depot inductions of days T-OST-DRT+1..T-OST (3-29).
     `hours` is the program's `ProgramHours`. Each mean is formed exactly
     from the inputs and rounded once, so it is a double wherever its value
-    is, however many hours its days fly; a pipeline no failure goes into
+    is, however many hours its days have; a pipeline no failure goes into
     (an NRTS share of 0 or 1) is 0."""
-    rate, rate_denominator = item.failures_per_flying_hour.as_integer_ratio()
+    rate, rate_denominator = item.failures_per_operating_hour.as_integer_ratio()
     nrts, nrts_denominator = item.nrts_share.as_integer_ratio()
     rate *= item.quantity_per_system
     denominator = rate_denominator * nrts_denominator << _UNIT_BITS
@@ -161,12 +166,12 @@ def pipeline_start(params: Params) -> PipelineStart:
     """Where the list starts (`logistics_optim.pipeline_start`), by item
     name: an item's total stock, which its table splits between the depot
     and the base."""
-    hours = ProgramHours(params.flying_program)
+    hours = ProgramHours(params.operating_program)
     items = []
     for item in params.items:
         name, on = item.item_name, item.start_at_pipeline_mean
         mean = largest_pipeline_mean(item, hours, params.evaluation_day) if on else 0.0
-        items.append(ItemStart(name, on, {name: mean}, {name: item.unit_cost}, max_stock_level=item.max_stock_level))
+        items.append(ItemStart(name, on, {name: mean}, {name: item.unit_price}, max_stock_level=item.max_stock_level))
     return starting_stocks(items, params.cost_cap)
 
 
@@ -174,12 +179,12 @@ def _check_mean(item: LRUItem, mean: float, day: int, *, raised_precision: bool)
     if not math.isfinite(mean):
         raise ValueError(
             f"{item.item_name}: the mean number of units in its pipeline on day {day} is beyond the range of a "
-            "double: its failures per flying hour times the flying hours of the days its pipelines reach back to"
+            "double: its failures per operating hour times the operating hours of the days its pipelines reach back to"
         )
     if raised_precision and mean > DECIMALS_RESOLVE_UP_TO:
         raise ValueError(
             f"{item.item_name}: the mean number of units in its pipeline on day {day}, {mean!r}, is above "
-            f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
+            f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a backorder "
             "probability of 1 from expected backorders of that size; compute it without raised precision"
         )
 
@@ -187,7 +192,7 @@ def _check_mean(item: LRUItem, mean: float, day: int, *, raised_precision: bool)
 def item_pipeline_means(params: Params, *, raised_precision: bool = False) -> dict[str, dict[str, float]]:
     """`pipeline_means` of every item on the evaluation day, by name;
     `ValueError` if one of them cannot be computed from (`check_computable`)."""
-    hours = ProgramHours(params.flying_program)
+    hours = ProgramHours(params.operating_program)
     means = {item.item_name: pipeline_means(item, hours, params.evaluation_day) for item in params.items}
     for item in params.items:
         _check_mean(item, _total(means[item.item_name]), params.evaluation_day, raised_precision=raised_precision)
@@ -263,7 +268,7 @@ def depot_table(params: Params, item: LRUItem, *, raised_precision: bool = False
     DEBO(s_0) and VDBO(s_0) (3-18)-(3-25). With no units in depot repair,
     both are 0 at every depot stock. At raised precision the values are
     `Decimal`s."""
-    means = pipeline_means(item, ProgramHours(params.flying_program), params.evaluation_day)
+    means = pipeline_means(item, ProgramHours(params.operating_program), params.evaluation_day)
     return _depot_table(item, means, raised_precision)
 
 
@@ -273,7 +278,7 @@ def _depot_table(item: LRUItem, means: dict[str, float], in_decimal: bool) -> pd
         depot = SingleBaseSingleLRUInput(
             arrival_rate=mean,
             mean_repair_time=1.0,
-            unit_cost=item.unit_cost,
+            unit_price=item.unit_price,
             max_stock_level=item.max_stock_level,
             item_name=item.item_name,
         )
@@ -311,7 +316,7 @@ def base_table(
       positive.
     `p` is the pipeline's distribution and Pr(BO <= k) at base stock s is
     Pr(pipeline <= s + k) (3-16, 3-17)."""
-    means = pipeline_means(item, ProgramHours(params.flying_program), params.evaluation_day)
+    means = pipeline_means(item, ProgramHours(params.operating_program), params.evaluation_day)
     return _base_table(params, item, means, raised_precision, depot_stock, depot_ebo, depot_vbo, max_stock_level)
 
 
@@ -328,18 +333,18 @@ def _base_table(
     with localcontext(decimal_context()):
         mean, _ = _base_moments(means, depot_ebo, depot_vbo)
         if mean <= 0:
-            return empty_pipeline_table(item.item_name, mean, item.unit_cost, max_stock_level)
+            return empty_pipeline_table(item.item_name, mean, item.unit_price, max_stock_level)
         excess = _base_excess(params, depot_stock, mean, depot_ebo, depot_vbo)
         if excess == 0:
             poisson = SingleBaseSingleLRUInput(
                 arrival_rate=float(mean),
                 mean_repair_time=1.0,
-                unit_cost=item.unit_cost,
+                unit_price=item.unit_price,
                 max_stock_level=max_stock_level,
                 item_name=item.item_name,
             )
             return backorder_table(poisson, raised_precision=in_decimal, decimal_values=in_decimal)
-        return negative_binomial_table(item.item_name, mean, excess, item.unit_cost, max_stock_level)
+        return negative_binomial_table(item.item_name, mean, excess, item.unit_price, max_stock_level)
 
 
 def _base_moments(means: dict[str, float], depot_ebo: float, depot_vbo: float) -> tuple[float, float]:
@@ -381,10 +386,10 @@ def item_table(params: Params, item: LRUItem, *, raised_precision: bool = False)
     the smaller of it and its complement, and from the logarithms of the
     probabilities where it is below the range of a double
     (`logistics_optim.tails.log_at_most`). At raised precision every column
-    but `item`, `unit_cost` and the two stock levels holds `Decimal`s, the
+    but `item`, `unit_price` and the two stock levels holds `Decimal`s, the
     logarithms included.
     `ValueError` if the item's table cannot be computed."""
-    means = pipeline_means(item, ProgramHours(params.flying_program), params.evaluation_day)
+    means = pipeline_means(item, ProgramHours(params.operating_program), params.evaluation_day)
     _check_mean(item, _total(means), params.evaluation_day, raised_precision=raised_precision)
     return _item_table(params, item, means, raised_precision)
 
@@ -420,7 +425,7 @@ def _item_table(params: Params, item: LRUItem, means: dict[str, float], in_decim
         table = pd.DataFrame(np.array(values, dtype=float), columns=columns, index=index)
         table[columns[:2]] = table[columns[:2]].astype(int)
     table.insert(0, "item", item.item_name)
-    table.insert(1, "unit_cost", item.unit_cost)
+    table.insert(1, "unit_price", item.unit_price)
     return table
 
 
@@ -430,8 +435,8 @@ def _double_rows(
     """For each total stock, the depot stock of its best split, the
     expected backorders there and ln Pr(NMCS_l <= D) for every D, in
     doubles, given the depot's EBO and VBO at each depot stock (`splits`)."""
-    top, qpa = item.max_stock_level, item.quantity_per_system
-    reach = params.number_of_systems * qpa
+    top, quantity_per_system = item.max_stock_level, item.quantity_per_system
+    reach = params.number_of_systems * quantity_per_system
     # the expected backorders at the base of total stock t with s_0 at the depot, none for t below s_0
     backorders = np.full((top + 1, top + 1), np.inf)
     distributions, tables = [], []
@@ -446,7 +451,11 @@ def _double_rows(
     best = np.argmin(backorders, axis=0).tolist()
     log_confidences = {chosen: log_at_most(*distributions[chosen], tables[chosen]) for chosen in set(best)}
     return [
-        (chosen, backorders[chosen, total], log_confidences[chosen][total - chosen :: qpa][: params.number_of_systems + 1])
+        (
+            chosen,
+            backorders[chosen, total],
+            log_confidences[chosen][total - chosen :: quantity_per_system][: params.number_of_systems + 1],
+        )
         for total, chosen in enumerate(best)
     ]
 
@@ -455,8 +464,8 @@ def _decimal_rows(
     params: Params, item: LRUItem, means: dict[str, float], splits: list[tuple[Decimal, Decimal]]
 ) -> list[tuple[int, Decimal, list[Decimal]]]:
     """`_double_rows` from the recursions, in the active decimal context."""
-    top, qpa = item.max_stock_level, item.quantity_per_system
-    reach = params.number_of_systems * qpa
+    top, quantity_per_system = item.max_stock_level, item.quantity_per_system
+    reach = params.number_of_systems * quantity_per_system
     ebos, cdfs = [], []
     for depot_stock, split in enumerate(splits):
         table = _base_table(params, item, means, True, depot_stock, *split, top - depot_stock + reach)
@@ -467,7 +476,7 @@ def _decimal_rows(
     for total in range(top + 1):
         best = min(range(total + 1), key=lambda depot_stock: ebos[depot_stock][total - depot_stock])
         base = total - best
-        confidences = [_log(cdfs[best][base + d * qpa]) for d in range(params.number_of_systems + 1)]
+        confidences = [_log(cdfs[best][base + d * quantity_per_system]) for d in range(params.number_of_systems + 1)]
         rows.append((best, ebos[best][base], confidences))
     return rows
 
@@ -484,7 +493,7 @@ def item_tables(params: Params, *, raised_precision: bool = False) -> dict[str, 
     for item in params.items:
         key = _table_key(item, means[item.item_name])
         if key in computed:
-            table = computed[key].assign(item=item.item_name, unit_cost=item.unit_cost)
+            table = computed[key].assign(item=item.item_name, unit_price=item.unit_price)
         else:
             table = computed[key] = _item_table(params, item, means[item.item_name], raised_precision)
         tables[item.item_name] = table
@@ -523,7 +532,7 @@ def shopping_list(
     the ranking of the items as it is, and keeps the weights representable
     where Pr(NMCS <= D) is below the smallest double at every D.
 
-    Takes per-item tables (`item_table`'s shape: `unit_cost`,
+    Takes per-item tables (`item_table`'s shape: `unit_price`,
     `depot_stock_level`, `expected_backorders` and `log_confidence_0` ..
     `log_confidence_<number_of_systems>`, index the item's total stock,
     in doubles or `Decimal`s), not the schema, so it runs on tables
@@ -546,7 +555,7 @@ def shopping_list(
     `expected_backorders` (the items' sum at their splits),
     `availability` (1 - ENMCS / NAC, 4-2), `expected_systems_down`
     (ENMCS) and, per item, `stock_level_<item>` (its total) and
-    `depot_stock_<item>` (of which at the depot).
+    `stock_level_<item>_depot` (of which at the depot).
 
     Stops after the step whose cost reaches `cost_cap`, or when every item
     has reached the last stock level of its table."""
@@ -573,11 +582,11 @@ def shopping_list(
         return _decimals(log[level : level + 1])[0] if in_decimal else log[level]
 
     ebos = [table["expected_backorders"].to_numpy(dtype=float) for table in item_tables.values()]
-    costs = np.array([float(table["unit_cost"].iloc[0]) for table in item_tables.values()])
+    prices = np.array([float(table["unit_price"].iloc[0]) for table in item_tables.values()])
     tops = np.array([len(table) - 1 for table in item_tables.values()])
 
     with localcontext(decimal_context()):
-        log_costs = [Decimal(cost).ln() if in_decimal else math.log(cost) for cost in costs]
+        log_prices = [Decimal(price).ln() if in_decimal else math.log(price) for price in prices]
         stock = np.zeros(len(names), dtype=int)
         current = np.array([ebo[0] for ebo in ebos])
         # each item's logarithms at its current stock, summed afresh at every step: a
@@ -602,7 +611,7 @@ def shopping_list(
             used = weights > 0
             benefit = log_gains[np.ix_(active, used)] @ weights[used]
             with np.errstate(over="ignore"):
-                quotients = benefit / costs[active]
+                quotients = benefit / prices[active]
             best = int(np.argmax(quotients))
             choice, scaled_benefit = int(active[best]), float(benefit[best])
 
@@ -613,13 +622,13 @@ def shopping_list(
             current[choice] = ebos[choice][stock[choice]]
             if stock[choice] < tops[choice]:
                 log_gains[choice] = gains[choice][stock[choice]]
-            total_cost += costs[choice]
+            total_cost += prices[choice]
 
             bought.append(choice)
             scaled_values.append(float(quotients[best]))
             if scaled_benefit:
                 log_scaled = Decimal(abs(scaled_benefit)).ln() if in_decimal else math.log(abs(scaled_benefit))
-                magnitude = _exp(log_scaled + log_largest - log_costs[choice])
+                magnitude = _exp(log_scaled + log_largest - log_prices[choice])
                 marginal_values.append(math.copysign(magnitude, scaled_benefit))
             else:
                 marginal_values.append(0.0)
@@ -649,7 +658,7 @@ def shopping_list(
     depot = {name: table_["depot_stock_level"].to_numpy(dtype=int) for name, table_ in item_tables.items()}
     stocks = pd.DataFrame(
         {f"stock_level_{name}": least[name] + stock_levels[:, j] for j, name in enumerate(names)}
-        | {f"depot_stock_{name}": depot[name][stock_levels[:, j]] for j, name in enumerate(names)},
+        | {depot_stock_column(name): depot[name][stock_levels[:, j]] for j, name in enumerate(names)},
         index=table.index,
     )
     return pd.concat([table, stocks], axis=1)
@@ -673,7 +682,7 @@ def table_rows(params: Params, *, raised_precision: bool = False) -> int:
     computing it: Model 2's `allocation_rows`, as the list buys one spare per
     step under the same rule for stopping, above the stocks it starts from."""
     levels, budget = _levels_to_buy(params)
-    return allocation_rows([item.unit_cost for item in params.items], levels, budget)
+    return allocation_rows([item.unit_price for item in params.items], levels, budget)
 
 
 def _levels_to_buy(params: Params) -> tuple[list[int], float]:
@@ -692,7 +701,7 @@ CONFIDENCE_WORK = 1.0
 # a 50-digit logarithm takes 4 to 80 microseconds, by its argument
 DECIMAL_LOG_WORK = 30.0
 ITEM_WORK = 2000.0
-# each period of the flying program, once: its running total of hours
+# each period of the operating program, once: its running total of hours
 PERIOD_WORK = 2.0
 # a step of the shopping list, and each item's benefit within it per D; where
 # any item is in decimal, the step's decimal logarithm and exp, and its decimal
@@ -746,13 +755,13 @@ def work(params: Params, *, raised_precision: bool = False) -> float:
     raised_precision=raised_precision)` takes, known without running it.
     Each item (of items that share a table, the first) tabulates a base table for every depot stock 0..s^max, of
     s^max - s_0 + NAC x QPA + 1 rows, tries every split of every total, and
-    holds NAC + 1 confidences per total; the flying program's running
+    holds NAC + 1 confidences per total; the operating program's running
     totals of hours are built once, over every period, and each item's
     pipeline means looked up in them; each step of the list forms every
     item's benefit over NAC + 1 values of D (and, at raised
     precision, the logarithms' decimal sums), for at most Model 2's
     `allocation_steps` steps."""
-    hours = ProgramHours(params.flying_program)
+    hours = ProgramHours(params.operating_program)
     distinct = {}
     for item in params.items:
         means = pipeline_means(item, hours, params.evaluation_day)
@@ -761,12 +770,12 @@ def work(params: Params, *, raised_precision: bool = False) -> float:
     items += (len(params.items) - len(distinct)) * ITEM_WORK
     levels, budget = _levels_to_buy(params)
     levels = [as_work(level) for level in levels]
-    steps = min(allocation_steps([item.unit_cost for item in params.items], levels, budget), sum(levels) + 1)
+    steps = min(allocation_steps([item.unit_price for item in params.items], levels, budget), sum(levels) + 1)
     benefits = len(params.items) * (as_work(params.number_of_systems) + 1)
     per_step = STEP_WORK + BENEFIT_WORK * benefits
     if raised_precision:
         per_step += DECIMAL_STEP_WORK + DECIMAL_BENEFIT_WORK * benefits
-    periods = len(params.flying_program) * PERIOD_WORK
+    periods = len(params.operating_program) * PERIOD_WORK
     return finite_or_inf(RUN_WORK + periods + items + steps * per_step)
 
 
@@ -797,7 +806,7 @@ def _item_checks(params: Params, item: LRUItem, means: dict[str, float], *, rais
         item.item_name,
         f"At the end of day {day} the item has on average {means['base_repair']:g} units in base repair, "
         f"{means['order_and_ship']:g} in order and ship, and {means['depot_repair']:g} in depot repair on day "
-        f"{day - item.order_and_ship_time}, from the flying hours of the days each pipeline reaches back to.",
+        f"{day - item.order_and_ship_time}, from the operating hours of the days each pipeline reaches back to.",
         "These are the means (and variances) its base and depot tables are computed from.",
         "info",
     )
@@ -816,7 +825,7 @@ def _item_checks(params: Params, item: LRUItem, means: dict[str, float], *, rais
             "precompute",
             item.item_name,
             f"The mean number of units in its pipeline with no stock at the depot is {mean:g}. Every stock level's "
-            "shortage probability and expected backorders are computed from their definitions, which double "
+            "backorder probability and expected backorders are computed from their definitions, which double "
             "precision resolves at any mean.",
             "Its tables are computed in double precision.",
             "info",
@@ -846,9 +855,9 @@ CHANGE_ERROR = 10.0
 
 
 def _unresolved_steps(params: Params, table: pd.DataFrame) -> pd.Series:
-    """Per step, whether the best benefit per unit cost is positive but, at
+    """Per step, whether the best benefit per unit price is positive but, at
     raised precision, at most the limit on a benefit (from `CHANGE_ERROR`)
-    over the unit cost of the cheapest item that can still be bought: such
+    over the unit price of the cheapest item that can still be bought: such
     an item's unresolved benefit can outrank a dear one's resolved benefit.
     The limit is chosen from measurements, so a step decided by rounding can
     be missed."""
@@ -858,10 +867,10 @@ def _unresolved_steps(params: Params, table: pd.DataFrame) -> pd.Series:
     resolution = CHANGE_ERROR * float(size) ** 3 * 10.0**-DECIMAL_DIGITS * (systems + 1)
     stock = table[[f"stock_level_{item.item_name}" for item in params.items]].to_numpy()[:-1]
     buyable = stock < np.array([item.max_stock_level for item in params.items])
-    least_cost = np.where(buyable, [item.unit_cost for item in params.items], np.inf).min(axis=1)
+    least_price = np.where(buyable, [item.unit_price for item in params.items], np.inf).min(axis=1)
     scaled = table["scaled_marginal_value"].iloc[1:].astype(float)
     with np.errstate(over="ignore"):
-        return (scaled > 0) & (scaled * least_cost <= resolution)
+        return (scaled > 0) & (scaled * least_price <= resolution)
 
 
 def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = False) -> list[Check]:
@@ -875,7 +884,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
     info check where availability is already within `ROUNDING_FALL` of
     1), at raised precision steps whose best benefit is positive but too
     small for its arithmetic to rank the items by (a warning or an info
-    check, likewise), steps whose best benefit per unit cost is beyond the
+    check, likewise), steps whose best benefit per unit price is beyond the
     largest double (a warning), and steps whose `marginal_value` is too
     small for a double."""
     findings = out_of_range(table, {"expected_backorders": (0.0, None), "availability": (None, 1.0)})
@@ -946,7 +955,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             Check(
                 "postcheck",
                 "all items",
-                f"No item's benefit per unit cost is positive at {int((flat & ~full).sum())} of {len(table) - 1} "
+                f"No item's benefit per unit price is positive at {int((flat & ~full).sum())} of {len(table) - 1} "
                 f"steps where availability is below 1, the first at step {(flat & ~full).idxmax()}.",
                 decision,
                 "warning",
@@ -958,7 +967,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             Check(
                 "postcheck",
                 "all items",
-                f"No item's benefit per unit cost is positive at {int((flat & full).sum())} of {len(table) - 1} "
+                f"No item's benefit per unit price is positive at {int((flat & full).sum())} of {len(table) - 1} "
                 f"steps where availability is already within {ROUNDING_FALL:g} of 1, the first at step "
                 f"{(flat & full).idxmax()}.",
                 "No spare raises availability there by what this arithmetic resolves; which item the list buys "
@@ -981,7 +990,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 Check(
                     "postcheck",
                     "all items",
-                    f"The best benefit per unit cost is positive but too small for {DECIMAL_DIGITS}-digit arithmetic "
+                    f"The best benefit per unit price is positive but too small for {DECIMAL_DIGITS}-digit arithmetic "
                     f"to rank the items by at {int(steps.sum())} of {len(table) - 1} steps where {where}, the first "
                     f"at step {steps.idxmax()}.",
                     "Where more than one item is still below its max_stock_level, rounding in the items' confidences "
@@ -997,11 +1006,11 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             Check(
                 "postcheck",
                 "all items",
-                f"The best benefit per unit cost is beyond the largest double at {int(overflow.sum())} of "
-                f"{len(table) - 1} steps, the first at step {overflow.idxmax()}: a unit cost is that much smaller "
+                f"The best benefit per unit price is beyond the largest double at {int(overflow.sum())} of "
+                f"{len(table) - 1} steps, the first at step {overflow.idxmax()}: a unit price is that much smaller "
                 "than the benefit of its spare.",
                 "Those items' ratios are all infinite there, so the list buys the first of them listed, whichever "
-                "is best. Give unit_cost and cost_cap in a larger unit (thousands, say): every ratio is divided "
+                "is best. Give unit_price and cost_cap in a larger unit (thousands, say): every ratio is divided "
                 "by the same factor, so the ranking is the source's and the ratios are representable.",
                 "warning",
             )
@@ -1050,7 +1059,7 @@ def _depot_variance_checks(params: Params, table: pd.DataFrame, *, raised_precis
             "source's negative binomial's. Raised precision would not remove it: its recursions resolve the "
             "depot's table less well than doubles at deep depot stock."
         )
-    hours = ProgramHours(params.flying_program)
+    hours = ProgramHours(params.operating_program)
     checks = []
     with localcontext(decimal_context()):
         for item in params.items:
@@ -1061,7 +1070,7 @@ def _depot_variance_checks(params: Params, table: pd.DataFrame, *, raised_precis
             vbo = depot["backorder_variance"].astype(float)
             below = (variance_below_mean(vbo, ebo) | (vbo < 0)).to_numpy()
             found = (depot.index.to_numpy() > 0) & np.array(positive) & below
-            under = pd.Series(found[table[f"depot_stock_{item.item_name}"].to_numpy()], index=table.index)
+            under = pd.Series(found[table[depot_stock_column(item.item_name)].to_numpy()], index=table.index)
             if under.any():
                 checks.append(
                     Check(

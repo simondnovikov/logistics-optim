@@ -16,6 +16,33 @@ import pandas as pd
 from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticUndefined
 
+_OPERATING_HOURS = {
+    "utilization_per_system": "operating_hours_per_system",
+    "utilization_time_unit": "operating_hours_time_unit",
+}
+_PRODUCT_VARIANTS = {"subtype_name": "product_variant_name", **_OPERATING_HOURS}
+_OPERATING_PROGRAM = {"flying_hours_per_day": "operating_hours_per_day"}
+# the names that version 0.31.0 replaced, read nowhere: only for the message that refuses one
+RETIRED_SHEETS = {"flying_program": "operating_program", "subtypes": "product_variants"}
+# by sheet, a renamed sheet under both of its names
+RETIRED_COLUMNS: dict[str, dict[str, str]] = {
+    "items": {
+        "unit_cost": "unit_price",
+        **_OPERATING_HOURS,
+        "stock_on_hand": "existing_quantity",
+        "depot_stock_on_hand": "depot_existing_quantity",
+    },
+    "bases": {"unit_cost": "unit_price", **_OPERATING_HOURS},
+    "srus": {"unit_cost": "unit_price", "stock_on_hand": "existing_quantity"},
+    "base_stocks": {"stock_on_hand": "existing_quantity"},
+    "settings": {"depot_unit_cost": "depot_unit_price"},
+    "applications": {"subtype_name": "product_variant_name", "qpa": "quantity_per_system"},
+    "subtypes": _PRODUCT_VARIANTS,
+    "product_variants": _PRODUCT_VARIANTS,
+    "flying_program": _OPERATING_PROGRAM,
+    "operating_program": _OPERATING_PROGRAM,
+}
+
 
 @dataclass(frozen=True)
 class TabularProblem:
@@ -23,8 +50,10 @@ class TabularProblem:
     0-based position in the sheet's frame; `row`/`column` are None when the
     problem concerns the whole row or sheet. `kind` is the Pydantic error
     type (`missing`, `greater_than`, `missing_input_path`, ...), or
-    `unknown_column` / `row_count` / `duplicate_sheet` / `duplicate_column`
-    for the checks made before validation.
+    `unknown_column` / `retired_sheet` / `row_count` / `duplicate_sheet` /
+    `duplicate_column` for the checks made before validation. The message of
+    a retired sheet, and of an unknown column that is a retired one, says
+    the name that replaced it.
 
     `str()` counts data rows from 1; in a spreadsheet with a header row that
     is one less than the row number shown there."""
@@ -96,6 +125,12 @@ def _normalised(frames: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame
         normalised[sheet] = frame.loc[:, ~repeated]
     repeated_sheets = {p.sheet for p in problems if p.column is None}
     return normalised, [p for p in dict.fromkeys(problems) if p.column is None or p.sheet not in repeated_sheets]
+
+
+def _unknown_column(sheet: str, column: str) -> TabularProblem:
+    new = RETIRED_COLUMNS.get(sheet, {}).get(column)
+    message = f"unknown column: {column} is now named {new}" if new else "unknown column"
+    return TabularProblem(sheet, None, column, message, "unknown_column")
 
 
 def _as_text(value: Any) -> str:
@@ -190,7 +225,8 @@ class TabularLayout:
         are ignored; a missing sheet counts as empty; sheet and column names
         are matched ignoring case and surrounding spaces, and two of this
         layout's that then match are a problem: nothing is read from that
-        sheet and the input is not validated. Raises `TabularInputError`
+        sheet and the input is not validated. A sheet of this layout under
+        its retired name is a problem too, not one to ignore. Raises `TabularInputError`
         listing every problem found."""
         frames, duplicates = _normalised(frames)
         problems = self._ambiguities(duplicates)
@@ -199,15 +235,14 @@ class TabularLayout:
         data: dict[str, Any] = {}
         positions: dict[str, list[int]] = {}
         validate = not problems
+        problems += self._retired_sheets(frames)
 
         for sheet, (model, columns) in self._sheet_models().items():
             if sheet in repeated_sheets:
                 continue
             frame = frames.get(sheet, pd.DataFrame())
             problems += [
-                TabularProblem(sheet, None, str(column), "unknown column", "unknown_column")
-                for column in frame.columns
-                if column not in columns
+                _unknown_column(sheet, column) for column in frame.columns if column not in columns
             ]
             if sheet in ambiguous:
                 continue
@@ -231,6 +266,18 @@ class TabularLayout:
         if problems:
             raise TabularInputError(problems)
         return raw
+
+    def _retired_sheets(self, frames: dict[str, pd.DataFrame]) -> list[TabularProblem]:
+        """This layout's sheets given under a retired name, with the
+        retired columns on them."""
+        problems = []
+        for sheet, new in RETIRED_SHEETS.items():
+            if sheet in frames and new in self._sheet_models():
+                problems.append(
+                    TabularProblem(sheet, None, None, f"unknown sheet: {sheet} is now named {new}", "retired_sheet")
+                )
+                problems += [_unknown_column(sheet, c) for c in frames[sheet].columns if c in RETIRED_COLUMNS[sheet]]
+        return problems
 
     def _ambiguities(self, duplicates: list[TabularProblem]) -> list[TabularProblem]:
         """The repeated names that are ones this layout reads."""
@@ -313,7 +360,7 @@ class TabularLayout:
 def _worth_offering(still_needed: list[tuple[str, ...]]) -> tuple[tuple[str, ...], ...]:
     """The ways to complete an input path, without those that hold all of
     another way (that way alone completes a path) and without repeats (two
-    paths may need the same columns, e.g. a utilization)."""
+    paths may need the same columns, e.g. the operating hours)."""
     offered: list[tuple[str, ...]] = []
     for needed in still_needed:
         if any(set(fewer) < set(needed) for fewer in still_needed):

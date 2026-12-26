@@ -1,9 +1,9 @@
 """Organization-facing input for Model 10, and its resolution into the
 model-ready `DepotMultiBaseMultiLRUInput`.
 
-Five sheets: `items` (one row per LRU: name, cost, repair time, its
+Five sheets: `items` (one row per LRU: name, price, repair time, its
 reliability figures and its stock at the depot), `bases` (one row per base:
-its fleet and how much it flies), `arrivals` (optional: one row per LRU and
+its fleet and its operating hours), `arrivals` (optional: one row per LRU and
 base whose arrival rate is known), `base_stocks` (optional: one row per LRU
 and base that holds spares of it) and `settings` (transport times, cost cap, approximation, fleet
 size). Each time carries its own unit; `resolve()` converts them all via
@@ -55,7 +55,7 @@ from .schema import (
 )
 
 _FLEET = "bases.number_of_systems"
-_UTILIZATION = "bases.utilization_per_system"
+_OPERATING_HOURS = "bases.operating_hours_per_system"
 
 
 class ItemRawInput(BaseModel):
@@ -70,19 +70,19 @@ class ItemRawInput(BaseModel):
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
         "arrival_rate": {
             "direct": ("arrivals.arrival_rate",),
-            "derived": ("mtbr_hours", _UTILIZATION, _FLEET),
+            "derived": ("mtbr_hours", _OPERATING_HOURS, _FLEET),
             "calendar": ("mtbr_calendar_time", _FLEET),
-            "removal_rate": ("removals_per_1000_hours", _UTILIZATION, _FLEET),
+            "removal_rate": ("removals_per_1000_hours", _OPERATING_HOURS, _FLEET),
         }
     }
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare unit, the same at the depot and every base.")
+    unit_price: float = Field(gt=0, description="Price of one spare, the same at the depot and every base.")
     mean_repair_time: float = Field(
         gt=0, description="Expected repair time per unit at the depot workshop, in mean_repair_time_unit."
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
-    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
     mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
@@ -94,10 +94,10 @@ class ItemRawInput(BaseModel):
         ge=0,
         description=(
             "The most spares of this LRU to consider, at the depot and the bases together; if omitted, enough to "
-            "cover its pipelines with a wide margin, on top of its stock on hand."
+            "cover its pipelines with a wide margin, on top of its existing quantity."
         ),
     )
-    depot_stock_on_hand: int = Field(
+    depot_existing_quantity: int = Field(
         default=0,
         ge=0,
         description=(
@@ -115,10 +115,10 @@ class BaseRawInput(BaseModel):
 
     base_name: str = Field(description="Label for this base, used in output tables and plots.")
     number_of_systems: int | None = Field(default=None, gt=0, description="Systems operating from this base.")
-    utilization_per_system: float | None = Field(
-        default=None, gt=0, description="Operating/flight hours per system per utilization_time_unit."
+    operating_hours_per_system: float | None = Field(
+        default=None, gt=0, description="Operating hours per system per operating_hours_time_unit."
     )
-    utilization_time_unit: TimeUnit = Field(default="day", description="Time unit of utilization_per_system.")
+    operating_hours_time_unit: TimeUnit = Field(default="day", description="Time unit of operating_hours_per_system.")
 
 
 class ArrivalRawInput(BaseModel):
@@ -147,7 +147,7 @@ class BaseStockRawInput(BaseModel):
 
     item_name: str = Field(description="The LRU, as on the items sheet.")
     base_name: str = Field(description="The base, as on the bases sheet.")
-    stock_on_hand: int = Field(
+    existing_quantity: int = Field(
         default=0,
         ge=0,
         description=(
@@ -168,9 +168,9 @@ def arrival_rate_at(item: ItemRawInput, base: BaseRawInput, arrivals: Arrivals, 
     for row in (item, base, arrivals.get(base.base_name)):
         if row is not None:
             columns |= row.model_dump(include=set(ARRIVAL_RATE_FIELDS))
-    # its repair time and cost are placeholders, not used
+    # its repair time and price are placeholders, not used
     model_1 = SingleBaseSingleLRURawInput(
-        **columns, mean_repair_time=1.0, unit_cost=1.0, item_name=f"{item.item_name} at {base.base_name}"
+        **columns, mean_repair_time=1.0, unit_price=1.0, item_name=f"{item.item_name} at {base.base_name}"
     )
     return arrival_rate_from_path(model_1, path)
 
@@ -200,7 +200,7 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
         default=None,
         gt=0,
         description=(
-            "C^max, for what is bought; if omitted, the cost of buying every LRU from its stock on hand up to its "
+            "C^max, for what is bought; if omitted, the cost of buying every LRU from its existing quantity up to its "
             "max_stock_level."
         ),
     )
@@ -261,7 +261,7 @@ class DepotMultiBaseMultiLRURawInput(BaseModel):
         for i, item in enumerate(self.items):
             if item.max_stock_level is None:
                 continue
-            held = item.depot_stock_on_hand + sum(at_bases[item.item_name].values())
+            held = item.depot_existing_quantity + sum(at_bases[item.item_name].values())
             message = above_horizon(item.item_name, held, item.max_stock_level)
             if message:
                 errors.append(input_error("stock_above_horizon", ("items", i), message, item))
@@ -303,11 +303,11 @@ def arrivals_by_item(raw: LRUSheets) -> dict[str, Arrivals]:
 
 
 def base_stocks_by_item(raw: LRUSheets) -> dict[str, dict[str, int]]:
-    """Each LRU's stock on hand by base, where the `base_stocks` sheet gives some."""
+    """Each LRU's existing quantity by base, where the `base_stocks` sheet gives some."""
     stocks: dict[str, dict[str, int]] = {item.item_name: {} for item in raw.items}
     for row in raw.base_stocks:
-        if row.stock_on_hand:
-            stocks.setdefault(row.item_name, {})[row.base_name] = row.stock_on_hand
+        if row.existing_quantity:
+            stocks.setdefault(row.item_name, {})[row.base_name] = row.existing_quantity
     return stocks
 
 
@@ -409,9 +409,9 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
     """Derive the model-ready input with every rate and time in days. If
     omitted, an LRU's `max_stock_level` is Model 1's default horizon for its
     whole fleet's pipeline with no stock at the depot (Model 3's default)
-    plus its stock on hand: the horizon is one number for the depot and all
+    plus its existing quantity: the horizon is one number for the depot and all
     bases, and stock at one place is no spare at another. `cost_cap` is the
-    cost of buying every LRU from its stock on hand up to its horizon, and
+    cost of buying every LRU from its existing quantity up to its horizon, and
     `number_of_systems` the bases' added up when each base gives one."""
     to_depot = days(raw.transport_time_base_to_depot, raw.transport_time_base_to_depot_unit)
     to_base = days(raw.transport_time_depot_to_base, raw.transport_time_depot_to_base_unit)
@@ -432,29 +432,29 @@ def resolve(raw: DepotMultiBaseMultiLRURawInput) -> DepotMultiBaseMultiLRUInput:
                 "number once converted to a common time unit"
             )
         at_bases = base_stocks[name]
-        held = item.depot_stock_on_hand + sum(at_bases.values())
+        held = item.depot_existing_quantity + sum(at_bases.values())
         max_stock_level = item.max_stock_level
         if max_stock_level is None:
             max_stock_level = default_max_stock_level(pipeline) + held
-        to_buy.append((name, max_stock_level - held, item.unit_cost))
+        to_buy.append((name, max_stock_level - held, item.unit_price))
         items.append(
             {
                 "item_name": name,
-                "unit_cost": item.unit_cost,
+                "unit_price": item.unit_price,
                 "mean_repair_time": mean_repair_time,
                 "bases": [{"base_name": base_name, "arrival_rate": rate} for base_name, rate in rates.items()],
                 "max_stock_level": max_stock_level,
-                "depot_stock_on_hand": item.depot_stock_on_hand,
+                "depot_existing_quantity": item.depot_existing_quantity,
                 "start_at_pipeline_mean": item.start_at_pipeline_mean,
                 "base_stocks": [
-                    {"base_name": base_name, "stock_on_hand": stock} for base_name, stock in at_bases.items()
+                    {"base_name": base_name, "existing_quantity": stock} for base_name, stock in at_bases.items()
                 ],
             }
         )
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        # at least one unit's cost, for LRUs that start at their horizon
-        cost_cap = default_cost_cap(to_buy) or min(item.unit_cost for item in raw.items)
+        # at least one unit's price, for LRUs that start at their horizon
+        cost_cap = default_cost_cap(to_buy) or min(item.unit_price for item in raw.items)
     number_of_systems = raw.number_of_systems
     if number_of_systems is None and all(base.number_of_systems is not None for base in raw.bases):
         number_of_systems = sum(base.number_of_systems for base in raw.bases)

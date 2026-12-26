@@ -90,7 +90,7 @@ def log_factorial(k: int) -> Decimal:
     return (n + Decimal("0.5")) * n.ln() - n + (2 * pi).ln() / 2 + 1 / (12 * n) - 1 / (360 * n**3) + 1 / (1260 * n**5)
 
 
-def shortage_by_terms(mean: float, s: int) -> float:
+def backorder_by_terms(mean: float, s: int) -> float:
     """P(X > s) summed term by term in 40 digits, from P(X = s + 1) by the ratio mean / k."""
     with localcontext() as context:
         context.prec = 40
@@ -113,7 +113,7 @@ def test_a_large_mean_keeps_its_tail_where_an_incomplete_gamma_function_loses_it
 
     (r,) = poisson_backorder_moments(mean, s, s + 1).r
 
-    assert r == pytest.approx(shortage_by_terms(mean, s), rel=1e-14)
+    assert r == pytest.approx(backorder_by_terms(mean, s), rel=1e-14)
 
 
 @pytest.mark.parametrize("mean", [0.5, 20.0, 3000.0])
@@ -213,7 +213,7 @@ def test_levels_read_counts_every_level_whose_probability_is_evaluated(monkeypat
 
 def model_1(name: str, rate: float, time: float, cost: float, top: int, fleet: int | None = None) -> SingleBaseSingleLRUInput:
     return SingleBaseSingleLRUInput(
-        item_name=name, arrival_rate=rate, mean_repair_time=time, unit_cost=cost, max_stock_level=top,
+        item_name=name, arrival_rate=rate, mean_repair_time=time, unit_price=cost, max_stock_level=top,
         number_of_systems=fleet,
     )
 
@@ -257,7 +257,7 @@ def test_tables_work_counts_each_pipeline_once_and_the_copies():
 
 
 @pytest.mark.parametrize("mean", [1e-12, 1e-9, 1e-6, 1e-3, 0.7])
-def test_a_mean_below_one_keeps_the_shortage_probability_of_no_stock(mean):
+def test_a_mean_below_one_keeps_the_backorder_probability_of_no_stock(mean):
     # 1 - P(X <= 0) would cancel: every row of such a mean is summed from the right
     with localcontext() as context:
         context.prec = 50

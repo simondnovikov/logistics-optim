@@ -45,41 +45,41 @@ def check_unique(names: list[str], column: str, rows: str) -> None:
         raise ValueError(f"{column} must be unique across {rows}")
 
 
-def above_horizon(item_name: str, stock_on_hand: int, max_stock_level: int) -> str | None:
-    """Why the item cannot start at `stock_on_hand`, None where it can."""
-    if stock_on_hand <= max_stock_level:
+def above_horizon(item_name: str, existing_quantity: int, max_stock_level: int) -> str | None:
+    """Why the item cannot start at `existing_quantity`, None where it can."""
+    if existing_quantity <= max_stock_level:
         return None
     return (
-        f"{item_name}: its stock on hand, {stock_on_hand}, is above its max_stock_level, {max_stock_level}, the most "
-        "to consider of it"
+        f"{item_name}: its existing quantity, {existing_quantity}, is above its max_stock_level, {max_stock_level}, the "
+        "most to consider of it"
     )
 
 
-def check_within_horizon(item_name: str, stock_on_hand: int, max_stock_level: int) -> None:
-    """A final input's `ValueError` when an item's stock on hand is above its `max_stock_level`."""
-    message = above_horizon(item_name, stock_on_hand, max_stock_level)
+def check_within_horizon(item_name: str, existing_quantity: int, max_stock_level: int) -> None:
+    """A final input's `ValueError` when an item's existing quantity is above its `max_stock_level`."""
+    message = above_horizon(item_name, existing_quantity, max_stock_level)
     if message:
         raise ValueError(message)
 
 
-def check_finite_spares(cost_cap: float, unit_costs: Iterable[float]) -> None:
+def check_finite_spares(cost_cap: float, unit_prices: Iterable[float]) -> None:
     """`ValueError` unless `cost_cap` buys a finite number of spares at every price."""
-    if not all(math.isfinite(cost_cap / unit_cost) for unit_cost in unit_costs):
-        raise ValueError("cost_cap / unit_cost is not a finite number")
+    if not all(math.isfinite(cost_cap / unit_price) for unit_price in unit_prices):
+        raise ValueError("cost_cap / unit_price is not a finite number")
 
 
 def default_cost_cap(
     items: Sequence[tuple[str, int, float]], add: Callable[[list[float]], float] = math.fsum
 ) -> float:
-    """The cost of buying each `(item_name, units, unit_cost)`, totalled by
+    """The cost of buying each `(item_name, units, unit_price)`, totalled by
     `add`: a `ValueError` naming the item, or the total, that is not a
     finite double."""
     blank = "cost_cap is left blank, and its default, the cost of buying"
     advice = "give cost_cap, or a lower max_stock_level"
     costs = []
-    for name, units, unit_cost in items:
+    for name, units, unit_price in items:
         try:
-            cost = units * unit_cost
+            cost = units * unit_price
         except OverflowError:
             cost = math.inf
         if not math.isfinite(cost):

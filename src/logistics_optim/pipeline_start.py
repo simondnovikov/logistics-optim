@@ -1,9 +1,9 @@
-"""Starting a table at the mean of each pipeline instead of at the stock on
-hand or none: the raw inputs' `start_at_pipeline_mean`, off by default.
+"""Starting a table at the mean of each pipeline instead of at the existing
+quantity or none: the raw inputs' `start_at_pipeline_mean`, off by default.
 
 With it on for an item, the table starts from a stock, at every place that
 holds the item, of the mean number of units in that place's pipeline,
-rounded down, or of the stock on hand where that is more. The stock added is
+rounded down, or of the existing quantity where that is more. The stock added is
 bought: every row's cumulative cost counts it, and so do the limits on that
 cost. A model says which pipelines its places have (`ItemStart`), and
 computes from the stocks that `starting_stocks` gives.
@@ -26,24 +26,24 @@ FIELD = "start_at_pipeline_mean"
 # the column's description, the same in every model that has it
 START_DESCRIPTION = (
     "TRUE to start from a stock of this item, at every place that holds it, of the mean number of units in that "
-    "place's pipeline, rounded down (or of the stock on hand where that is more). That stock is bought, and solutions "
-    "with less are left out. FALSE to start from the stock on hand, or none."
+    "place's pipeline, rounded down (or of the existing quantity where that is more). That stock is bought, and "
+    "solutions with less are left out. FALSE to start from the existing quantity, or none."
 )
 
 
 @dataclass(frozen=True)
 class ItemStart:
     """One item as `starting_stocks` takes it. `on` is its
-    `start_at_pipeline_mean`; `means`, `unit_costs` and `held` are by place:
-    the mean of the pipeline there, the price of a spare and the stock on
-    hand (none where a place is left out). `max_stock_level` is the most
+    `start_at_pipeline_mean`; `means`, `unit_prices` and `held` are by place:
+    the mean of the pipeline there, the price of a spare and the existing
+    quantity (none where a place is left out). `max_stock_level` is the most
     spares of the item in all, `max_item_cost` the most to buy of it; None
     where the model has no such limit."""
 
     name: str
     on: bool
     means: Mapping[str, float]
-    unit_costs: Mapping[str, float]
+    unit_prices: Mapping[str, float]
     held: Mapping[str, int] = field(default_factory=dict)
     max_stock_level: int | None = None
     max_item_cost: float | None = None
@@ -51,7 +51,7 @@ class ItemStart:
 
 @dataclass(frozen=True)
 class PipelineStart:
-    """Where a table starts: `stocks` by item and place, the stock on hand
+    """Where a table starts: `stocks` by item and place, the existing quantity
     of an item that does not start at its pipelines' means; `costs` by item
     of what is bought for the start, `cost` in all and `spares` how many;
     `on`, the items that do start there; and `beyond`, a finding and a
@@ -68,7 +68,7 @@ class PipelineStart:
 def starting_stocks(items: Sequence[ItemStart], cost_cap: float | None = None) -> PipelineStart:
     """Where the table of these items starts. An item whose start is above
     its `max_stock_level`, or costs more than its `max_item_cost`, starts
-    from its stock on hand instead; where the others' starts together cost
+    from its existing quantity instead; where the others' starts together cost
     `cost_cap` or more, every item does."""
     stocks = {item.name: {place: item.held.get(place, 0) for place in item.means} for item in items}
     costs = dict.fromkeys(stocks, 0.0)
@@ -79,7 +79,7 @@ def starting_stocks(items: Sequence[ItemStart], cost_cap: float | None = None) -
             continue
         start = {place: max(stock, _rounded_down(item.means[place])) for place, stock in stocks[item.name].items()}
         cost = rounded_sum(
-            [float(start[place] - stock) * item.unit_costs[place] for place, stock in stocks[item.name].items()]
+            [float(start[place] - stock) * item.unit_prices[place] for place, stock in stocks[item.name].items()]
         )
         if item.max_stock_level is not None and sum(start.values()) > item.max_stock_level:
             above.append(f"{item.name}'s, {_count(sum(start.values()))}, is above {item.max_stock_level:,}")
@@ -94,7 +94,7 @@ def starting_stocks(items: Sequence[ItemStart], cost_cap: float | None = None) -
                 (
                     f"A starting stock at the pipeline mean is beyond the item's {limit}: {found[0]}"
                     + (f", and so for {len(found) - 1} more." if len(found) > 1 else "."),
-                    f"{which} from the stock on hand, or none, as with {FIELD} FALSE; a higher {limit} makes room.",
+                    f"{which} from the existing quantity, or none, as with {FIELD} FALSE; a higher {limit} makes room.",
                 )
             )
     total = rounded_sum([costs[name] for name in started]) if started else 0.0
@@ -102,7 +102,7 @@ def starting_stocks(items: Sequence[ItemStart], cost_cap: float | None = None) -
         beyond.append(
             (
                 f"The starting stock at the pipeline means costs {total:,.15g} of a cost_cap of {cost_cap:,.15g}.",
-                f"The table starts from the stock on hand, or none, as with {FIELD} FALSE; "
+                f"The table starts from the existing quantity, or none, as with {FIELD} FALSE; "
                 + "a higher cost_cap makes room.",
             )
         )
@@ -113,7 +113,7 @@ def starting_stocks(items: Sequence[ItemStart], cost_cap: float | None = None) -
 
 def no_start(held: Mapping[str, Mapping[str, int]]) -> PipelineStart:
     """What `starting_stocks` gives where every item's option is off, from
-    the stock on hand by item and place: for an estimate that must be quick
+    the existing quantity by item and place: for an estimate that must be quick
     on thousands of items."""
     return PipelineStart(dict(held), dict.fromkeys(held, 0.0), 0.0, 0, (), ())
 
@@ -140,7 +140,7 @@ def start_checks(start: PipelineStart, item: str = "all items") -> list[Check]:
                 item,
                 f"{FIELD} is on" + (f" for {len(start.on)} of {len(start.stocks)} items." if several else "."),
                 f"{'For these items the' if several else 'The'} table starts at the mean number of units in the "
-                "pipeline at each place, rounded down, or at the stock on hand where that is more. "
+                "pipeline at each place, rounded down, or at the existing quantity where that is more. "
                 f"{_count(start.spares)} {'is' if start.spares == 1 else 'are'} bought for the start, for "
                 f"{start.cost:,.15g} in all, which cumulative_cost counts in every row. Solutions with less stock at "
                 "any place are not listed"
@@ -205,6 +205,6 @@ def restart_below_start(
         "all items",
         f"With {FIELD} on, the table's first row already has an availability of {first:.6g}, at or above the target of "
         f"{min(met):.6g}: less stock may meet it.",
-        f"The table is computed again with {FIELD} off, from the stock on hand, or none.",
+        f"The table is computed again with {FIELD} off, from the existing quantity, or none.",
         "warning",
     )

@@ -1,7 +1,7 @@
 """A pipeline's backorder moments from its probabilities, in doubles.
 
 For the number X in a repair pipeline and a stock level s, the source
-defines the shortage probability R(s) = P(X > s), (1.6), and the expected
+defines the backorder probability R(s) = P(X > s), (1.6), and the expected
 backorders EBO(s) = sum_{k > s} (k - s) P(X = k), (1.9); the variance of
 the backorders is VBO(s) = Var[(X - s)+]. Here each row is computed from
 these definitions, not by the recursions (1.7), (1.11) and (1.18) from the

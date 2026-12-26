@@ -14,14 +14,16 @@ from .raw_schema import (
 
 EXAMPLE = DepotMultiBaseMultiLRURawInput(
     items=[
-        ItemRawInput(item_name="hydraulic_pump", unit_cost=8500.0, mean_repair_time=10.0, mtbr_hours=120.0),
-        ItemRawInput(item_name="avionics_module", unit_cost=3000.0, mean_repair_time=5.0, removals_per_1000_hours=5.0),
-        ItemRawInput(item_name="sensor_pod", unit_cost=5000.0, mean_repair_time=1.0, mean_repair_time_unit="week"),
+        ItemRawInput(item_name="hydraulic_pump", unit_price=8500.0, mean_repair_time=10.0, mtbr_hours=120.0),
+        ItemRawInput(item_name="avionics_module", unit_price=3000.0, mean_repair_time=5.0, removals_per_1000_hours=5.0),
+        ItemRawInput(item_name="sensor_pod", unit_price=5000.0, mean_repair_time=1.0, mean_repair_time_unit="week"),
     ],
     bases=[
-        BaseRawInput(base_name="north", number_of_systems=16, utilization_per_system=6.0),
-        BaseRawInput(base_name="south", number_of_systems=12, utilization_per_system=6.0),
-        BaseRawInput(base_name="east", number_of_systems=8, utilization_per_system=42.0, utilization_time_unit="week"),
+        BaseRawInput(base_name="north", number_of_systems=16, operating_hours_per_system=6.0),
+        BaseRawInput(base_name="south", number_of_systems=12, operating_hours_per_system=6.0),
+        BaseRawInput(
+            base_name="east", number_of_systems=8, operating_hours_per_system=42.0, operating_hours_time_unit="week"
+        ),
     ],
     arrivals=[
         ArrivalRawInput(item_name="sensor_pod", base_name="north", arrival_rate=0.5),

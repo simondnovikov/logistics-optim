@@ -12,7 +12,7 @@ from ..single_base_single_lru_multi_sru.schema import SRU
 class Base(_Model3Base):
     """One base: Model 3's, with its own price of a spare LRU."""
 
-    unit_cost: float = Field(gt=0, description="Cost per spare LRU held at this base (c_0j).")
+    unit_price: float = Field(gt=0, description="Price of one spare LRU held at this base (c_0j).")
 
 
 class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
@@ -25,7 +25,7 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
-    depot_unit_cost: float = Field(gt=0, description="Cost per spare LRU held at the depot (c_00).")
+    depot_unit_price: float = Field(gt=0, description="Price of one spare LRU held at the depot (c_00).")
     mean_repair_time: float = Field(
         ge=0,
         description=(
@@ -76,6 +76,10 @@ class DepotMultiBaseSingleLRUMultiSRUInput(BaseModel):
         # the stock_level_<name> columns of the result must differ
         if {base.base_name for base in self.bases} & {sru.sru_name for sru in self.srus}:
             raise ValueError("no SRU may have a base's name")
-        prices = [self.depot_unit_cost, *(base.unit_cost for base in self.bases), *(sru.unit_cost for sru in self.srus)]
+        prices = [
+            self.depot_unit_price,
+            *(base.unit_price for base in self.bases),
+            *(sru.unit_price for sru in self.srus),
+        ]
         check_finite_spares(self.cost_cap, prices)
         return self

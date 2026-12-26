@@ -38,7 +38,7 @@ figures = {name: plot(table) for name, plot in spec.plots.items()}
 The `items` sheet of every model but Model 7 has a column
 `start_at_pipeline_mean`, off when blank. On for an item, the table starts
 from a stock of it, at every place that holds it, of the mean number of units
-in that place's pipeline, rounded down, instead of from the stock on hand or
+in that place's pipeline, rounded down, instead of from the existing quantity or
 none. That stock is bought, and solutions with less are not in the table.
 Where the first row already meets an availability target, less stock may meet
 it too, so a caller looking up targets computes the table again without the
@@ -122,10 +122,10 @@ that starts at the pipelines' means, again as the loops stop early) and 8 to
 leaves out depot stocks that can give no row, its runs are 11 to 14% shorter,
 measured on its example with the bases split into 40 to 160, and the bound is
 as it was). With hundreds to a million
-spares on hand at a place, measured for version 0.29.0, it is within the same
+spares already owned at a place, measured for version 0.29.0, it is within the same
 range for Model 2, about 1.4 to 2 times
 for Model 10 and 2 to 15 times for Model 11 at raised precision, and in
-doubles about 16 to 180 and 26 to 230 times: the rows below the stock on hand
+doubles about 16 to 180 and 26 to 230 times: the rows below the existing quantity
 are counted in full, and most are zeros, far past the pipelines. Measured for
 version 0.26.0, on a machine where a unit took
 about 1 to 1.5 microseconds (so these ratios are about twice what they
@@ -134,7 +134,7 @@ Model 7 (at raised precision without spares, averages of 10 runs for
 version 0.29.0, at 2.5 microseconds a unit: about 0.59 to 0.80 with as many
 base channels as systems, 100 to 400 of each, and about 0.79 to 0.91 at
 1,000 systems with 100 to 150 base channels), about 1.5 to 16 times for
-Model 8 (the most with few slots empty on many subtypes at raised precision)
+Model 8 (the most with few slots empty on many product variants at raised precision)
 and about 2 to 12 times for Model 9.
 It is `inf` for an input too
 large to count in a float, never NaN.
@@ -190,7 +190,7 @@ in the package itself:
   (`poisson_probabilities_beyond`, `decimal_probabilities_beyond`). The
   negative binomial is given by its mean and its excess, the
   variance-to-mean ratio less 1, and an excess of 0 is the Poisson;
-- `logistics_optim.tails` — a pipeline's shortage probability, expected
+- `logistics_optim.tails` — a pipeline's backorder probability, expected
   backorders and their variance at every stock level from their
   definitions, summed from its probabilities, in doubles
   (`poisson_backorder_moments`, `negative_binomial_backorder_moments`,
@@ -374,28 +374,28 @@ steps of an allocation by total expected backorders, not every stock.
   always has the column. It is `1 - expected_backorders / number_of_systems`,
   as in Model 6, and there it is exactly the expected share of systems operating:
   the fleet is finite, so the backorders never exceed the systems.
-- **A `quantity_per_system` above 1** (Models 1 to 7, 10 and 11, on `items`: units of
-  the LRU on each system). Their rate columns give the item's removals as
-  the repair shop receives them, all installed units together, so the
-  quantity enters no rate. Models 1 to 6, 10 and 11 take the units as one pooled item
-  and keep their formulas above, which take every missing unit of an item to
-  hold down a system of its own, so their column is not the share of systems
-  with all their units installed; `precompute` warns
+- **A `quantity_per_system` above 1** (Models 1 to 7, 10 and 11, on `items`:
+  units of the LRU on each system). Their rate columns give the item's removals
+  as the repair shop receives them, all installed units together, so the
+  quantity enters no rate. Models 1 to 6, 10 and 11 take the units as one
+  pooled item and keep their formulas above, which take every missing unit of
+  an item to hold down a system of its own, so their column is not the share of
+  systems with all their units installed; `precompute` warns
   (`logistics_optim.availability.pooled_units_checks`). Model 7 needs no
   warning: a system that is down does not fail, so it is never missing two
-  units, and its column stays exact. Models 8 and 9 read their `mtbr_hours`
-  and `removals_per_1000_hours` (Model 8 also `mtbr_calendar_time`) per
-  installed unit, as their sources define them, so where a part has more
-  than one unit per system (Model 8's `qpa`, Model 9's
-  `quantity_per_system`) the same column means a different rate to them.
+  units, and its column stays exact. Models 8 and 9 read their `mtbr_hours` and
+  `removals_per_1000_hours` (Model 8 also `mtbr_calendar_time`) per installed
+  unit, as their sources define them, so where a part has more than one unit
+  per system (`quantity_per_system` above 1) the same column means a different
+  rate to them.
 - **Model 8** is the Aircraft Availability Model itself: its availability
   is the same product as Model 2's, carried in logarithms
   (`logistics_optim.availability.log_component_availability`,
   of which `log_aircraft_availability` is the case of every item on every
-  system), over subtypes, quantities per aircraft and application shares,
+  system), over product variants, quantities per aircraft and application shares,
   and its shopping list buys by that availability per dollar, so a
   target's basket is the cheapest of the list's steps reaching it. Its
-  fleet is the subtypes' aircraft, always given, so its table always has
+  fleet is the product variants' aircraft, always given, so its table always has
   the column. Where an item's backorders at the stock it starts from exceed its
   installed units, the model is refused rather than given NaN.
 - **Model 9** has several LRUs on every system and, as its source
@@ -441,23 +441,24 @@ one per sheet (no file I/O — read and write the frames however you like):
   which alternative input path it belongs to.
 - `to_frames(raw)` / `from_frames(frames)` — the conversion itself.
 
-A `list` field of the raw input becomes a sheet with one row per element
-(Model 2: `items`; Models 3 and 6: `items`, `bases`; Model 10: `items`,
-`bases`, `arrivals`, `base_stocks`; Model 11: `items`, `bases`, `arrivals`,
-`base_stocks`, `srus`; Model 4: `items`, `srus`;
-Model 5: `items`, `bases`, `srus`; Model 8: `items`, `subtypes`,
-`applications`; Model 9: `items`, `flying_program`); the remaining fields are the columns of
-a single-row sheet (Models 1 and 7: `items`, Models 2 to 6 and 8 to 11: `settings`). A sheet that lists the same
-kind of thing has the same name in every model, so one set of tables can be
-offered to all of them. Blank cells and missing columns fall back to the
-schema defaults; sheet and column names are matched ignoring case and
-surrounding spaces, and two of a model's sheets or columns whose names then
-match are rejected, not chosen between; a text column such as `item_name` accepts a cell typed as
-a number. `from_frames` raises `TabularInputError`, whose `problems` name the
-sheet, row, column and kind of everything it rejected, including columns it
-does not recognise. `row` is the 0-based position in the frame, and
-`str(problem)` counts rows from 1 — in a spreadsheet with a header row, add
-one more to get the row number shown there.
+A `list` field of the raw input becomes a sheet with one row per element (Model
+2: `items`; Models 3 and 6: `items`, `bases`; Model 10: `items`, `bases`,
+`arrivals`, `base_stocks`; Model 11: `items`, `bases`, `arrivals`,
+`base_stocks`, `srus`; Model 4: `items`, `srus`; Model 5: `items`, `bases`,
+`srus`; Model 8: `items`, `product_variants`, `applications`; Model 9: `items`,
+`operating_program`); the remaining fields are the columns of a single-row
+sheet (Models 1 and 7: `items`, Models 2 to 6 and 8 to 11: `settings`). A sheet
+that lists the same kind of thing has the same name in every model, so one set
+of tables can be offered to all of them. Blank cells and missing columns fall
+back to the schema defaults; sheet and column names are matched ignoring case
+and surrounding spaces, and two of a model's sheets or columns whose names then
+match are rejected, not chosen between; a text column such as `item_name`
+accepts a cell typed as a number. `from_frames` raises `TabularInputError`,
+whose `problems` name the sheet, row, column and kind of everything it
+rejected, including columns it does not recognise, and the new name of a sheet
+or column that was renamed (below, "Versioning"). `row` is the 0-based
+position in the frame, and `str(problem)` counts rows from 1 — in a spreadsheet
+with a header row, add one more to get the row number shown there.
 
 Where a quantity can be supplied in more than one way, the raw input class
 lists the ways in `INPUT_PATHS` and validates with
@@ -492,7 +493,7 @@ does not read: a model that `check_eligibility` says can run is one whose
 reads.
 
 Each `missing` entry names what is absent and every alternative way to supply
-it: for an arrival rate with only a utilization given, `alternatives` is
+it: for an arrival rate with only the operating hours given, `alternatives` is
 `(("arrival_rate",), ("mtbr_hours", "number_of_systems"), ("mtbr_calendar_time",
 "number_of_systems"), ("removals_per_1000_hours", "number_of_systems"))` —
 add the columns of any one of them. A way that contains all the columns
@@ -502,12 +503,43 @@ of another is not offered, since the shorter one alone completes a path.
 
 Releases are git tags `vX.Y.Z` on `main`, matching `version` in
 `pyproject.toml`. The minor version goes up when a model or public function is
-added, the patch version for fixes. The package is not on PyPI; install a
+added or a name changes, the patch version for fixes. The package is not on PyPI; install a
 tagged version straight from git:
 
 ```bash
 uv add "logistics-optim @ git+https://github.com/simondnovikov/logistics-optim@<tag>"
 ```
+
+**Version 0.31.0 renamed** these sheets and columns, and the fields, functions
+and variables called after them. No value changed.
+
+| Where | Old name | New name |
+|---|---|---|
+| `items`, `srus`, `bases`; results | `unit_cost` | `unit_price` |
+| `settings` | `depot_unit_cost` | `depot_unit_price` |
+| `items`, `bases`, `product_variants` | `utilization_per_system` | `operating_hours_per_system` |
+| `items`, `bases`, `product_variants` | `utilization_time_unit` | `operating_hours_time_unit` |
+| the sheet | `flying_program` | `operating_program` |
+| `operating_program` | `flying_hours_per_day` | `operating_hours_per_day` |
+| the sheet | `subtypes` | `product_variants` |
+| `product_variants`, `applications` | `subtype_name` | `product_variant_name` |
+| `applications` | `qpa` | `quantity_per_system` |
+| `items`, `srus`, `base_stocks` | `stock_on_hand` | `existing_quantity` |
+| `items` | `depot_stock_on_hand` | `depot_existing_quantity` |
+| results | `shortage_prob` | `backorder_prob` |
+| results | `no_shortage_prob` | `no_backorder_prob` |
+| Model 9's results | `depot_stock_<item>` | `stock_level_<item>_depot` |
+
+In Python, `Subtype`, `FlyingPeriod` and their raw inputs are `ProductVariant`
+and `OperatingPeriod`, `flying_hours()` is `operating_hours()`, and
+`failures_per_flying_hour`, `demand_per_flying_hour` and `per_flying_hour()` end
+in `operating_hour`.
+
+A workbook with an old name is refused, by `from_frames` and `read_frames`, and
+the message says the new one: an old column is an `unknown_column`, an old sheet
+of the model a `retired_sheet`. A raw or final input built in Python is not
+checked for them: it ignores an old keyword, as it does any unknown one, and a
+field with a default then has its default.
 
 ## Development
 

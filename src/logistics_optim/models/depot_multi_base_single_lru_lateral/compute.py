@@ -209,7 +209,7 @@ def pooled_table(params: DepotMultiBaseSingleLRULateralInput, *, raised_precisio
     pooled = SingleBaseSingleLRUInput(
         arrival_rate=model_3.depot_arrival_rate(params.as_model_3()),
         mean_repair_time=depot_repair_time(params) + order_and_ship_time(params),
-        unit_cost=params.unit_cost,
+        unit_price=params.unit_price,
         max_stock_level=max_total_stock(params),
         item_name=POOLED,
     )
@@ -262,7 +262,7 @@ def split_expected_backorders(
     """For one given split of the stock (as the source's tables give it),
     the two bounds, F and the expected backorders under lateral supply."""
     total = depot_stock + sum(base_stocks.values())
-    fitted = params.model_copy(update={"cost_cap": params.unit_cost * total})
+    fitted = params.model_copy(update={"cost_cap": params.unit_price * total})
     check_computable(fitted)
     model = fitted.as_model_3()
     depot = model_3.depot_table(model)
@@ -432,7 +432,7 @@ def postcheck(
             )
     empty = model_3.empty_findings(model, table)
     started = bool(pipeline_start(params).on)
-    checks = rounding_checks(findings, table, in_decimal=raised_precision, empty=empty, stock_on_hand=started)
+    checks = rounding_checks(findings, table, in_decimal=raised_precision, empty=empty, existing_quantity=started)
     checks += below_zero_checks(table, "all")
     upper = table["expected_backorders_without_laterals"].astype(float)
     lower = table["expected_backorders_pooled"].astype(float)

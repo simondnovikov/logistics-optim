@@ -23,7 +23,7 @@ from .checks import Check
 # Decimal digits a recursion is run in at raised precision.
 DECIMAL_DIGITS = 50
 
-# The recursions of the decimal path subtract a shortage probability, at
+# The recursions of the decimal path subtract a backorder probability, at
 # most 1, from expected backorders of about the pipeline's mean, which
 # `DECIMAL_DIGITS` digits resolve up to 10^(DECIMAL_DIGITS - 1). The double
 # path sums its rows from the definitions and subtracts nothing that large.
@@ -61,7 +61,7 @@ def check_pipelines_computable(means: Mapping[str, float], *, raised_precision: 
             raise ValueError(
                 # every digit a double has, so that a mean just above the limit does not print as it
                 f"{name}: the mean number of units in its pipeline, {mean!r}, is above "
-                f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
+                f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a backorder "
                 "probability of 1 from expected backorders of that size; compute it without raised precision"
             )
 
@@ -71,12 +71,12 @@ def pipeline_precision_checks(
     *,
     raised_precision: bool,
     computed: str,
-    stock_on_hand: bool = False,
+    existing_quantity: bool = False,
     started: bool = False,
 ) -> list[Check]:
     """The precompute's record of the arithmetic, one `info` check.
     `computed` names what is computed in decimals at raised precision;
-    `stock_on_hand` says that the table starts from some, so that the
+    `existing_quantity` says that the table starts from some, so that the
     pipelines may never be as long as `means` has them, with no stock;
     `started` the same of a table that starts at some pipelines' means."""
     if raised_precision:
@@ -91,14 +91,16 @@ def pipeline_precision_checks(
             )
         ]
     largest = max(means, key=means.get)
-    without = ", were there no stock anywhere," if started else ", were nothing on hand," if stock_on_hand else ""
+    without = (
+        ", were there no stock anywhere," if started else ", were none already owned," if existing_quantity else ""
+    )
     return [
         Check(
             "precompute",
             "all",
             f"The largest mean number of units in a pipeline{without} is "
             f"{means[largest]:g}, {largest}'s. Every stock level's "
-            "shortage probability and expected backorders are computed from their definitions, which double "
+            "backorder probability and expected backorders are computed from their definitions, which double "
             "precision resolves at any mean.",
             "The computation is run in double precision.",
             "info",
@@ -112,7 +114,7 @@ def rounding_checks(
     *,
     in_decimal: bool,
     empty: list[str] | None = None,
-    stock_on_hand: bool = False,
+    existing_quantity: bool = False,
 ) -> list[Check]:
     """The postcheck's `findings` on an efficient-curve `table` as `warning`s
     of rounding residue, suggesting raised precision when the table was
@@ -120,7 +122,7 @@ def rounding_checks(
     which pipelines were taken as empty although they hold something: in
     doubles a mean below the smallest double, recorded as `info`, and in
     decimals one whose recursion lost it, a finding like the others.
-    `stock_on_hand` says that the table starts from some, on hand or bought
+    `existing_quantity` says that the table starts from some, already owned or bought
     for the start, which a lower cost_cap leaves where it is."""
     empty = empty or []
     if in_decimal:
@@ -142,7 +144,7 @@ def rounding_checks(
         decision = (
             f"These rows lie below what the recursions resolve even in {DECIMAL_DIGITS}-digit arithmetic. Computed "
             "without raised precision, every stock level's values are summed from their definitions, which resolve "
-            f"them; or read their values as zero{'' if stock_on_hand else ', or lower cost_cap'}."
+            f"them; or read their values as zero{'' if existing_quantity else ', or lower cost_cap'}."
         )
     else:
         decision = (

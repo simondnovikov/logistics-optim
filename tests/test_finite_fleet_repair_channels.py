@@ -48,7 +48,7 @@ def symmetric(systems: int, **update) -> FiniteFleetRepairChannelsInput:
         "share_base_repair_to_depot": 0.5,
         "base_mean_repair_time": 0.2,
         "depot_mean_repair_time": 0.2,
-        "unit_cost": 20.0,
+        "unit_price": 20.0,
         "base_channel_cost": 8.0,
         "depot_channel_cost": 10.0,
         "max_stock_level": 2 * systems,
@@ -66,7 +66,7 @@ def small(**update) -> FiniteFleetRepairChannelsInput:
         "share_base_repair_to_depot": 0.25,
         "base_mean_repair_time": 0.8,
         "depot_mean_repair_time": 1.9,
-        "unit_cost": 5.0,
+        "unit_price": 5.0,
         "base_channel_cost": 2.0,
         "depot_channel_cost": 3.0,
         "max_stock_level": 3,
@@ -548,7 +548,7 @@ def test_resolve_converts_every_time_to_days_and_derives_the_failure_rate():
         base_mean_repair_time_unit="hour",
         depot_mean_repair_time=2.0,
         depot_mean_repair_time_unit="week",
-        unit_cost=1.0,
+        unit_price=1.0,
         base_channel_cost=2.0,
         depot_channel_cost=3.0,
         max_stock_level=7,
@@ -587,7 +587,7 @@ def test_a_workshop_no_lru_reaches_defaults_to_one_channel():
 
 
 def test_a_channel_default_is_capped_at_the_most_lrus_in_repair():
-    raw = EXAMPLE.model_copy(update={"max_stock_level": 0, "number_of_systems": 2, "utilization_per_system": 36.0})
+    raw = EXAMPLE.model_copy(update={"max_stock_level": 0, "number_of_systems": 2, "operating_hours_per_system": 36.0})
 
     params = resolve(raw)
 
@@ -605,7 +605,7 @@ def huge_load(**update) -> FiniteFleetRepairChannelsRawInput:
         "share_base_repair_to_depot": 0.2,
         "base_mean_repair_time": 1e200,
         "depot_mean_repair_time": 2.0,
-        "unit_cost": 1.0,
+        "unit_price": 1.0,
         "base_channel_cost": 1.0,
         "depot_channel_cost": 1.0,
     }
@@ -666,8 +666,8 @@ def test_a_rate_or_time_out_of_range_in_days_is_refused_naming_it(update, name, 
             "mtbr_calendar_time, number_of_systems \\(the calendar path\\)",
         ),
         (
-            {"arrival_rate": None, "utilization_per_system": 1e308, "mtbr_hours": 1e-300},
-            "utilization_per_system, mtbr_hours, number_of_systems \\(the derived path\\)",
+            {"arrival_rate": None, "operating_hours_per_system": 1e308, "mtbr_hours": 1e-300},
+            "operating_hours_per_system, mtbr_hours, number_of_systems \\(the derived path\\)",
         ),
     ],
 )

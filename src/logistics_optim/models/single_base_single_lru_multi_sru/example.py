@@ -12,25 +12,25 @@ EXAMPLE = SingleBaseSingleLRUMultiSRURawInput(
     items=[
         ItemRawInput(
             item_name="engine",
-            unit_cost=60000.0,
+            unit_price=60000.0,
             mean_repair_time=5.0,
             number_of_systems=24,
-            utilization_per_system=4.0,
+            operating_hours_per_system=4.0,
             mtbr_hours=100.0,
         )
     ],
     srus=[
-        SRURawInput(sru_name="compressor", unit_cost=12000.0, mean_repair_time=20.0, share_of_lru_failures=0.5),
+        SRURawInput(sru_name="compressor", unit_price=12000.0, mean_repair_time=20.0, share_of_lru_failures=0.5),
         SRURawInput(
             sru_name="turbine",
-            unit_cost=15000.0,
+            unit_price=15000.0,
             mean_repair_time=600.0,
             mean_repair_time_unit="hour",
             share_of_lru_failures=0.3,
         ),
         SRURawInput(
             sru_name="fuel_control",
-            unit_cost=4000.0,
+            unit_price=4000.0,
             mean_repair_time=15.0,
             arrival_rate=1.344,
             arrival_rate_time_unit="week",

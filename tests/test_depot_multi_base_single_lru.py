@@ -67,15 +67,15 @@ def negative_binomial_pmf(mean: float, ratio: float, k: int) -> float:
 def tail_moments(pmf, s: int, terms: int = 400) -> tuple[float, float, float]:
     """P(X > s), E[(X - s)+] and Var[(X - s)+], summed term by term."""
     ks = range(s + 1, s + terms)
-    shortage = sum(pmf(k) for k in ks)
+    backorder = sum(pmf(k) for k in ks)
     ebo = sum((k - s) * pmf(k) for k in ks)
     second = sum((k - s) ** 2 * pmf(k) for k in ks)
-    return shortage, ebo, second - ebo**2
+    return backorder, ebo, second - ebo**2
 
 
 def small(approximation: str = "vari-metric", cost_cap: float = 7.0) -> DepotMultiBaseSingleLRUInput:
     return DepotMultiBaseSingleLRUInput(
-        unit_cost=1.0,
+        unit_price=1.0,
         mean_repair_time=3.0,
         transport_time_base_to_depot=1.0,
         transport_time_depot_to_base=1.0,
@@ -158,22 +158,22 @@ def test_negative_binomial_table_matches_its_pmf_summed_directly(mean, ratio):
 
     for s in table.index:
         pmf = negative_binomial_pmf(mean, ratio, s)
-        shortage, ebo, _ = tail_moments(lambda k: negative_binomial_pmf(mean, ratio, k), s)
+        backorder, ebo, _ = tail_moments(lambda k: negative_binomial_pmf(mean, ratio, k), s)
         assert table.loc[s, "p"] == pytest.approx(pmf, rel=1e-10, abs=1e-300)
         # the recursion's subtractions leave an absolute residue near 1e-14
-        assert table.loc[s, "shortage_prob"] == pytest.approx(shortage, rel=1e-8, abs=1e-13)
+        assert table.loc[s, "backorder_prob"] == pytest.approx(backorder, rel=1e-8, abs=1e-13)
         assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-8, abs=1e-13)
     assert table["cumulative_cost"].tolist() == [10.0 * s for s in table.index]
 
 
 def test_negative_binomial_table_tends_to_poisson_as_the_ratio_tends_to_one():
     poisson = backorder_table(
-        SingleBaseSingleLRUInput(arrival_rate=4.0, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=20)
+        SingleBaseSingleLRUInput(arrival_rate=4.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=20)
     )
     near = negative_binomial_table("x", 4.0, 1e-9, 1.0, 20)
 
     # each table's double recursions leave a residue of about 1e-15 in its last rows
-    for column in ("p", "shortage_prob", "expected_backorders"):
+    for column in ("p", "backorder_prob", "expected_backorders"):
         assert near[column].tolist() == pytest.approx(poisson[column].tolist(), rel=1e-6, abs=4e-15)
 
 
@@ -194,7 +194,7 @@ def test_a_depot_variance_not_above_its_mean_takes_the_poisson_limit():
             SingleBaseSingleLRUInput(
                 arrival_rate=base.arrival_rate,
                 mean_repair_time=1.0 + 0.4 / 0.8,
-                unit_cost=1.0,
+                unit_price=1.0,
                 max_stock_level=5,
                 item_name=base.base_name,
             )
@@ -208,7 +208,7 @@ def test_each_row_is_the_sum_of_its_bases_expected_backorders(approximation):
     for restricted in restricted_curves(params):
         depot_stock = int(restricted["stock_level_depot"].iloc[0])
         for total, row in restricted.iterrows():
-            assert row["cumulative_cost"] == total * params.unit_cost
+            assert row["cumulative_cost"] == total * params.unit_price
             assert sum(row[f"stock_level_{b.base_name}"] for b in params.bases) == total - depot_stock
             direct = sum(
                 direct_base_ebo(params, depot_stock, b, row[f"stock_level_{b.base_name}"]) for b in params.bases
@@ -676,9 +676,9 @@ def test_postcheck_flags_a_total_that_goes_up():
     assert check.finding == "expected_backorders goes up at 1 of 7 total stock levels, the first at 4."
 
 
-@pytest.mark.parametrize(("cost_cap", "unit_cost", "total"), [(0.3, 0.1, 3), (3.3, 1.1, 3), (0.75, 0.25, 3), (0.7, 0.25, 2), (0.2999, 0.1, 2), (5.0, 7.0, 0), (7.0, 1.0, 7)])
-def test_max_total_stock_is_the_most_spares_the_cost_cap_pays_for(cost_cap, unit_cost, total):
-    params = small(cost_cap=cost_cap).model_copy(update={"unit_cost": unit_cost})
+@pytest.mark.parametrize(("cost_cap", "unit_price", "total"), [(0.3, 0.1, 3), (3.3, 1.1, 3), (0.75, 0.25, 3), (0.7, 0.25, 2), (0.2999, 0.1, 2), (5.0, 7.0, 0), (7.0, 1.0, 7)])
+def test_max_total_stock_is_the_most_spares_the_cost_cap_pays_for(cost_cap, unit_price, total):
+    params = small(cost_cap=cost_cap).model_copy(update={"unit_price": unit_price})
 
     assert max_total_stock(params) == total
     assert table_rows(params) == total + 1
@@ -687,7 +687,7 @@ def test_max_total_stock_is_the_most_spares_the_cost_cap_pays_for(cost_cap, unit
 
 @pytest.mark.parametrize(("cost_cap", "total"), [(2e9 - 0.5, 1_999_999_999), (3e9 - 2.5, 2_999_999_997)])
 def test_the_cost_cap_tolerance_is_in_spares_not_a_share_of_the_cap(cost_cap, total):
-    params = small(cost_cap=cost_cap).model_copy(update={"unit_cost": 1.0})
+    params = small(cost_cap=cost_cap).model_copy(update={"unit_price": 1.0})
 
     assert max_total_stock(params) == total
 
@@ -717,7 +717,7 @@ def test_a_base_pipeline_with_no_depot_backorders_is_empty():
 
     for table in tables.values():
         assert table["p"].tolist() == [1.0] + [0.0] * 4
-        assert (table["expected_backorders"] == 0).all() and (table["shortage_prob"] == 0).all()
+        assert (table["expected_backorders"] == 0).all() and (table["backorder_prob"] == 0).all()
 
 
 def test_postcheck_records_pipelines_below_the_smallest_double_and_flags_those_the_decimals_lost():
@@ -815,10 +815,10 @@ def test_work_of_a_few_spares_far_below_a_large_pipeline_is_the_tables_rows():
 
 def raw(**settings) -> DepotMultiBaseSingleLRURawInput:
     return DepotMultiBaseSingleLRURawInput(
-        items=[ItemRawInput(item_name="pump", unit_cost=100.0, mean_repair_time=240.0, mean_repair_time_unit="hour")],
+        items=[ItemRawInput(item_name="pump", unit_price=100.0, mean_repair_time=240.0, mean_repair_time_unit="hour")],
         bases=[
             BaseRawInput(base_name="north", arrival_rate=7.0, arrival_rate_time_unit="week"),
-            BaseRawInput(base_name="south", number_of_systems=10, utilization_per_system=6.0, mtbr_hours=120.0),
+            BaseRawInput(base_name="south", number_of_systems=10, operating_hours_per_system=6.0, mtbr_hours=120.0),
         ],
         **{"transport_time_base_to_depot": 1.0, "transport_time_depot_to_base": 36.0}
         | {"transport_time_depot_to_base_unit": "hour"}
@@ -871,7 +871,7 @@ def test_base_names_must_differ_and_not_be_the_depots(names, kind):
 def test_a_base_rate_that_rounds_to_zero_is_refused_at_the_base():
     given = raw()
     given.bases[1] = BaseRawInput(
-        base_name="south", number_of_systems=10, utilization_per_system=1e-300, mtbr_hours=1e308
+        base_name="south", number_of_systems=10, operating_hours_per_system=1e-300, mtbr_hours=1e308
     )
 
     with pytest.raises(ValidationError) as caught:
@@ -901,7 +901,7 @@ LEAST = {"depot": 2, "a": 3, "c": 1}
 
 def three_bases(approximation: str = "vari-metric", **update) -> DepotMultiBaseSingleLRUInput:
     params = small(approximation, cost_cap=5.0)
-    return params.model_copy(update={"unit_cost": 2.0, "cost_cap": 10.0, "bases": [*params.bases, Base(base_name="c", arrival_rate=0.5)]} | update)
+    return params.model_copy(update={"unit_price": 2.0, "cost_cap": 10.0, "bases": [*params.bases, Base(base_name="c", arrival_rate=0.5)]} | update)
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
@@ -1015,7 +1015,7 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUI
     spares = rng.randint(1, 4) if kind == "a few spares" else rng.randint(15, 70)
     params = DepotMultiBaseSingleLRUInput(
         item_name="pump",
-        unit_cost=rng.choice([0.1, 7.0, 8500.0]),
+        unit_price=rng.choice([0.1, 7.0, 8500.0]),
         mean_repair_time=rng.uniform(0.5, 10),
         transport_time_base_to_depot=rng.choice([0.0, 2.0]),
         transport_time_depot_to_base=0.0 if kind == "no transport" else rng.choice([0.01, 1.0, rng.uniform(0.1, 8)]),
@@ -1028,7 +1028,7 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUI
         start = compute.pipeline_start(params.model_copy(update={"cost_cap": 1e9}))
         spares += sum(start.stocks["pump"].values())
     least = {name: rng.randint(0, 9) for name in ["depot", *(base.base_name for base in params.bases)]}
-    return params.model_copy(update={"cost_cap": params.unit_cost * spares}), least if kind == "least stocks" else None
+    return params.model_copy(update={"cost_cap": params.unit_price * spares}), least if kind == "least stocks" else None
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1054,7 +1054,7 @@ def test_the_loop_over_depot_stocks_stops_early_on_the_example_and_never_far_bel
     short = example.model_copy(
         update={
             "bases": [base.model_copy(update={"arrival_rate": 100 * base.arrival_rate}) for base in example.bases],
-            "cost_cap": 40 * example.unit_cost,
+            "cost_cap": 40 * example.unit_price,
         }
     )
     curves = counted(monkeypatch, "_fixed_depot_curve")

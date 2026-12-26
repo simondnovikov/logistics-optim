@@ -1,6 +1,6 @@
 """Time-unit conversion for raw (organization-facing) schema resolution.
 
-Organizations report rates and durations in whatever unit they track (flight
+Organizations report rates and durations in whatever unit they track (operating
 hours, days, months, ...). Each model's `raw_schema.resolve()` uses these
 helpers to normalize everything to a common time unit before computing the
 model-ready inputs.

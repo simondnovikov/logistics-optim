@@ -24,7 +24,7 @@ class FiniteFleetRepairChannelsInput(BaseModel):
     )
     base_mean_repair_time: float = Field(gt=0, description="Expected repair time in one base channel (1 / mu_B).")
     depot_mean_repair_time: float = Field(gt=0, description="Expected repair time in one depot channel (1 / mu_D).")
-    unit_cost: float = Field(gt=0, description="Cost of one spare LRU (k_y).")
+    unit_price: float = Field(gt=0, description="Price of one spare LRU (k_y).")
     base_channel_cost: float = Field(gt=0, description="Cost of one repair channel at the base (k_B).")
     depot_channel_cost: float = Field(gt=0, description="Cost of one repair channel at the depot (k_D).")
     max_stock_level: int = Field(ge=0, description="Most spares a design may hold (the bound on y).")

@@ -34,7 +34,7 @@ the code implements are the source's; this file only names them.
 | `share_base_repair_to_depot` | float, 0 to 1 | `beta`, the share of those sent to the base that it cannot fix and sends on to the depot after its own repair time. |
 | `base_mean_repair_time` | float, above 0 | `1 / mu_B`, the mean time one base channel takes over one LRU. |
 | `depot_mean_repair_time` | float, above 0 | `1 / mu_D`, the mean time one depot channel takes over one LRU. |
-| `unit_cost` | float, above 0 | `k_y`, the cost of one spare. |
+| `unit_price` | float, above 0 | `k_y`, the price of one spare. |
 | `base_channel_cost` | float, above 0 | `k_B`, the cost of one base channel. |
 | `depot_channel_cost` | float, above 0 | `k_D`, the cost of one depot channel. |
 | `max_stock_level` | int, at least 0 | The box's bound on `y`. |
@@ -53,8 +53,8 @@ max_base_channels`, `1 <= c_D <= max_depot_channels`.
 with the same columns as the final input, except:
 
 - the failure rate is given in any of Model 1's four ways (`INPUT_PATHS`,
-  the same: `arrival_rate`, or `utilization_per_system` with
-  `mtbr_hours`, or `mtbr_calendar_time`, or `utilization_per_system` with
+  the same: `arrival_rate`, or `operating_hours_per_system` with
+  `mtbr_hours`, or `mtbr_calendar_time`, or `operating_hours_per_system` with
   `removals_per_1000_hours`). Each gives the fleet's rate while every
   system operates; `failure_rate` is that over `number_of_systems`, which
   is required here;
@@ -70,8 +70,8 @@ blank.
 | `items` | `number_of_systems` | Systems that should be operating, each with `quantity_per_system` of this LRU installed (required). | systems |
 | `items` | `arrival_rate` | Failures across the fleet while every system operates, if already known. | per `arrival_rate_time_unit` |
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
-| `items` | `utilization_per_system` | Operating/flight hours per operating system. | hours per `utilization_time_unit` |
-| `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `items` | `operating_hours_per_system` | Operating hours per operating system. | hours per `operating_hours_time_unit` |
+| `items` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
 | `items` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
 | `items` | `mtbr_calendar_time` | Mean calendar time between removals on one operating system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
@@ -83,9 +83,9 @@ blank.
 | `items` | `base_mean_repair_time_unit` | Its time unit. | time unit |
 | `items` | `depot_mean_repair_time` | Expected repair time of one LRU in one depot repair channel (required). | `depot_mean_repair_time_unit` |
 | `items` | `depot_mean_repair_time_unit` | Its time unit. | time unit |
-| `items` | `unit_cost` | Cost per spare LRU (required). | cost |
-| `items` | `base_channel_cost` | Cost per repair channel at the base (required). | cost, as `unit_cost` |
-| `items` | `depot_channel_cost` | Cost per repair channel at the depot (required). | cost, as `unit_cost` |
+| `items` | `unit_price` | Price of one spare LRU (required). | price |
+| `items` | `base_channel_cost` | Cost per repair channel at the base (required). | cost, as `unit_price` |
+| `items` | `depot_channel_cost` | Cost per repair channel at the depot (required). | cost, as `unit_price` |
 | `items` | `max_stock_level` | Most spares a design may hold; when blank, see `default_bounds`. | stock level |
 | `items` | `max_base_channels` | Most base repair channels a design may have; when blank, see `default_bounds`. | channels |
 | `items` | `max_depot_channels` | Most depot repair channels a design may have; when blank, see `default_bounds`. | channels |
@@ -96,17 +96,16 @@ every system operates:
 | Target field | Path | Columns |
 |---|---|---|
 | `arrival_rate` (the fleet's; `failure_rate` is it over `number_of_systems`) | `direct` | `arrival_rate` |
-| `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
+| `arrival_rate` | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
-| `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+| `arrival_rate` | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
 Every path gives the LRU's removals as the repair shop receives them, all
-installed units together: `quantity_per_system` does not enter the rate.
-Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
-(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
-define them, so where a part has more than one unit per system (Model 8's
-`qpa`, Model 9's `quantity_per_system`) the same column means a different
-rate to them.
+installed units together: `quantity_per_system` does not enter the rate. Models
+8 and 9 read their `mtbr_hours` and `removals_per_1000_hours` (Model 8 also
+`mtbr_calendar_time`) per installed unit, as their sources define them, so
+where a part has more than one unit per system (`quantity_per_system` above 1)
+the same column means a different rate to them.
 
 `raw.precompute_checks()` — Model 1's record of which failure-rate path
 was used (and a warning for another complete path more than 1% away

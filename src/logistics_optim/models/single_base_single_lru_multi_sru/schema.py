@@ -17,7 +17,7 @@ class SRU(BaseModel):
         gt=0, description="Poisson intensity of defects of this SRU (lambda_i), in units per time unit."
     )
     mean_repair_time: float = Field(gt=0, description="Expected repair time of a defect unit of this SRU (T_i).")
-    unit_cost: float = Field(gt=0, description="Cost per spare unit of this SRU (c_i).")
+    unit_price: float = Field(gt=0, description="Price of one spare of this SRU (c_i).")
 
 
 class SingleBaseSingleLRUMultiSRUInput(BaseModel):
@@ -29,7 +29,7 @@ class SingleBaseSingleLRUMultiSRUInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare LRU (c_0).")
+    unit_price: float = Field(gt=0, description="Price of one spare LRU (c_0).")
     mean_repair_time: float = Field(
         ge=0,
         description=(
@@ -68,5 +68,5 @@ class SingleBaseSingleLRUMultiSRUInput(BaseModel):
         # the stock_level_<name> columns of the result must differ
         if self.item_name in {sru.sru_name for sru in self.srus}:
             raise ValueError("no SRU may have the LRU's item_name")
-        check_finite_spares(self.cost_cap, [self.unit_cost, *(sru.unit_cost for sru in self.srus)])
+        check_finite_spares(self.cost_cap, [self.unit_price, *(sru.unit_price for sru in self.srus)])
         return self

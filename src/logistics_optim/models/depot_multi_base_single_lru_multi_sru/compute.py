@@ -121,7 +121,7 @@ def pipeline_start(
     params: DepotMultiBaseSingleLRUMultiSRUInput, least_stocks: Mapping[str, int] | None = None
 ) -> PipelineStart:
     """Where the curve starts (`logistics_optim.pipeline_start`), by `depot`,
-    base and SRU name, with `least_stocks` on hand: the depot's pipeline is
+    base and SRU name, with `least_stocks` already there: the depot's pipeline is
     the units on their way to it or being repaired, with no wait for an SRU,
     and a base's those on their way to it, with no wait at the depot."""
     held = _least_stocks(params, least_stocks)
@@ -129,10 +129,10 @@ def pipeline_start(
     means = {DEPOT: lru_arrival_rate(params) * depot_time(params)}
     means |= {base.base_name: base.arrival_rate * time for base in params.bases}
     means |= {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
-    prices = {DEPOT: params.depot_unit_cost} | {base.base_name: base.unit_cost for base in params.bases}
-    prices |= {sru.sru_name: sru.unit_cost for sru in params.srus}
+    prices = {DEPOT: params.depot_unit_price} | {base.base_name: base.unit_price for base in params.bases}
+    prices |= {sru.sru_name: sru.unit_price for sru in params.srus}
     return starting_stocks(
-        [ItemStart(params.item_name, on=params.start_at_pipeline_mean, means=means, unit_costs=prices, held=held)],
+        [ItemStart(params.item_name, on=params.start_at_pipeline_mean, means=means, unit_prices=prices, held=held)],
         params.cost_cap,
     )
 
@@ -147,7 +147,7 @@ def workshop_input(params: DepotMultiBaseSingleLRUMultiSRUInput) -> SingleBaseSi
     repair time, the SRUs and the cost cap, under METRIC."""
     return SingleBaseSingleLRUMultiSRUInput(
         item_name=DEPOT,
-        unit_cost=params.depot_unit_cost,
+        unit_price=params.depot_unit_price,
         mean_repair_time=depot_time(params),
         srus=params.srus,
         cost_cap=params.cost_cap,
@@ -202,7 +202,7 @@ def _bases_budgets(
 def _bases_budget(
     params: DepotMultiBaseSingleLRUMultiSRUInput, depot_solution: Mapping, least: Mapping[str, int]
 ) -> float:
-    depot_cost = params.depot_unit_cost * (depot_solution[DEPOT_STOCK] - least[DEPOT])
+    depot_cost = params.depot_unit_price * (depot_solution[DEPOT_STOCK] - least[DEPOT])
     return params.cost_cap - _sru_cost(params, depot_solution, least) - depot_cost
 
 
@@ -259,7 +259,7 @@ def _depot_table_work(
     below = as_work(least[DEPOT])
     if in_decimal:
         return TABLE_WORK + below * _row_work(in_decimal)
-    rows = params.cost_cap / params.depot_unit_cost + 3 + below
+    rows = params.cost_cap / params.depot_unit_price + 3 + below
     beyond = levels_beyond(pipeline_means(params)[DEPOT], 1.0, rows, least_mean=_least_means(params, least)[DEPOT])
     return TABLE_WORK + beyond * LEVEL_BEYOND_WORK + below * _row_work(in_decimal)
 
@@ -281,7 +281,7 @@ def _base_tables_work(
     beyond = 0.0
     for base in params.bases:
         name = base.base_name
-        rows = params.cost_cap / base.unit_cost + 3 + held[name] + (above or 0.0)
+        rows = params.cost_cap / base.unit_price + 3 + held[name] + (above or 0.0)
         beyond += levels_beyond(means[name], 1.0, rows, least_mean=least_means[name], from_zero=above is None)
     return TABLE_WORK * len(params.bases) + beyond * LEVEL_BEYOND_WORK + below
 
@@ -299,15 +299,15 @@ def steps_1_2_work(
     srus = len(params.srus)
     point = POINT_WORK + POINT_SRU_WORK * (len(params.bases) + srus)
     workshop = workshop_input(params)
-    costs, levels = sru_levels(workshop)
+    prices, levels = sru_levels(workshop)
     table = _depot_table_work(params, least, in_decimal=in_decimal)
     depot_curve = (
         DEPOT_CURVE_WORK + table + CURVE_SRU_WORK * srus + 2 * (row_work + point),
-        (row_work + point) / params.depot_unit_cost,
+        (row_work + point) / params.depot_unit_price,
         0.0,
     )
     step_1 = step_1_work(workshop, in_decimal=in_decimal, least_stocks=_of_srus(params, least))
-    return step_1 + sum_over_states(costs, levels, params.cost_cap, depot_curve)
+    return step_1 + sum_over_states(prices, levels, params.cost_cap, depot_curve)
 
 
 def _steps_1_2_computed(
@@ -360,8 +360,8 @@ def work(
     bases = len(params.bases)
     columns = bases + len(params.srus)
     point = POINT_WORK + POINT_SRU_WORK * columns
-    cheapest = min(base.unit_cost for base in params.bases)
-    inverse_prices = sum(1 / base.unit_cost for base in params.bases)
+    cheapest = min(base.unit_price for base in params.bases)
+    inverse_prices = sum(1 / base.unit_price for base in params.bases)
     allowance = cost_cap_allowance(params)
     tables = _base_tables_work(params, least, in_decimal=in_decimal)
     curve = CURVE_WORK + CURVE_SRU_WORK * columns + bases * (CURVE_BASE_WORK + 2 * row_work) + tables
@@ -411,8 +411,8 @@ def _every_point_work(
     bases, srus = len(params.bases), len(params.srus)
     columns = bases + srus
     point = POINT_WORK + POINT_SRU_WORK * columns
-    base_costs = [base.unit_cost for base in params.bases]
-    cheapest = min(base_costs)
+    base_prices = [base.unit_price for base in params.bases]
+    cheapest = min(base_prices)
     curve_again, tables_again, point_again = _availability_terms(params, least, in_decimal=in_decimal)
     point += point_again
     step = allocation_work(1.0, bases, in_decimal=in_decimal) + point
@@ -424,14 +424,14 @@ def _every_point_work(
         + bases * (CURVE_BASE_WORK + 3 * row_work)
         + _base_tables_work(params, least, in_decimal=in_decimal)
         + curve_again
-        + tables_again * row_work * cost_cap_allowance(params) * sum(1 / cost for cost in base_costs)
+        + tables_again * row_work * cost_cap_allowance(params) * sum(1 / price for price in base_prices)
         + 3 * step
     )
-    per_budget = tables_again * row_work * sum(1 / cost for cost in base_costs) + step / cheapest
+    per_budget = tables_again * row_work * sum(1 / price for price in base_prices) + step / cheapest
     # a point of Step 2 with its curve, and the sum over a depot table at B left of
     # (fixed + per_budget * b): at most B / c_00 + 2 rows, and b, falling by c_00 a
     # row while not negative, summed over them at most B^2 / (2 c_00) + B
-    depot_cost = params.depot_unit_cost
+    depot_cost = params.depot_unit_price
     each = fixed + row_work + point
     table = _depot_table_work(params, least, in_decimal=in_decimal)
     polynomial = (
@@ -439,8 +439,8 @@ def _every_point_work(
         each / depot_cost + per_budget,
         per_budget / (2 * depot_cost),
     )
-    costs, levels = sru_levels(workshop_input(params))
-    return sum_over_states(costs, levels, params.cost_cap, polynomial)
+    prices, levels = sru_levels(workshop_input(params))
+    return sum_over_states(prices, levels, params.cost_cap, polynomial)
 
 
 def pipeline_means(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[str, float]:
@@ -523,22 +523,28 @@ def _default_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -
     items = getattr(raw, "items", None)
     if not items:
         return []
-    unit_cost = items[0].unit_cost
+    unit_price = items[0].unit_price
     checks = []
-    if raw.depot_unit_cost is None:
+    if raw.depot_unit_price is None:
         checks.append(
-            Check("precompute", DEPOT, "No depot_unit_cost was given.", f"The item's unit_cost, {unit_cost:,.15g}, is used.", "info")
+            Check(
+                "precompute",
+                DEPOT,
+                "No depot_unit_price was given.",
+                f"The item's unit_price, {unit_price:,.15g}, is used.",
+                "info",
+            )
         )
     checks += [
         Check(
             "precompute",
             base.base_name,
-            "No unit_cost was given for this base.",
-            f"The item's unit_cost, {unit_cost:,.15g}, is used.",
+            "No unit_price was given for this base.",
+            f"The item's unit_price, {unit_price:,.15g}, is used.",
             "info",
         )
         for base in raw.bases
-        if base.unit_cost is None
+        if base.unit_price is None
     ]
     if raw.cost_cap is None:
         checks.append(
@@ -639,7 +645,7 @@ def postcheck(
         findings += availability_findings(table, params.number_of_systems)
     start = pipeline_start(params, least_stocks)
     held = bool(start.on) or any(start.stocks[params.item_name].values())
-    return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_rows, stock_on_hand=held)
+    return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_rows, existing_quantity=held)
 
 
 # a curve before it is a table: its columns by name, some of them one value for every row
@@ -673,7 +679,7 @@ def _sru_stock(params: DepotMultiBaseSingleLRUMultiSRUInput, row: Mapping) -> di
 def _sru_cost(params: DepotMultiBaseSingleLRUMultiSRUInput, row: Mapping, least: Mapping[str, int]) -> float:
     # as Model 4's sru_steps adds it up, so that the LRU spares left over are the same
     return math.fsum(
-        sru.unit_cost * (int(row[f"stock_level_{sru.sru_name}"]) - least[sru.sru_name]) for sru in params.srus
+        sru.unit_price * (int(row[f"stock_level_{sru.sru_name}"]) - least[sru.sru_name]) for sru in params.srus
     )
 
 
@@ -715,7 +721,7 @@ def depot_lru_table(
     where that time is not positive as a double, which only happens with
     no transport time to the depot and no repair time."""
     columns, distribution = _depot_lru_columns(params, sru_ebo, max_stock_level, raised_precision=raised_precision)
-    return columns_table(columns, DEPOT, params.depot_unit_cost), distribution
+    return columns_table(columns, DEPOT, params.depot_unit_price), distribution
 
 
 def _depot_pipeline_time(params: DepotMultiBaseSingleLRUMultiSRUInput, sru_ebo: float) -> float:
@@ -732,7 +738,7 @@ def _depot_lru_columns(
     poisson = SingleBaseSingleLRUInput(
         arrival_rate=lru_arrival_rate(params),
         mean_repair_time=pipeline_time,
-        unit_cost=params.depot_unit_cost,
+        unit_price=params.depot_unit_price,
         max_stock_level=max_stock_level,
         item_name=DEPOT,
     )
@@ -793,7 +799,7 @@ def _depot_curve(
         DEPOT_STOCK: least[DEPOT] + bought,
         **_sru_stock(params, solution),
         "sru_step": step,
-        "cumulative_cost": params.depot_unit_cost * bought + sru_cost,
+        "cumulative_cost": params.depot_unit_price * bought + sru_cost,
         "expected_backorders": lru_arrival_rate(params) * params.transport_time_depot_to_base + depot_ebo,
         "depot_expected_backorders": depot_ebo,
         "sru_expected_backorders": sru_ebo,
@@ -849,14 +855,14 @@ def cost_cap_allowance(params: DepotMultiBaseSingleLRUMultiSRUInput) -> float:
     """How far over `cost_cap` a solution may cost and still be within it:
     `COST_CAP_TOLERANCE` spares of the cheapest kind at the depot, as Model
     4 allows on `workshop_input`."""
-    return COST_CAP_TOLERANCE * min(params.depot_unit_cost, *(sru.unit_cost for sru in params.srus))
+    return COST_CAP_TOLERANCE * min(params.depot_unit_price, *(sru.unit_price for sru in params.srus))
 
 
 def base_spares_within(params: DepotMultiBaseSingleLRUMultiSRUInput, budget: float) -> dict[str, int]:
     """For each base, the most spare LRUs there alone that `budget` pays
     for, with `cost_cap_allowance`; none when it pays for none."""
     allowance = cost_cap_allowance(params)
-    return {base.base_name: max(math.floor((budget + allowance) / base.unit_cost), 0) for base in params.bases}
+    return {base.base_name: max(math.floor((budget + allowance) / base.unit_price), 0) for base in params.bases}
 
 
 def lru_cost(params: DepotMultiBaseSingleLRUMultiSRUInput, depot_stock: int, base_stock: pd.DataFrame) -> np.ndarray:
@@ -870,9 +876,9 @@ def lru_cost(params: DepotMultiBaseSingleLRUMultiSRUInput, depot_stock: int, bas
 
 def _lru_cost(params: DepotMultiBaseSingleLRUMultiSRUInput, depot_stock: int, base_stock: np.ndarray) -> np.ndarray:
     """`lru_cost` with a column of `base_stock` per base, in their order."""
-    counts: dict[float, np.ndarray] = {params.depot_unit_cost: np.full(len(base_stock), depot_stock)}
+    counts: dict[float, np.ndarray] = {params.depot_unit_price: np.full(len(base_stock), depot_stock)}
     for j, base in enumerate(params.bases):
-        counts[base.unit_cost] = counts.get(base.unit_cost, 0) + base_stock[:, j]
+        counts[base.unit_price] = counts.get(base.unit_price, 0) + base_stock[:, j]
     return sum(price * count for price, count in sorted(counts.items()))
 
 
@@ -893,7 +899,9 @@ def base_tables(
     `backorder_tables`. At raised
     precision the tables hold `Decimal` values."""
     columns = _base_columns(params, depot_ebo, max_stock_levels, raised_precision=raised_precision)
-    return {base.base_name: columns_table(columns[base.base_name], base.base_name, base.unit_cost) for base in params.bases}
+    return {
+        base.base_name: columns_table(columns[base.base_name], base.base_name, base.unit_price) for base in params.bases
+    }
 
 
 def _base_columns(
@@ -913,7 +921,7 @@ def _base_columns(
         SingleBaseSingleLRUInput(
             arrival_rate=base.arrival_rate,
             mean_repair_time=pipeline_time,
-            unit_cost=base.unit_cost,
+            unit_price=base.unit_price,
             max_stock_level=max_stock_levels[base.base_name],
             item_name=base.base_name,
         )
@@ -950,13 +958,13 @@ def _base_backorders(
         for depot_ebo, levels in arguments:
             columns = _base_columns(params, depot_ebo, levels, raised_precision=True)
             yield [
-                Backorders(own["shortage_prob"][start:], own["expected_backorders"][start:])
+                Backorders(own["backorder_prob"][start:], own["expected_backorders"][start:])
                 for own, start in zip(columns.values(), starts, strict=True)
             ]
         return
     lam_00 = lru_arrival_rate(params)
     # bases with the same arrival rate, price and least stock have the same pipeline and stock levels
-    keys = [(base.arrival_rate, base.unit_cost, start) for base, start in zip(params.bases, starts, strict=True)]
+    keys = [(base.arrival_rate, base.unit_price, start) for base, start in zip(params.bases, starts, strict=True)]
     distinct = dict(zip(keys, params.bases, strict=True))
     places = {key: place for place, key in enumerate(distinct)}
     order = [places[key] for key in keys]
@@ -1024,7 +1032,7 @@ def _base_curve(
     depot_stock = int(depot_solution[DEPOT_STOCK])
     budget = _bases_budget(params, depot_solution, least)
     depot_ebo = float(depot_solution["depot_expected_backorders"])
-    prices = [base.unit_cost for base in params.bases]
+    prices = [base.unit_price for base in params.bases]
     allocation = marginal_allocation(
         prices,
         [table.r for table in tables],
@@ -1099,7 +1107,7 @@ def _restricted_curves(
 
 
 def _one_lru_price(params: DepotMultiBaseSingleLRUMultiSRUInput) -> bool:
-    return len({params.depot_unit_cost, *(base.unit_cost for base in params.bases)}) == 1
+    return len({params.depot_unit_price, *(base.unit_price for base in params.bases)}) == 1
 
 
 def _least_backorders(
@@ -1136,8 +1144,8 @@ def _base_curves(
         if at_least is not None and fewest is None:
             # a place for every LRU stock whose cost is within the cap, as `_base_curve` has it
             cap = params.cost_cap + cost_cap_allowance(params)
-            stocks = depot_stock - least[DEPOT] + np.arange(math.floor(cap / params.depot_unit_cost) + 2)
-            costs = params.depot_unit_cost * stocks + _sru_cost(params, solution, least)
+            stocks = depot_stock - least[DEPOT] + np.arange(math.floor(cap / params.depot_unit_price) + 2)
+            costs = params.depot_unit_price * stocks + _sru_cost(params, solution, least)
             fewest = FewestBackorders(range(depot_stock, depot_stock + np.count_nonzero(costs <= cap)))
         # while a curve has fewer backorders somewhere, the next one most likely has too
         elif not fewer and fewest.settled(depot_stock, at_least()):

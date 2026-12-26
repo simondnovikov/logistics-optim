@@ -1,9 +1,9 @@
 """Organization-facing input for Model 11, and its resolution into the
 model-ready `DepotMultiBaseMultiLRUMultiSRUInput`.
 
-Six sheets: Model 10's `items` (one row per LRU: name, cost, repair time,
+Six sheets: Model 10's `items` (one row per LRU: name, price, repair time,
 its reliability figures, the most to spend on it and its stock at the
-depot), `bases` (one row per base: its fleet and how much it flies),
+depot), `bases` (one row per base: its fleet and its operating hours),
 `arrivals` (optional: one row per LRU and base whose arrival rate is known)
 and `base_stocks` (optional: one row per LRU and base that holds spares of
 it); Model 5's `srus`, with the LRU each SRU belongs to and its stock (one
@@ -81,7 +81,7 @@ class ItemRawInput(BaseModel):
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = _Model10ItemRawInput.INPUT_PATHS
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare LRU, the same at the depot and every base.")
+    unit_price: float = Field(gt=0, description="Price of one spare LRU, the same at the depot and every base.")
     mean_repair_time: float = Field(
         ge=0,
         description=(
@@ -90,7 +90,7 @@ class ItemRawInput(BaseModel):
         ),
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
-    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
     mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
@@ -102,10 +102,10 @@ class ItemRawInput(BaseModel):
         gt=0,
         description=(
             "The most to spend on this LRU and its SRUs; if omitted, the cost of enough spare LRUs to cover all its "
-            "pipelines with no stock anywhere. It does not count the stock on hand."
+            "pipelines with no stock anywhere. It does not count the existing quantity."
         ),
     )
-    depot_stock_on_hand: int = Field(
+    depot_existing_quantity: int = Field(
         default=0,
         ge=0,
         description=(
@@ -118,7 +118,7 @@ class ItemRawInput(BaseModel):
 
 class SRURawInput(_Model5SRURawInput):
     """One SRU, as a row of the `srus` sheet: Model 5's, with the LRU it
-    belongs to and its stock on hand."""
+    belongs to and its existing quantity."""
 
     share_of_lru_failures: float | None = Field(
         default=None,
@@ -129,7 +129,7 @@ class SRURawInput(_Model5SRURawInput):
         ),
     )
     item_name: str = Field(description="The LRU this SRU belongs to, as on the items sheet.")
-    stock_on_hand: int = Field(
+    existing_quantity: int = Field(
         default=0,
         ge=0,
         description="Spares of this SRU already owned, at the depot; the list starts from them and buys more.",
@@ -313,7 +313,7 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
             time = days(sru.mean_repair_time, sru.mean_repair_time_unit)
             _check_positive(time, f"{sru.sru_name} of {name}: mean_repair_time, in days,")
             family_srus.append(
-                {"sru_name": sru.sru_name, "arrival_rate": rate, "mean_repair_time": time, "unit_cost": sru.unit_cost}
+                {"sru_name": sru.sru_name, "arrival_rate": rate, "mean_repair_time": time, "unit_price": sru.unit_price}
             )
         pipeline = lru_rate * (to_base + to_depot + mean_repair_time) + math.fsum(
             sru["arrival_rate"] * sru["mean_repair_time"] for sru in family_srus
@@ -326,7 +326,7 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
         max_item_cost = item.max_item_cost
         if max_item_cost is None:
             try:
-                max_item_cost = item.unit_cost * default_max_stock_level(pipeline)
+                max_item_cost = item.unit_price * default_max_stock_level(pipeline)
             except OverflowError:
                 max_item_cost = math.inf
             if not math.isfinite(max_item_cost):
@@ -337,20 +337,21 @@ def resolve(raw: DepotMultiBaseMultiLRUMultiSRURawInput) -> DepotMultiBaseMultiL
         items.append(
             {
                 "item_name": name,
-                "unit_cost": item.unit_cost,
+                "unit_price": item.unit_price,
                 "mean_repair_time": mean_repair_time,
                 "bases": [{"base_name": base_name, "arrival_rate": rate} for base_name, rate in rates.items()],
                 "srus": family_srus,
                 "max_item_cost": max_item_cost,
-                "depot_stock_on_hand": item.depot_stock_on_hand,
+                "depot_existing_quantity": item.depot_existing_quantity,
                 "start_at_pipeline_mean": item.start_at_pipeline_mean,
                 "base_stocks": [
-                    {"base_name": base_name, "stock_on_hand": stock} for base_name, stock in base_stocks[name].items()
+                    {"base_name": base_name, "existing_quantity": stock}
+                    for base_name, stock in base_stocks[name].items()
                 ],
                 "sru_stocks": [
-                    {"sru_name": sru.sru_name, "stock_on_hand": sru.stock_on_hand}
+                    {"sru_name": sru.sru_name, "existing_quantity": sru.existing_quantity}
                     for sru in srus[name]
-                    if sru.stock_on_hand
+                    if sru.existing_quantity
                 ],
             }
         )

@@ -21,7 +21,7 @@ MODELS = [
 ]
 QUANTITY = 4
 PATHS = ["direct", "derived", "calendar", "removal_rate"]
-RATE_COLUMNS = ("arrival_rate", "utilization_per_system", "mtbr_hours", "mtbr_calendar_time", "removals_per_1000_hours")
+RATE_COLUMNS = ("arrival_rate", "operating_hours_per_system", "mtbr_hours", "mtbr_calendar_time", "removals_per_1000_hours")
 
 
 def item_rows(data: dict) -> list[dict]:
@@ -62,7 +62,7 @@ def by_path(row: dict, rate: float, path: str) -> None:
     """`row` changed in place to give `rate` per day by `path` and no other."""
     fleet = row.get("number_of_systems") or 10
     row.update(dict.fromkeys(RATE_COLUMNS))
-    row.update(arrival_rate_time_unit="day", utilization_time_unit="day", mtbr_calendar_time_unit="day")
+    row.update(arrival_rate_time_unit="day", operating_hours_time_unit="day", mtbr_calendar_time_unit="day")
     if path == "direct":
         row["arrival_rate"] = rate
         return
@@ -70,7 +70,7 @@ def by_path(row: dict, rate: float, path: str) -> None:
     if path == "calendar":
         row["mtbr_calendar_time"] = fleet / rate
         return
-    row["utilization_per_system"] = rate * 100 / fleet
+    row["operating_hours_per_system"] = rate * 100 / fleet
     if path == "derived":
         row["mtbr_hours"] = 100.0
     else:
@@ -136,7 +136,7 @@ def test_model_7_does_not_warn_its_availability_is_exact_for_any_quantity():
 
 def test_no_warning_without_an_availability_column():
     spec = get_model("single_base_single_lru")
-    raw = spec.raw_input(arrival_rate=2.0, mean_repair_time=10.0, unit_cost=1.0, quantity_per_system=2)
+    raw = spec.raw_input(arrival_rate=2.0, mean_repair_time=10.0, unit_price=1.0, quantity_per_system=2)
 
     assert "availability" not in table(spec, raw).columns
     assert pooled_warnings(spec, raw) == []

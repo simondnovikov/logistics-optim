@@ -20,7 +20,7 @@ class SingleBaseSingleLRUInput(BaseModel):
         gt=0,
         description="Expected repair time per unit (T), in the same time unit as arrival_rate.",
     )
-    unit_cost: float = Field(gt=0, description="Cost per spare unit (c).")
+    unit_price: float = Field(gt=0, description="Price of one spare (c).")
     max_stock_level: int = Field(
         ge=0,
         description="Highest stock level to tabulate results up to (s_max).",

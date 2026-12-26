@@ -24,7 +24,7 @@ class SRUStock(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     sru_name: str = Field(description="The SRU, one of the LRU's `srus`.")
-    stock_on_hand: int = Field(ge=0, description="Spares of the SRU already owned.")
+    existing_quantity: int = Field(ge=0, description="Spares of the SRU already owned.")
 
 
 class LRUItem(BaseModel):
@@ -34,7 +34,7 @@ class LRUItem(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare LRU, the same at the depot and every base.")
+    unit_price: float = Field(gt=0, description="Price of one spare LRU, the same at the depot and every base.")
     mean_repair_time: float = Field(
         ge=0,
         description=(
@@ -48,7 +48,7 @@ class LRUItem(BaseModel):
     max_item_cost: float = Field(
         gt=0, description="The most to spend on this LRU and its SRUs, at the depot and the bases together."
     )
-    depot_stock_on_hand: int = Field(
+    depot_existing_quantity: int = Field(
         default=0, ge=0, description="Spares of this LRU already owned at the depot; the table starts there."
     )
     base_stocks: list[BaseStock] = Field(
@@ -60,12 +60,12 @@ class LRUItem(BaseModel):
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @property
-    def stock_on_hand(self) -> dict[str, int]:
+    def existing_quantity(self) -> dict[str, int]:
         """The spares already owned: the LRU's at the depot and at each
         base, and each SRU's, by name."""
-        given = {row.sru_name: row.stock_on_hand for row in self.sru_stocks}
+        given = {row.sru_name: row.existing_quantity for row in self.sru_stocks}
         srus = {sru.sru_name: given.get(sru.sru_name, 0) for sru in self.srus}
-        return {DEPOT: self.depot_stock_on_hand} | stock_at_bases(self.bases, self.base_stocks) | srus
+        return {DEPOT: self.depot_existing_quantity} | stock_at_bases(self.bases, self.base_stocks) | srus
 
     @model_validator(mode="after")
     def _stocks_have_a_place(self) -> LRUItem:
@@ -131,7 +131,9 @@ class DepotMultiBaseMultiLRUMultiSRUInput(BaseModel):
     def _finite_number_of_spares(self) -> DepotMultiBaseMultiLRUMultiSRUInput:
         for item in self.items:
             cap = min(self.cost_cap, item.max_item_cost)
-            if not all(math.isfinite(cap / price) for price in (item.unit_cost, *(sru.unit_cost for sru in item.srus))):
+            if not all(
+                math.isfinite(cap / price) for price in (item.unit_price, *(sru.unit_price for sru in item.srus))
+            ):
                 raise ValueError(
                     f"{item.item_name}: its cost cap, the least of cost_cap and its max_item_cost, over the price of a "
                     "spare of it or of one of its SRUs is not a finite number"

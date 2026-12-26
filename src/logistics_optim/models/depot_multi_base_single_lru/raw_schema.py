@@ -1,7 +1,7 @@
 """Organization-facing input for Model 3, and its resolution into the
 model-ready `DepotMultiBaseSingleLRUInput`.
 
-Three sheets: `items` (the one LRU: name, cost, repair time at the depot),
+Three sheets: `items` (the one LRU: name, price, repair time at the depot),
 `bases` (one row per base, with Model 1's alternative ways of giving an
 arrival rate) and `settings` (transport times, cost cap, approximation,
 fleet size). Each time carries its own unit; `resolve()` converts them all
@@ -39,12 +39,12 @@ class ItemRawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare unit, the same at the depot and every base.")
+    unit_price: float = Field(gt=0, description="Price of one spare, the same at the depot and every base.")
     mean_repair_time: float = Field(
         gt=0, description="Expected repair time per unit at the depot workshop, in mean_repair_time_unit."
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
-    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
 
@@ -61,10 +61,10 @@ class BaseRawInput(BaseModel):
         default=None, gt=0, description="Defect arrivals at this base per arrival_rate_time_unit, if already known."
     )
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
-    utilization_per_system: float | None = Field(
-        default=None, gt=0, description="Operating/flight hours per system per utilization_time_unit."
+    operating_hours_per_system: float | None = Field(
+        default=None, gt=0, description="Operating hours per system per operating_hours_time_unit."
     )
-    utilization_time_unit: TimeUnit = Field(default="day", description="Time unit of utilization_per_system.")
+    operating_hours_time_unit: TimeUnit = Field(default="day", description="Time unit of operating_hours_per_system.")
     mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
     mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
@@ -154,14 +154,14 @@ def resolve(raw: DepotMultiBaseSingleLRURawInput) -> DepotMultiBaseSingleLRUInpu
         )
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        cost_cap = item.unit_cost * default_max_stock_level(fleet_pipeline)
+        cost_cap = item.unit_price * default_max_stock_level(fleet_pipeline)
     number_of_systems = raw.number_of_systems
     if number_of_systems is None and all(base.number_of_systems is not None for base in raw.bases):
         number_of_systems = sum(base.number_of_systems for base in raw.bases)
 
     return DepotMultiBaseSingleLRUInput(
         item_name=item.item_name,
-        unit_cost=item.unit_cost,
+        unit_price=item.unit_price,
         mean_repair_time=mean_repair_time,
         transport_time_base_to_depot=to_depot,
         transport_time_depot_to_base=to_base,

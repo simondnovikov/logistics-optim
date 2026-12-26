@@ -15,7 +15,7 @@ class BaseStock(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     base_name: str = Field(description="The base, one of the LRU's `bases`.")
-    stock_on_hand: int = Field(ge=0, description="Spares of the LRU already owned at this base.")
+    existing_quantity: int = Field(ge=0, description="Spares of the LRU already owned at this base.")
 
 
 class LRUItem(BaseModel):
@@ -24,7 +24,7 @@ class LRUItem(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare unit (c_j), the same at the depot and every base.")
+    unit_price: float = Field(gt=0, description="Price of one spare (c_j), the same at the depot and every base.")
     mean_repair_time: float = Field(gt=0, description="Expected repair time at the depot workshop.")
     bases: list[Base] = Field(
         min_length=1, description="The arrival rate of this LRU's defects at each base; the same bases for every LRU."
@@ -32,7 +32,7 @@ class LRUItem(BaseModel):
     max_stock_level: int = Field(
         ge=0, description="The most spares of this LRU to consider, at the depot and the bases together."
     )
-    depot_stock_on_hand: int = Field(
+    depot_existing_quantity: int = Field(
         default=0, ge=0, description="Spares of this LRU already owned at the depot; the table starts there."
     )
     base_stocks: list[BaseStock] = Field(
@@ -41,20 +41,20 @@ class LRUItem(BaseModel):
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @property
-    def stock_on_hand(self) -> dict[str, int]:
+    def existing_quantity(self) -> dict[str, int]:
         """The spares already owned at the depot and at each base, by name."""
-        return {DEPOT: self.depot_stock_on_hand} | stock_at_bases(self.bases, self.base_stocks)
+        return {DEPOT: self.depot_existing_quantity} | stock_at_bases(self.bases, self.base_stocks)
 
     @model_validator(mode="after")
     def _starts_within_its_curve(self) -> LRUItem:
         check_base_stocks(self.item_name, self.bases, self.base_stocks)
-        check_within_horizon(self.item_name, sum(self.stock_on_hand.values()), self.max_stock_level)
+        check_within_horizon(self.item_name, sum(self.existing_quantity.values()), self.max_stock_level)
         return self
 
 
 def stock_at_bases(bases: Sequence[Base], base_stocks: Sequence[BaseStock]) -> dict[str, int]:
-    """The stock on hand at each of `bases`, by name, 0 where `base_stocks` lists none."""
-    given = {row.base_name: row.stock_on_hand for row in base_stocks}
+    """The existing quantity at each of `bases`, by name, 0 where `base_stocks` lists none."""
+    given = {row.base_name: row.existing_quantity for row in base_stocks}
     return {base.base_name: given.get(base.base_name, 0) for base in bases}
 
 

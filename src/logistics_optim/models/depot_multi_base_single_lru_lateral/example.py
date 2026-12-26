@@ -11,10 +11,10 @@ from ..depot_multi_base_single_lru.raw_schema import BaseRawInput, ItemRawInput
 from .raw_schema import DepotMultiBaseSingleLRULateralRawInput
 
 EXAMPLE = DepotMultiBaseSingleLRULateralRawInput(
-    items=[ItemRawInput(item_name="hydraulic_pump", unit_cost=8500.0, mean_repair_time=28.0)],
+    items=[ItemRawInput(item_name="hydraulic_pump", unit_price=8500.0, mean_repair_time=28.0)],
     bases=[
-        BaseRawInput(base_name="north", number_of_systems=10, utilization_per_system=3.0, mtbr_hours=100.0),
-        BaseRawInput(base_name="south", number_of_systems=8, utilization_per_system=3.0, mtbr_hours=120.0),
+        BaseRawInput(base_name="north", number_of_systems=10, operating_hours_per_system=3.0, mtbr_hours=100.0),
+        BaseRawInput(base_name="south", number_of_systems=8, operating_hours_per_system=3.0, mtbr_hours=120.0),
         BaseRawInput(base_name="east", arrival_rate=1.05, arrival_rate_time_unit="week"),
     ],
     transport_time_base_to_depot=2.0,

@@ -51,17 +51,17 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         description="Failures per arrival_rate_time_unit across the fleet while every system operates, if already known.",
     )
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
-    utilization_per_system: float | None = Field(
-        default=None, gt=0, description="Operating/flight hours per operating system per utilization_time_unit."
+    operating_hours_per_system: float | None = Field(
+        default=None, gt=0, description="Operating hours per operating system per operating_hours_time_unit."
     )
-    utilization_time_unit: TimeUnit = Field(default="day", description="Time unit of utilization_per_system.")
+    operating_hours_time_unit: TimeUnit = Field(default="day", description="Time unit of operating_hours_per_system.")
     mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
     mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
     removals_per_1000_hours: float | None = Field(
         default=None, gt=0, description=REMOVALS_PER_1000_HOURS_DESCRIPTION
     )
-    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     share_to_base_repair: float = Field(
         ge=0,
         le=1,
@@ -78,9 +78,11 @@ class FiniteFleetRepairChannelsRawInput(BaseModel):
         gt=0, description="Expected repair time of one LRU in one depot repair channel, in depot_mean_repair_time_unit."
     )
     depot_mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of depot_mean_repair_time.")
-    unit_cost: float = Field(gt=0, description="Cost per spare LRU.")
-    base_channel_cost: float = Field(gt=0, description="Cost per repair channel at the base, in unit_cost's currency.")
-    depot_channel_cost: float = Field(gt=0, description="Cost per repair channel at the depot, in unit_cost's currency.")
+    unit_price: float = Field(gt=0, description="Price of one spare LRU.")
+    base_channel_cost: float = Field(gt=0, description="Cost per repair channel at the base, in unit_price's currency.")
+    depot_channel_cost: float = Field(
+        gt=0, description="Cost per repair channel at the depot, in unit_price's currency."
+    )
     max_stock_level: int | None = Field(
         default=None, ge=0, description="Most spares a design may hold; if omitted, set from the repair pipeline."
     )
@@ -230,7 +232,7 @@ def resolve(raw: FiniteFleetRepairChannelsRawInput) -> FiniteFleetRepairChannels
         share_base_repair_to_depot=raw.share_base_repair_to_depot,
         base_mean_repair_time=_days(raw, "base_mean_repair_time"),
         depot_mean_repair_time=_days(raw, "depot_mean_repair_time"),
-        unit_cost=raw.unit_cost,
+        unit_price=raw.unit_price,
         base_channel_cost=raw.base_channel_cost,
         depot_channel_cost=raw.depot_channel_cost,
         **default_bounds(raw),

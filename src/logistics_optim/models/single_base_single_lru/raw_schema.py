@@ -51,12 +51,12 @@ class SingleBaseSingleLRURawInput(BaseModel):
     others are compared with it in `path_checks()`):
 
     - `arrival_rate` directly;
-    - `utilization_per_system` + `mtbr_hours` + `number_of_systems`, MTBR in
-      operating hours: `number_of_systems * utilization_per_system / mtbr_hours`;
+    - `operating_hours_per_system` + `mtbr_hours` + `number_of_systems`, MTBR in
+      operating hours: `number_of_systems * operating_hours_per_system / mtbr_hours`;
     - `mtbr_calendar_time` + `number_of_systems`, MTBR in calendar time per
       system: `number_of_systems / mtbr_calendar_time`;
-    - `utilization_per_system` + `removals_per_1000_hours` +
-      `number_of_systems`: `number_of_systems * utilization_per_system *
+    - `operating_hours_per_system` + `removals_per_1000_hours` +
+      `number_of_systems`: `number_of_systems * operating_hours_per_system *
       removals_per_1000_hours / 1000`.
     """
 
@@ -67,9 +67,9 @@ class SingleBaseSingleLRURawInput(BaseModel):
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
         "arrival_rate": {
             "direct": ("arrival_rate",),
-            "derived": ("utilization_per_system", "mtbr_hours", "number_of_systems"),
+            "derived": ("operating_hours_per_system", "mtbr_hours", "number_of_systems"),
             "calendar": ("mtbr_calendar_time", "number_of_systems"),
-            "removal_rate": ("utilization_per_system", "removals_per_1000_hours", "number_of_systems"),
+            "removal_rate": ("operating_hours_per_system", "removals_per_1000_hours", "number_of_systems"),
         }
     }
 
@@ -82,13 +82,13 @@ class SingleBaseSingleLRURawInput(BaseModel):
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
 
     # --- derived arrival-rate path ---
-    utilization_per_system: float | None = Field(
+    operating_hours_per_system: float | None = Field(
         default=None,
         gt=0,
-        description="Operating/flight hours per system per utilization_time_unit.",
+        description="Operating hours per system per operating_hours_time_unit.",
     )
-    utilization_time_unit: TimeUnit = Field(
-        default="day", description="Time unit of utilization_per_system."
+    operating_hours_time_unit: TimeUnit = Field(
+        default="day", description="Time unit of operating_hours_per_system."
     )
     mtbr_hours: float | None = Field(
         default=None,
@@ -108,7 +108,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
     removals_per_1000_hours: float | None = Field(
         default=None, gt=0, description=REMOVALS_PER_1000_HOURS_DESCRIPTION
     )
-    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
 
     # --- fleet size (required for every path but the direct one; optional otherwise,
     #     used for availability-target lookups downstream) ---
@@ -123,7 +123,7 @@ class SingleBaseSingleLRURawInput(BaseModel):
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
 
     # --- cost ---
-    unit_cost: float = Field(gt=0, description="Cost per spare unit.")
+    unit_price: float = Field(gt=0, description="Price of one spare.")
 
     # --- misc ---
     item_name: str = Field(default="item", description="Label used in output tables and plots.")
@@ -150,8 +150,8 @@ class SingleBaseSingleLRURawInput(BaseModel):
 ARRIVAL_RATE_FIELDS = (
     "arrival_rate",
     "arrival_rate_time_unit",
-    "utilization_per_system",
-    "utilization_time_unit",
+    "operating_hours_per_system",
+    "operating_hours_time_unit",
     "mtbr_hours",
     "mtbr_calendar_time",
     "mtbr_calendar_time_unit",
@@ -163,9 +163,9 @@ ARRIVAL_RATE_FIELDS = (
 def arrival_rate_columns(row: BaseModel, name: str) -> SingleBaseSingleLRURawInput:
     """Another model's `row` with `ARRIVAL_RATE_FIELDS` as this raw input,
     called `name`, for `arrival_rate_from_path` and `path_checks()`; its
-    repair time and cost are placeholders, not used."""
+    repair time and price are placeholders, not used."""
     return SingleBaseSingleLRURawInput(
-        **row.model_dump(include=set(ARRIVAL_RATE_FIELDS)), mean_repair_time=1.0, unit_cost=1.0, item_name=name
+        **row.model_dump(include=set(ARRIVAL_RATE_FIELDS)), mean_repair_time=1.0, unit_price=1.0, item_name=name
     )
 
 
@@ -178,7 +178,7 @@ def arrival_rate_from_path(raw: SingleBaseSingleLRURawInput, path: str) -> float
         if mtbr == 0:
             raise ValueError(f"{raw.item_name}: mtbr_calendar_time is zero once converted to days")
         return raw.number_of_systems / mtbr
-    fleet_hours = raw.number_of_systems * per_day(raw.utilization_per_system, raw.utilization_time_unit)
+    fleet_hours = raw.number_of_systems * per_day(raw.operating_hours_per_system, raw.operating_hours_time_unit)
     if path == "derived":
         return fleet_hours / raw.mtbr_hours
     return fleet_hours * raw.removals_per_1000_hours / 1000
@@ -205,7 +205,7 @@ def resolve(raw: SingleBaseSingleLRURawInput) -> SingleBaseSingleLRUInput:
     return SingleBaseSingleLRUInput(
         arrival_rate=arrival_rate,
         mean_repair_time=mean_repair_time,
-        unit_cost=raw.unit_cost,
+        unit_price=raw.unit_price,
         max_stock_level=max_stock_level,
         item_name=raw.item_name,
         number_of_systems=raw.number_of_systems,

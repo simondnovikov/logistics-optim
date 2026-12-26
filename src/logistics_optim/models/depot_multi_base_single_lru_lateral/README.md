@@ -19,7 +19,7 @@ Every number is finite.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text, default `item` | As in Model 3. |
-| `unit_cost` | float, above 0 | As in Model 3. |
+| `unit_price` | float, above 0 | As in Model 3. |
 | `mean_repair_time` | float, above 0 | As in Model 3. |
 | `transport_time_base_to_depot` | float, at least 0 | As in Model 3. |
 | `transport_time_depot_to_base` | float, at least 0 | As in Model 3; also the source's order and ship time S. |
@@ -39,7 +39,7 @@ There is no `approximation`: the source's bounds are VARI-METRIC's.
 Model 3's three sheets, with the same row classes (`ItemRawInput`,
 `BaseRawInput`) and column names:
 
-- `items` — exactly one row: `item_name`, `unit_cost`, `mean_repair_time`,
+- `items` — exactly one row: `item_name`, `unit_price`, `mean_repair_time`,
   `mean_repair_time_unit`, `quantity_per_system`,
   `start_at_pipeline_mean`.
 - `bases` — at least two rows: `base_name` and the arrival rate in any of
@@ -55,7 +55,7 @@ Base names must differ (`repeated_base_name`) and none may be `depot` or
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | Label of the LRU; `item` when blank. | — |
-| `items` | `unit_cost` | Cost per spare unit, the same at the depot and every base (required). | cost |
+| `items` | `unit_price` | Price of one spare, the same at the depot and every base (required). | price |
 | `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
@@ -63,8 +63,8 @@ Base names must differ (`repeated_base_name`) and none may be `depot` or
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect arrivals at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
-| `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
-| `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `bases` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
+| `bases` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
 | `bases` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
 | `bases` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
@@ -85,17 +85,16 @@ Each row of `bases` gives its arrival rate by one of `INPUT_PATHS`
 | Target field | Path | Columns |
 |---|---|---|
 | `arrival_rate` of the base | `direct` | `arrival_rate` |
-| `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
+| `arrival_rate` of the base | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
-| `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+| `arrival_rate` of the base | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
 Every path gives the base's removals as the repair shop receives them, all
-installed units together: `quantity_per_system` does not enter the rate.
-Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
-(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
-define them, so where a part has more than one unit per system (Model 8's
-`qpa`, Model 9's `quantity_per_system`) the same column means a different
-rate to them.
+installed units together: `quantity_per_system` does not enter the rate. Models
+8 and 9 read their `mtbr_hours` and `removals_per_1000_hours` (Model 8 also
+`mtbr_calendar_time`) per installed unit, as their sources define them, so
+where a part has more than one unit per system (`quantity_per_system` above 1)
+the same column means a different rate to them.
 
 `as_model_3()` gives Model 3's raw input for the same data.
 
