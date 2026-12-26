@@ -65,4 +65,7 @@ def test_lowest_target_of_the_example_needs_stock_of_every_item(name):
     lowest = spec.availability_baskets(table, [0.8]).iloc[0]
 
     stock = lowest.filter(like="stock_level")
+    if name == "depot_single_base_multi_lru_flying_program":
+        # the depot's columns are a part of an item's stock there, and may be 0
+        stock = stock[[f"stock_level_{item.item_name}" for item in params.items]]
     assert len(stock) > 0 and (stock > 0).all()

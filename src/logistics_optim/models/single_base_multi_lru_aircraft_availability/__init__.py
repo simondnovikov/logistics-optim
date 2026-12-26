@@ -1,6 +1,6 @@
 """Model 8 (O'Malley, "The Aircraft Availability Model", 1983): one
-aircraft type with subtypes, several items installed with a quantity per
-aircraft on a share of each subtype; aircraft availability by the product
+aircraft type with product variants, several items installed with a quantity per
+aircraft on a share of each product variant; aircraft availability by the product
 formula, and the shopping list that buys the most availability per dollar.
 
 Source: Chapters 2 and 3 and Appendix C of the report.
@@ -39,10 +39,10 @@ from .raw_schema import (
     AircraftAvailabilityRawInput,
     ApplicationRawInput,
     ItemRawInput,
-    SubtypeRawInput,
+    ProductVariantRawInput,
     resolve,
 )
-from .schema import AircraftAvailabilityInput, Application, Item, Subtype
+from .schema import AircraftAvailabilityInput, Application, Item, ProductVariant
 
 SPEC = ModelSpec(
     name="single_base_multi_lru_aircraft_availability",
@@ -69,8 +69,8 @@ __all__ = [
     "ApplicationRawInput",
     "Item",
     "ItemRawInput",
-    "Subtype",
-    "SubtypeRawInput",
+    "ProductVariant",
+    "ProductVariantRawInput",
     "analytic_shopping_list",
     "basket_for_availability_targets",
     "beyond_doubles",

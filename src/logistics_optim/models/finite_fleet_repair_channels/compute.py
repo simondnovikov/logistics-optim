@@ -304,7 +304,7 @@ def design_costs(params: FiniteFleetRepairChannelsInput) -> np.ndarray:
     stock = np.arange(stock_max + 1)[:, None, None]
     base = np.arange(1, base_max + 1)[None, :, None]
     depot = np.arange(1, depot_max + 1)[None, None, :]
-    return params.unit_cost * stock + params.base_channel_cost * base + params.depot_channel_cost * depot
+    return params.unit_price * stock + params.base_channel_cost * base + params.depot_channel_cost * depot
 
 
 def design_table(params: FiniteFleetRepairChannelsInput, *, raised_precision: bool = False) -> pd.DataFrame:

@@ -49,7 +49,7 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
     return SingleBaseSingleLRUInput(
         arrival_rate=item.arrival_rate,
         mean_repair_time=item.mean_repair_time,
-        unit_cost=item.unit_cost,
+        unit_price=item.unit_price,
         max_stock_level=item.max_stock_level,
         item_name=item.item_name,
     )
@@ -57,15 +57,15 @@ def _as_model_1(item: LRUItem) -> SingleBaseSingleLRUInput:
 
 def _start(params: SingleBaseMultiLRUInput) -> PipelineStart:
     if not any(item.start_at_pipeline_mean for item in params.items):
-        return no_start({item.item_name: {item.item_name: item.stock_on_hand} for item in params.items})
+        return no_start({item.item_name: {item.item_name: item.existing_quantity} for item in params.items})
     return starting_stocks(
         [
             ItemStart(
                 item.item_name,
                 on=item.start_at_pipeline_mean,
                 means={item.item_name: item.arrival_rate * item.mean_repair_time},
-                unit_costs={item.item_name: item.unit_cost},
-                held={item.item_name: item.stock_on_hand},
+                unit_prices={item.item_name: item.unit_price},
+                held={item.item_name: item.existing_quantity},
                 max_stock_level=item.max_stock_level,
             )
             for item in params.items
@@ -75,13 +75,14 @@ def _start(params: SingleBaseMultiLRUInput) -> PipelineStart:
 
 
 def _from_start(params: SingleBaseMultiLRUInput) -> tuple[SingleBaseMultiLRUInput, float]:
-    """This input with the stock the table starts from as its stock on hand
+    """This input with the stock the table starts from as its existing quantity
     and `cost_cap` less what that stock costs, and that cost."""
     start = _start(params)
     if not start.on:
         return params, 0.0
     items = [
-        item.model_copy(update={"stock_on_hand": start.stocks[item.item_name][item.item_name]}) for item in params.items
+        item.model_copy(update={"existing_quantity": start.stocks[item.item_name][item.item_name]})
+        for item in params.items
     ]
     return params.model_copy(update={"items": items, "cost_cap": params.cost_cap - start.cost}), start.cost
 
@@ -90,18 +91,18 @@ def table_rows(params: SingleBaseMultiLRUInput, *, raised_precision: bool = Fals
     """The most rows `analytic_efficient_solutions` can have, known without
     computing it (`allocation_rows` over the levels above the stock it starts from)."""
     params, _ = _from_start(params)
-    return allocation_rows([item.unit_cost for item in params.items], _levels_to_buy(params), params.cost_cap)
+    return allocation_rows([item.unit_price for item in params.items], _levels_to_buy(params), params.cost_cap)
 
 
 def _levels_to_buy(params: SingleBaseMultiLRUInput) -> list[int]:
-    return [item.max_stock_level - item.stock_on_hand for item in params.items]
+    return [item.max_stock_level - item.existing_quantity for item in params.items]
 
 
-def allocation_rows(costs: list[float], levels: list[int], cost_cap: float) -> int:
+def allocation_rows(prices: list[float], levels: list[int], cost_cap: float) -> int:
     """The most rows `efficient_solutions` can have over tables of `levels`
-    stock levels past the first, at `costs`: step 0 and one row per step, at
+    stock levels past the first, at `prices`: step 0 and one row per step, at
     most one step per level and at most `allocation_steps` under the cost cap."""
-    steps = allocation_steps(costs, [as_work(level) for level in levels], cost_cap)
+    steps = allocation_steps(prices, [as_work(level) for level in levels], cost_cap)
     return min(sum(levels), math.floor(steps)) + 1 if math.isfinite(steps) else sum(levels) + 1
 
 
@@ -131,21 +132,21 @@ def _units_within(budget: float, price: float, level: float) -> float:
     return float(math.floor(quotient)) if 0 < quotient < math.inf else 0.0
 
 
-def allocation_steps(costs: list[float], levels: list[float], cost_cap: float) -> float:
+def allocation_steps(prices: list[float], levels: list[float], cost_cap: float) -> float:
     """At most how many steps `efficient_solutions` takes over tables of
-    `levels` stock levels past 0, at `costs`. Each step buys one unit and
+    `levels` stock levels past 0, at `prices`. Each step buys one unit and
     every step but the last ends below `cost_cap`, so all but the last buy
     no more units than the cap pays for when the cheapest are bought first;
     and no more than the tables hold."""
-    return min(sum_over_states(costs, levels, cost_cap, (1.0, 0.0, 0.0)) - 1, sum(levels) + 1)
+    return min(sum_over_states(prices, levels, cost_cap, (1.0, 0.0, 0.0)) - 1, sum(levels) + 1)
 
 
 def sum_over_states(
-    costs: list[float], levels: list[float], budget: float, polynomial: tuple[float, float, float]
+    prices: list[float], levels: list[float], budget: float, polynomial: tuple[float, float, float]
 ) -> float:
     """An upper bound on a + b B + c B^2 (`polynomial`, none of them
     negative) summed over the states of a sequence of one-unit purchases
-    of items at `costs`, each at most its `levels`, made while the cost is
+    of items at `prices`, each at most its `levels`, made while the cost is
     within `budget`, B being the budget left at a state (0 if none). The
     state after k purchases has bought k units, so it has at most `budget`
     less the k cheapest units' cost left; that sum is taken cheapest first,
@@ -161,7 +162,7 @@ def sum_over_states(
         return terms((a, 1.0), (b, left), (c, left * left))
 
     total, left = 0.0, budget
-    for price, level in sorted(zip(costs, levels, strict=True)):
+    for price, level in sorted(zip(prices, levels, strict=True)):
         units = _units_within(left, price, level)
         if units > 0:
             # the states before each of these purchases, the last of them with `last` left
@@ -187,13 +188,13 @@ def work(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> 
     params, _ = _from_start(params)
     levels = [as_work(level) for level in _levels_to_buy(params)]
     tables = tables_work([_as_model_1(item) for item in params.items], raised_precision=raised_precision)
-    steps = allocation_steps([item.unit_cost for item in params.items], levels, params.cost_cap)
+    steps = allocation_steps([item.unit_price for item in params.items], levels, params.cost_cap)
     return finite_or_inf(RUN_WORK + tables + allocation_work(steps, len(params.items), in_decimal=raised_precision))
 
 
 def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's result will be computed, as a record: every item's
-    Model 1 decision, the stock on hand it starts from (`stock_on_hand_checks`),
+    Model 1 decision, the existing quantity it starts from (`existing_quantity_checks`),
     the start at the pipelines' means (`start_checks`), then how the total
     is taken. `ValueError` if an item cannot be computed at all."""
     raw_items = getattr(raw, "items", [None] * len(params.items))
@@ -210,7 +211,7 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
         for check in pooled_units_checks(raw_item.item_name, raw_item.quantity_per_system, params.number_of_systems)
     ]
     start = _start(params)
-    checks += stock_on_hand_checks((item.stock_on_hand for item in params.items), started=bool(start.on))
+    checks += existing_quantity_checks((item.existing_quantity for item in params.items), started=bool(start.on))
     checks += start_checks(start)
     if raised_precision:
         total = Check(
@@ -232,10 +233,10 @@ def precompute(raw: object, params: SingleBaseMultiLRUInput, *, raised_precision
     return [*checks, total]
 
 
-def stock_on_hand_checks(
+def existing_quantity_checks(
     held: Iterable[int], costs: str = "cumulative_cost and cost_cap", *, started: bool = False
 ) -> list[Check]:
-    """One `info` record where any of the stocks on hand is above 0: where
+    """One `info` record where any existing quantity is above 0: where
     the table starts, and what `costs` count. `started`: some item starts at
     its pipeline's mean, which `start_checks` records."""
     total = sum(held)
@@ -245,9 +246,9 @@ def stock_on_hand_checks(
         Check(
             "precompute",
             "all items",
-            f"There is stock on hand, {total:,} {'spare' if total == 1 else 'spares'} in all.",
-            f"{'No' if started else 'The table starts at the stock on hand, at a cumulative_cost of 0, and no'} row "
-            f"holds less at any place. {costs} count what is bought above it.",
+            f"Spares already owned: {total:,} in all.",
+            f"{'No' if started else 'The table starts from them, at a cumulative_cost of 0, and no'} row "
+            f"holds less at any place. {costs} count what is bought above them.",
             "info",
         )
     ]
@@ -257,17 +258,17 @@ def postcheck(params: SingleBaseMultiLRUInput, table: pd.DataFrame, *, raised_pr
     """What the computed table shows that its reader has to know:
     `allocation_range_checks`, and the steps without an availability
     (`aircraft_availability`'s NaN)."""
-    held = any(item.stock_on_hand for item in params.items) or bool(_start(params).on)
-    in_range = allocation_range_checks(table, raised_precision=raised_precision, stock_on_hand=held)
+    held = any(item.existing_quantity for item in params.items) or bool(_start(params).on)
+    in_range = allocation_range_checks(table, raised_precision=raised_precision, existing_quantity=held)
     return in_range + undefined_availability_checks(table)
 
 
 def allocation_range_checks(
-    table: pd.DataFrame, *, raised_precision: bool, stock_on_hand: bool = False
+    table: pd.DataFrame, *, raised_precision: bool, existing_quantity: bool = False
 ) -> list[Check]:
     """A total or a quotient below zero, a total that goes up, or an
     availability outside [0, 1], with what would remove it: not a lower
-    cost_cap or max_stock_level where the table starts from `stock_on_hand`,
+    cost_cap or max_stock_level where the table starts from `existing_quantity`,
     which neither moves."""
     bounds = {"expected_backorders": (0.0, None), "marginal_value": (0.0, None)}
     if "availability" in table.columns:
@@ -279,10 +280,10 @@ def allocation_range_checks(
             f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} steps, the first at step "
             f"{rises.idxmax()}: a step with a negative quotient was taken."
         )
-    return _range_checks(findings, raised_precision=raised_precision, stock_on_hand=stock_on_hand)
+    return _range_checks(findings, raised_precision=raised_precision, existing_quantity=existing_quantity)
 
 
-def _range_checks(findings: list[str], *, raised_precision: bool, stock_on_hand: bool) -> list[Check]:
+def _range_checks(findings: list[str], *, raised_precision: bool, existing_quantity: bool) -> list[Check]:
     if not findings:
         return [Check("postcheck", "all items", "Every value is within its valid range.", "", "info")]
     if raised_precision:
@@ -290,7 +291,7 @@ def _range_checks(findings: list[str], *, raised_precision: bool, stock_on_hand:
             "These steps lie below what the item tables' recursions resolve even in "
             f"{DECIMAL_DIGITS}-digit arithmetic. Computed without raised precision, the tables' rows are summed from "
             "their definitions, which resolve them; or read them as zero"
-            f"{'' if stock_on_hand else ', or lower cost_cap or max_stock_level'}."
+            f"{'' if existing_quantity else ', or lower cost_cap or max_stock_level'}."
         )
         return [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
     decision = (
@@ -377,7 +378,7 @@ def efficient_solutions(
 
     `expected_backorders` is the items' own expected backorders at the
     step's stock levels added up, (2.2), not the running total of Step 2,
-    which subtracts a shortage probability per step and keeps the rounding
+    which subtracts a backorder probability per step and keeps the rounding
     of its first values: far down the list it has no digit left. The sum is
     taken in the arithmetic of the tables' values, doubles (rounded once)
     or `Decimal` from `item_tables(raised_precision=True)`; the returned
@@ -393,8 +394,8 @@ def efficient_solutions(
             raise ValueError(f"{name}: its least stock, {least[name]}, is above its table's last, {len(table) - 1}")
     # an item's table from its least stock on is that of an item starting there
     allocation = marginal_allocation(
-        [float(table["unit_cost"].iloc[0]) for table in item_tables.values()],
-        [table["shortage_prob"].to_numpy()[least[name] :] for name, table in item_tables.items()],
+        [float(table["unit_price"].iloc[0]) for table in item_tables.values()],
+        [table["backorder_prob"].to_numpy()[least[name] :] for name, table in item_tables.items()],
         [table["expected_backorders"].to_numpy()[least[name] :] for name, table in item_tables.items()],
         cost_cap,
     )
@@ -453,17 +454,17 @@ SORTED_FROM = 1500
 STEP_COMPARISONS = 30
 
 
-def _most_purchases(unit_cost: Sequence[float], cost_cap: float) -> float:
+def _most_purchases(unit_price: Sequence[float], cost_cap: float) -> float:
     """No fewer than the steps `cost_cap` allows: the units of the cheapest
     item in it, with room for the rounding of their cost."""
-    return cost_cap / min(unit_cost) * (1 + 1e-6) + 2
+    return cost_cap / min(unit_price) * (1 + 1e-6) + 2
 
 
 # a quotient, a cost or a total beyond the range of a double is infinite
 @np.errstate(over="ignore")
 def marginal_allocation(
-    unit_cost: Sequence[float],
-    shortage_prob: Sequence[np.ndarray],
+    unit_price: Sequence[float],
+    backorder_prob: Sequence[np.ndarray],
     expected_backorders: Sequence[np.ndarray],
     cost_cap: float,
 ) -> Allocation:
@@ -472,17 +473,19 @@ def marginal_allocation(
     purchases are found one by one (`_purchases_in_turn`) from `Decimal`s
     and where there are few quotients to compare, and else by a sort
     (`_sorted_purchases`), which finds the same ones."""
-    in_decimal = isinstance(shortage_prob[0][0], Decimal)
-    most = min(_most_purchases(unit_cost, cost_cap), sum(map(len, shortage_prob)))
-    in_turn = in_decimal or most * (len(unit_cost) + STEP_COMPARISONS) < SORTED_FROM
-    bought, level, values, costs = (_purchases_in_turn if in_turn else _sorted_purchases)(unit_cost, shortage_prob, cost_cap)
+    in_decimal = isinstance(backorder_prob[0][0], Decimal)
+    most = min(_most_purchases(unit_price, cost_cap), sum(map(len, backorder_prob)))
+    in_turn = in_decimal or most * (len(unit_price) + STEP_COMPARISONS) < SORTED_FROM
+    bought, level, values, costs = (_purchases_in_turn if in_turn else _sorted_purchases)(
+        unit_price, backorder_prob, cost_cap
+    )
     current = [ebo[0] for ebo in expected_backorders]
     with localcontext(decimal_context()):
         backorders = [rounded_sum(current)]
         for item, stock in zip(bought.tolist(), level.tolist(), strict=True):
             current[item] = expected_backorders[item][stock]
             backorders.append(rounded_sum(current))
-    stocks = np.zeros((len(bought) + 1, len(unit_cost)), dtype=int)
+    stocks = np.zeros((len(bought) + 1, len(unit_price)), dtype=int)
     stocks[np.arange(1, len(stocks)), bought] = 1
     return Allocation(
         np.concatenate([[-1], bought]),
@@ -494,7 +497,7 @@ def marginal_allocation(
 
 
 def _sorted_purchases(
-    unit_cost: Sequence[float], shortage_prob: Sequence[np.ndarray], cost_cap: float
+    unit_price: Sequence[float], backorder_prob: Sequence[np.ndarray], cost_cap: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """The item bought at each step, its stock then, its quotient, and the
     cost from step 0 on, as `_purchases_in_turn` finds them, in doubles.
@@ -505,11 +508,11 @@ def _sorted_purchases(
     the one before it, which was the largest of all when it was bought: it
     is bought right after it, so it is sorted as equal to it, by the least
     of its item's quotients so far."""
-    rows = np.array([len(r) for r in shortage_prob])
+    rows = np.array([len(r) for r in backorder_prob])
     ends = rows.cumsum()
     item = np.arange(len(rows)).repeat(rows)
-    price = np.array(unit_cost, dtype=float)[item]
-    quotients = np.concatenate(shortage_prob) / price
+    price = np.array(unit_price, dtype=float)[item]
+    quotients = np.concatenate(backorder_prob) / price
     keys = quotients.copy()
     # nothing is bought at the last row of a table
     keys[ends - 1] = -math.inf
@@ -517,7 +520,7 @@ def _sorted_purchases(
     if rises.any():
         for own in np.split(keys, ends[:-1]):
             np.minimum.accumulate(own, out=own)
-    most = _most_purchases(unit_cost, cost_cap)
+    most = _most_purchases(unit_price, cost_cap)
     if most < len(keys):
         candidates = np.flatnonzero(keys >= -np.partition(-keys, int(most))[int(most)])
         order = candidates[(-keys[candidates]).argsort(kind="stable")]
@@ -532,19 +535,19 @@ def _sorted_purchases(
 
 
 def _purchases_in_turn(
-    unit_cost: Sequence[float], shortage_prob: Sequence[np.ndarray], cost_cap: float
+    unit_price: Sequence[float], backorder_prob: Sequence[np.ndarray], cost_cap: float
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """The item bought at each step, the one with the largest quotient at
     its stock, its stock then, that quotient, and the cost from step 0 on."""
-    items = range(len(unit_cost))
-    number = Decimal if isinstance(shortage_prob[0][0], Decimal) else float
-    divisor = [number(cost) for cost in unit_cost]
-    shortage_prob = [r.tolist() for r in shortage_prob]
+    items = range(len(unit_price))
+    number = Decimal if isinstance(backorder_prob[0][0], Decimal) else float
+    divisor = [number(price) for price in unit_price]
+    backorder_prob = [r.tolist() for r in backorder_prob]
     level = [0] * len(items)
     # each item's quotient R_j(s_j) / c_j at its stock, below any other once its table is at its end
     used_up = -math.inf
     with localcontext(decimal_context()):
-        quotients = [r[0] / d if len(r) > 1 else used_up for r, d in zip(shortage_prob, divisor, strict=True)]
+        quotients = [r[0] / d if len(r) > 1 else used_up for r, d in zip(backorder_prob, divisor, strict=True)]
         bought, levels, values, costs = [], [], [], [0.0]
         while costs[-1] < cost_cap:
             best = max(items, key=quotients.__getitem__)
@@ -553,24 +556,26 @@ def _purchases_in_turn(
                 break
             level[best] += 1
             at = level[best]
-            quotients[best] = shortage_prob[best][at] / divisor[best] if at < len(shortage_prob[best]) - 1 else used_up
+            quotients[best] = (
+                backorder_prob[best][at] / divisor[best] if at < len(backorder_prob[best]) - 1 else used_up
+            )
             bought.append(best)
             levels.append(at)
             values.append(value)
-            costs.append(costs[-1] + unit_cost[best])
+            costs.append(costs[-1] + unit_price[best])
     return np.array(bought, dtype=int), np.array(levels, dtype=int), np.array(values, dtype=float), np.array(costs)
 
 
 def analytic_efficient_solutions(params: SingleBaseMultiLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:
-    """`efficient_solutions` of the `item_tables`, from the items' stock on
-    hand, or with `start_at_pipeline_mean` their pipelines' means, that
+    """`efficient_solutions` of the `item_tables`, from the items' existing
+    quantity, or with `start_at_pipeline_mean` their pipelines' means, that
     stock bought first, at raised precision if asked."""
     params, start_cost = _from_start(params)
     table = efficient_solutions(
         item_tables(params, raised_precision=raised_precision),
         params.cost_cap,
         params.number_of_systems,
-        least_stocks={item.item_name: item.stock_on_hand for item in params.items},
+        least_stocks={item.item_name: item.existing_quantity for item in params.items},
     )
     return pay_for_start(table, start_cost)
 

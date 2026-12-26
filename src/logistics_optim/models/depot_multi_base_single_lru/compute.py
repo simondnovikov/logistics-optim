@@ -86,7 +86,7 @@ def max_total_stock(params: DepotMultiBaseSingleLRUInput) -> int:
     """s^max: the largest number of spares, depot and bases together, that
     costs at most `cost_cap`, allowing `COST_CAP_TOLERANCE` spares. From
     least stocks it is the most that can be bought above them."""
-    return math.floor(params.cost_cap / params.unit_cost + COST_CAP_TOLERANCE)
+    return math.floor(params.cost_cap / params.unit_price + COST_CAP_TOLERANCE)
 
 
 def table_rows(params: DepotMultiBaseSingleLRUInput, *, raised_precision: bool = False) -> int:
@@ -111,7 +111,7 @@ def pipeline_start(
     params: DepotMultiBaseSingleLRUInput, least_stocks: Mapping[str, int] | None = None
 ) -> PipelineStart:
     """Where the curve starts (`logistics_optim.pipeline_start`), by `depot`
-    and base name, with `least_stocks` on hand: a base's pipeline is the
+    and base name, with `least_stocks` already there: a base's pipeline is the
     units on their way to it, with no wait at the depot."""
     held = _least_stocks(params, least_stocks)
     if not params.start_at_pipeline_mean:
@@ -125,7 +125,7 @@ def pipeline_start(
                 params.item_name,
                 on=True,
                 means=means,
-                unit_costs=dict.fromkeys(means, params.unit_cost),
+                unit_prices=dict.fromkeys(means, params.unit_price),
                 held=held,
             )
         ],
@@ -367,7 +367,7 @@ def postcheck(
         table,
         in_decimal=raised_precision,
         empty=empty_findings(params, table),
-        stock_on_hand=bool(pipeline_start(params).on),
+        existing_quantity=bool(pipeline_start(params).on),
     )
 
 
@@ -441,7 +441,7 @@ def _depot_input(params: DepotMultiBaseSingleLRUInput, least_stock: int = 0) -> 
     return SingleBaseSingleLRUInput(
         arrival_rate=depot_arrival_rate(params),
         mean_repair_time=depot_time(params),
-        unit_cost=params.unit_cost,
+        unit_price=params.unit_price,
         max_stock_level=least_stock + max_total_stock(params),
         item_name=DEPOT,
     )
@@ -485,17 +485,18 @@ def _pipeline_moments(
 
 
 def negative_binomial_table(
-    name: str, mean: float, excess: float, unit_cost: float, max_stock_level: int
+    name: str, mean: float, excess: float, unit_price: float, max_stock_level: int
 ) -> pd.DataFrame:
-    """A base's backorder table for s = 0..max_stock_level when its pipeline
-    is negative binomial with this mean and `excess` V - 1, its
-    variance-to-mean ratio V less 1, above 0, (3.14)-(3.15). In doubles the shortage probability and EBO of every row
-    are summed from their definitions, as Model 1's are
+    """A base's backorder table for s = 0..max_stock_level when its pipeline is
+    negative binomial with this mean and `excess` V - 1, its variance-to-mean
+    ratio V less 1, above 0, (3.14)-(3.15). In doubles the backorder
+    probability and EBO of every row are summed from their definitions, as
+    Model 1's are
     (`logistics_optim.tails.negative_binomial_backorder_moments`); for a
     `Decimal` mean and excess they follow by Model 1's recursions from the
     probabilities, carried as their logarithms
     (`decimal_log_negative_binomial`), in the active decimal context."""
-    return columns_table(negative_binomial_columns(mean, excess, max_stock_level), name, unit_cost)
+    return columns_table(negative_binomial_columns(mean, excess, max_stock_level), name, unit_price)
 
 
 def negative_binomial_columns(mean: float, excess: float, max_stock_level: int) -> Columns:
@@ -510,15 +511,15 @@ def negative_binomial_columns(mean: float, excess: float, max_stock_level: int) 
         p, r, ebo = (np.array(column, dtype=object) for column in (p, r, ebo))
     else:
         p, r, ebo, *_ = negative_binomial_backorder_moments(mean, excess, 0, max_stock_level + 1)
-    return {"p": p, "shortage_prob": r, "expected_backorders": ebo}
+    return {"p": p, "backorder_prob": r, "expected_backorders": ebo}
 
 
-def empty_pipeline_table(name: str, mean: float, unit_cost: float, max_stock_level: int) -> pd.DataFrame:
+def empty_pipeline_table(name: str, mean: float, unit_price: float, max_stock_level: int) -> pd.DataFrame:
     """A base's backorder table when its pipeline mean is not positive: no
     transport time from the depot and no depot backorders in the arithmetic
     used, so the pipeline holds nothing and nothing is backordered. `mean`
     only gives the arithmetic (`float` or `Decimal`)."""
-    return columns_table(empty_pipeline_columns(mean, max_stock_level), name, unit_cost)
+    return columns_table(empty_pipeline_columns(mean, max_stock_level), name, unit_price)
 
 
 def empty_pipeline_columns(mean: float, max_stock_level: int) -> Columns:
@@ -526,7 +527,7 @@ def empty_pipeline_columns(mean: float, max_stock_level: int) -> Columns:
     zeros = np.full(max_stock_level + 1, mean * 0)
     p = zeros.copy()
     p[0] += 1
-    return {"p": p, "shortage_prob": zeros, "expected_backorders": zeros}
+    return {"p": p, "backorder_prob": zeros, "expected_backorders": zeros}
 
 
 def base_pipelines(
@@ -604,7 +605,7 @@ def base_tables(
         levels = max_total_stock(params) - depot_stock
     levels_of = {base.arrival_rate: levels for base in params.bases}
     columns = _base_columns(params, depot_stock, depot_ebo, depot_vbo, levels_of, raised_precision=raised_precision)
-    return {name: columns_table(own, name, params.unit_cost) for name, own in columns.items()}
+    return {name: columns_table(own, name, params.unit_price) for name, own in columns.items()}
 
 
 def _base_columns(
@@ -635,7 +636,7 @@ def _base_columns(
                     poisson = SingleBaseSingleLRUInput(
                         arrival_rate=base.arrival_rate,
                         mean_repair_time=values[0],
-                        unit_cost=params.unit_cost,
+                        unit_price=params.unit_price,
                         max_stock_level=levels,
                         item_name=name,
                     )
@@ -675,7 +676,7 @@ def _base_backorders(
         for stock in depot_stocks:
             levels_of = {rate: top - stock + most for rate, most in held.items()}
             columns = _base_columns(params, stock, depot_ebo[stock], depot_vbo[stock], levels_of, raised_precision=True)
-            tables = (Backorders(own["shortage_prob"], own["expected_backorders"]) for own in columns.values())
+            tables = (Backorders(own["backorder_prob"], own["expected_backorders"]) for own in columns.values())
             yield from_least(tables, stock)
         return
     # bases with the same arrival rate have the same pipeline
@@ -726,10 +727,10 @@ def _fixed_depot_curve(
     held = sum(least.values())
     levels = least[DEPOT] + max_total_stock(params) - depot_stock
     allocation = marginal_allocation(
-        [params.unit_cost] * len(names),
+        [params.unit_price] * len(names),
         [table.r for table in tables],
         [table.ebo for table in tables],
-        params.unit_cost * max(levels, 1),
+        params.unit_price * max(levels, 1),
     )
     # the costs added up may end a rounding below the cap, and one step more be taken
     steps = slice(levels + 1)
@@ -740,7 +741,7 @@ def _fixed_depot_curve(
         **{f"stock_level_{name}": least[name] + allocation.stock[steps, j] for j, name in enumerate(names)},
         "base_purchased": allocation.purchased_names(names)[steps],
         "marginal_value": allocation.marginal_value[steps],
-        "cumulative_cost": params.unit_cost * (total_stock - held),
+        "cumulative_cost": params.unit_price * (total_stock - held),
         "expected_backorders": allocation.expected_backorders[steps],
         "depot_expected_backorders": np.full(len(total_stock), float(depot_ebo)),
         "depot_backorder_variance": np.full(len(total_stock), float(depot_vbo)),

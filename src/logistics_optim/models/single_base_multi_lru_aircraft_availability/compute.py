@@ -50,7 +50,7 @@ def _as_model_1(item: Item, max_stock_level: int | None = None) -> SingleBaseSin
     return SingleBaseSingleLRUInput(
         arrival_rate=item.arrival_rate,
         mean_repair_time=item.mean_repair_time,
-        unit_cost=item.unit_cost,
+        unit_price=item.unit_price,
         max_stock_level=item.max_stock_level if max_stock_level is None else max_stock_level,
         item_name=item.item_name,
     )
@@ -59,15 +59,15 @@ def _as_model_1(item: Item, max_stock_level: int | None = None) -> SingleBaseSin
 def pipeline_start(params: AircraftAvailabilityInput) -> PipelineStart:
     """Where the list starts (`logistics_optim.pipeline_start`), by item name."""
     if not any(item.start_at_pipeline_mean for item in params.items):
-        return no_start({item.item_name: {item.item_name: item.stock_on_hand} for item in params.items})
+        return no_start({item.item_name: {item.item_name: item.existing_quantity} for item in params.items})
     return starting_stocks(
         [
             ItemStart(
                 item.item_name,
                 on=item.start_at_pipeline_mean,
                 means={item.item_name: item.arrival_rate * item.mean_repair_time},
-                unit_costs={item.item_name: item.unit_cost},
-                held={item.item_name: item.stock_on_hand},
+                unit_prices={item.item_name: item.unit_price},
+                held={item.item_name: item.existing_quantity},
                 max_stock_level=item.max_stock_level,
             )
             for item in params.items
@@ -77,46 +77,58 @@ def pipeline_start(params: AircraftAvailabilityInput) -> PipelineStart:
 
 
 def _from_start(params: AircraftAvailabilityInput, start: PipelineStart) -> AircraftAvailabilityInput:
-    """This input with the stock the list starts from as its stock on hand,
+    """This input with the stock the list starts from as its existing quantity,
     and `cost_cap` less what that stock costs."""
     if not start.on:
         return params
     items = [
-        item.model_copy(update={"stock_on_hand": start.stocks[item.item_name][item.item_name]}) for item in params.items
+        item.model_copy(update={"existing_quantity": start.stocks[item.item_name][item.item_name]})
+        for item in params.items
     ]
     return params.model_copy(update={"items": items, "cost_cap": params.cost_cap - start.cost})
 
 
 def _exact_installed(params: AircraftAvailabilityInput) -> dict[str, Decimal]:
-    sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
+    sizes = {
+        product_variant.product_variant_name: product_variant.number_of_systems
+        for product_variant in params.product_variants
+    }
     installed = dict.fromkeys((item.item_name for item in params.items), Decimal(0))
     with localcontext(decimal_context()):
         for a in params.applications:
             installed[a.item_name] = installed.get(a.item_name, Decimal(0)) + (
-                a.qpa * Decimal(a.application_share) * sizes[a.subtype_name]
+                a.quantity_per_system * Decimal(a.application_share) * sizes[a.product_variant_name]
             )
     return installed
 
 
 def beyond_largest_double(params: AircraftAvailabilityInput) -> list[str]:
-    """The fleet, the subtypes' aircraft, the qpa and the installed units,
-    one text each, that are beyond the largest double: in doubles they
-    would overflow."""
+    """The fleet, the product variants' aircraft, the quantity_per_system and
+    the installed units, one text each, that are beyond the largest double: in
+    doubles they would overflow."""
     found = []
     if not _fits_a_double(params.number_of_systems):
         found.append(f"the fleet: {_text(Decimal(params.number_of_systems))} aircraft")
-    sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
+    sizes = {
+        product_variant.product_variant_name: product_variant.number_of_systems
+        for product_variant in params.product_variants
+    }
     found += [f"{name}: {_text(Decimal(size))} aircraft" for name, size in sizes.items() if not _fits_a_double(size)]
     totals: dict[str, float] = defaultdict(float)
     for a in params.applications:
-        if not _fits_a_double(a.qpa):
-            found.append(f"{a.item_name} on {a.subtype_name}: qpa {_text(Decimal(a.qpa))}")
+        if not _fits_a_double(a.quantity_per_system):
+            found.append(
+                f"{a.item_name} on {a.product_variant_name}: "
+                f"quantity_per_system {_text(Decimal(a.quantity_per_system))}"
+            )
             totals[a.item_name] = math.inf
-        elif not _fits_a_double(sizes[a.subtype_name]):
+        elif not _fits_a_double(sizes[a.product_variant_name]):
             # its installed units may still fit; counted exactly below
             totals[a.item_name] = math.inf
         else:
-            totals[a.item_name] += float(a.qpa) * a.application_share * float(sizes[a.subtype_name])
+            totals[a.item_name] += (
+                float(a.quantity_per_system) * a.application_share * float(sizes[a.product_variant_name])
+            )
     # a sum that overflowed as doubles, counted exactly
     exact = _exact_installed(params) if any(math.isinf(total) for total in totals.values()) else {}
     found += [f"{name}: {_text(exact[name])} installed units" for name in exact if not math.isfinite(float(exact[name]))]
@@ -132,10 +144,11 @@ def _fits_a_double(value: int) -> bool:
 
 
 def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[str, Any]:
-    """Each item's units installed over the fleet: the sum of qpa *
-    application_share * number_of_systems over the subtypes it is on, in
-    `Decimal` if `in_decimal`. `ValueError` in doubles where the fleet, a
-    subtype's aircraft, a qpa or a sum is `beyond_largest_double`."""
+    """Each item's units installed over the fleet: the sum of
+    quantity_per_system * application_share * number_of_systems over the
+    product variants it is on, in `Decimal` if `in_decimal`. `ValueError` in
+    doubles where the fleet, a product variant's aircraft, a
+    quantity_per_system or a sum is `beyond_largest_double`."""
     if in_decimal:
         return _exact_installed(params)
     beyond = beyond_largest_double(params)
@@ -145,32 +158,39 @@ def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = Fal
             "analytic_shopping_list does so by itself (runs_in_decimal), component_tables when given "
             "item_tables(params, raised_precision=True); call installed_units with in_decimal=True."
         )
-    sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
+    sizes = {
+        product_variant.product_variant_name: product_variant.number_of_systems
+        for product_variant in params.product_variants
+    }
     installed = dict.fromkeys((item.item_name for item in params.items), 0.0)
     for a in params.applications:
-        installed[a.item_name] += a.qpa * float(a.application_share) * sizes[a.subtype_name]
+        installed[a.item_name] += a.quantity_per_system * float(a.application_share) * sizes[a.product_variant_name]
     return installed
 
 
 def _exact_use_factors(params: AircraftAvailabilityInput) -> dict[tuple[str, str], Decimal]:
-    flown = {item.item_name for item in params.items if item.demand_per_flying_hour}
-    factors = {(a.item_name, a.subtype_name): Decimal(1) for a in params.applications}
-    if not flown:
+    by_hour = {item.item_name for item in params.items if item.demand_per_operating_hour}
+    factors = {(a.item_name, a.product_variant_name): Decimal(1) for a in params.applications}
+    if not by_hour:
         return factors
-    subtypes = {subtype.subtype_name: subtype for subtype in params.subtypes}
+    product_variants = {
+        product_variant.product_variant_name: product_variant for product_variant in params.product_variants
+    }
     installed: dict[str, Decimal] = defaultdict(Decimal)
     hours: dict[str, Decimal] = defaultdict(Decimal)
     with localcontext(decimal_context()):
         for a in params.applications:
-            if a.item_name in flown:
-                subtype = subtypes[a.subtype_name]
-                units = a.qpa * Decimal(a.application_share) * subtype.number_of_systems
+            if a.item_name in by_hour:
+                product_variant = product_variants[a.product_variant_name]
+                units = a.quantity_per_system * Decimal(a.application_share) * product_variant.number_of_systems
                 installed[a.item_name] += units
-                hours[a.item_name] += units * Decimal(subtype.utilization_per_system)
+                hours[a.item_name] += units * Decimal(product_variant.operating_hours_per_system)
         for a in params.applications:
-            if a.item_name in flown:
-                factors[a.item_name, a.subtype_name] = (
-                    Decimal(subtypes[a.subtype_name].utilization_per_system) * installed[a.item_name] / hours[a.item_name]
+            if a.item_name in by_hour:
+                factors[a.item_name, a.product_variant_name] = (
+                    Decimal(product_variants[a.product_variant_name].operating_hours_per_system)
+                    * installed[a.item_name]
+                    / hours[a.item_name]
                 )
     return factors
 
@@ -189,12 +209,12 @@ def beyond_doubles(factors: dict[tuple[str, str], Decimal]) -> dict[tuple[str, s
 
 
 def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) -> dict[tuple[str, str], Any]:
-    """The use factor of equation (2.3) per (item, subtype) the item is
-    installed on. For an item with `demand_per_flying_hour`: the subtype's
-    `utilization_per_system` over the average utilization of the item's
-    installed units (weighted by how many are installed on each subtype),
+    """The use factor of equation (2.3) per (item, product variant) the item is
+    installed on. For an item with `demand_per_operating_hour`: the product variant's
+    `operating_hours_per_system` over the average operating hours of the item's
+    installed units (weighted by how many are installed on each product variant),
     so that the installed units' factors average 1. For any other item, 1:
-    its removals do not follow flying hours (equation (2.1)).
+    its removals do not follow operating hours (equation (2.1)).
 
     Computed in `Decimal`, where the sums of hours cannot overflow, and
     rounded to doubles unless `in_decimal`. `ValueError` for doubles when
@@ -207,7 +227,9 @@ def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) 
     if unusable:
         raise ValueError(
             "These use factors (equation 2.3) are beyond the range of doubles: "
-            + "; ".join(f"{name} on {subtype}: {_text(value)}" for (name, subtype), value in unusable.items())
+            + "; ".join(
+                f"{name} on {product_variant}: {_text(value)}" for (name, product_variant), value in unusable.items()
+            )
             + ". Compute at raised precision: analytic_shopping_list does so by itself (runs_in_decimal), "
             "component_tables when given item_tables(params, raised_precision=True); call use_factors with "
             "in_decimal=True."
@@ -218,7 +240,7 @@ def use_factors(params: AircraftAvailabilityInput, *, in_decimal: bool = False) 
 def runs_in_decimal(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> bool:
     """Whether the run is computed at raised precision: when it is asked
     for, when a use factor is `beyond_doubles`, or when the fleet, a
-    subtype's aircraft, a qpa or an item's installed units are
+    product variant's aircraft, a quantity_per_system or an item's installed units are
     `beyond_largest_double`."""
     return raised_precision or bool(beyond_doubles(_exact_use_factors(params))) or bool(beyond_largest_double(params))
 
@@ -244,10 +266,10 @@ def log_item_availability(
 ) -> dict[str, Any]:
     """The natural logarithm of equation (2.2) for each item in
     `expected_backorders` (a value or an array of values per item): of the
-    subtypes' component availabilities (equation (2.4),
+    product variants' component availabilities (equation (2.4),
     `log_component_availability`) averaged with their number of aircraft
-    as weights, 1 on a subtype the item is not installed on. An item on
-    every aircraft of a single subtype keeps its component's logarithm as
+    as weights, 1 on a product variant the item is not installed on. An item on
+    every aircraft of a single product variant keeps its component's logarithm as
     it is. Otherwise, with w the weights and l the logarithms, the mean is
     `1 + s`, s = sum w (exp(l) - 1), and its logarithm `ln(1 + s)` while
     s > -1/2, `ln(sum w exp(l))` as a log-sum-exp below, so that it keeps its digits near 1
@@ -255,7 +277,10 @@ def log_item_availability(
     number = Decimal if in_decimal else float
     installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
     factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
-    sizes = {subtype.subtype_name: subtype.number_of_systems for subtype in params.subtypes}
+    sizes = {
+        product_variant.product_variant_name: product_variant.number_of_systems
+        for product_variant in params.product_variants
+    }
     fleet = params.number_of_systems
     by_item = defaultdict(list)
     for a in params.applications:
@@ -263,11 +288,15 @@ def log_item_availability(
     log_availability = {}
     with localcontext(decimal_context()):
         for name, ebo in expected_backorders.items():
-            uncarried = number(fleet - sum(sizes[a.subtype_name] for a in by_item[name])) / fleet
-            weights = [number(sizes[a.subtype_name]) / fleet for a in by_item[name]]
+            uncarried = number(fleet - sum(sizes[a.product_variant_name] for a in by_item[name])) / fleet
+            weights = [number(sizes[a.product_variant_name]) / fleet for a in by_item[name]]
             logs = [
                 log_component_availability(
-                    ebo, installed[name], a.qpa, number(a.application_share), factors[name, a.subtype_name]
+                    ebo,
+                    installed[name],
+                    a.quantity_per_system,
+                    number(a.application_share),
+                    factors[name, a.product_variant_name],
                 )
                 for a in by_item[name]
             ]
@@ -319,12 +348,14 @@ def log_availability_rate(log_component_availabilities: Any) -> Any:
 
 
 def starting_backorders(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> dict[str, Any]:
-    """Each item's expected backorders at its stock on hand, from Model 1's
+    """Each item's expected backorders at its existing quantity, from Model 1's
     table up to that level (`Decimal` at raised precision)."""
     return {
         item.item_name: backorder_table(
-            _as_model_1(item, item.stock_on_hand), raised_precision=raised_precision, decimal_values=raised_precision
-        ).loc[item.stock_on_hand, "expected_backorders"]
+            _as_model_1(item, item.existing_quantity),
+            raised_precision=raised_precision,
+            decimal_values=raised_precision,
+        ).loc[item.existing_quantity, "expected_backorders"]
         for item in params.items
     }
 
@@ -338,22 +369,22 @@ def check_slots(
 ) -> None:
     """`ValueError` where equation (2.4) is not a probability: an item
     whose use factor times expected backorders over installed units is
-    above 1 on some subtype at the stock it starts from, its
-    `stock_on_hand` (`backorders`). Buying stock only lowers it."""
+    above 1 on some product variant at the stock it starts from, its
+    `existing_quantity` (`backorders`). Buying stock only lowers it."""
     in_decimal = isinstance(next(iter(backorders.values())), Decimal)
     installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
     factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
-    stock = {item.item_name: item.stock_on_hand for item in params.items}
+    stock = {item.item_name: item.existing_quantity for item in params.items}
     problems, refused = [], set()
     with localcontext(decimal_context()):
         for a in params.applications:
             name = a.item_name
-            share = factors[name, a.subtype_name] * backorders[name] / installed[name]
+            share = factors[name, a.product_variant_name] * backorders[name] / installed[name]
             if share > 1:
                 refused.add(name)
                 problems.append(
-                    f"{name} on {a.subtype_name}: at stock level {stock[name]}, U * EBO / T = {_text(share)} "
-                    f"(use factor {_text(factors[name, a.subtype_name])}, {_text(backorders[name])} expected "
+                    f"{name} on {a.product_variant_name}: at stock level {stock[name]}, U * EBO / T = {_text(share)} "
+                    f"(use factor {_text(factors[name, a.product_variant_name])}, {_text(backorders[name])} expected "
                     f"backorders, {_text(installed[name])} installed units)"
                 )
     if problems:
@@ -366,10 +397,10 @@ def check_slots(
             "The product formula (O'Malley, eq. 2.4) needs the probability that an installed slot waits for a spare, "
             "U * EBO / T, to be at most 1, and it is above 1 for: "
             + "; ".join(problems)
-            + ". More units are expected to be waiting than the subtype's share of the installed units. Raise "
-            "stock_on_hand, if that stock is owned, until it is at most 1, "
+            + ". More units are expected to be waiting than the product variant's share of the installed units. Raise "
+            "existing_quantity, if that stock is owned, until it is at most 1, "
             + ("or start from a stock that is bought, with start_at_pipeline_mean, " if off else "")
-            + "or check the arrival rate, repair time, qpa and application_share."
+            + "or check the arrival rate, repair time, quantity_per_system and application_share."
             + (f" start_at_pipeline_mean is on, but not every start is made. {not_made}" if not_made else "")
         )
 
@@ -391,10 +422,10 @@ def component_tables(
     *,
     factors: dict[tuple[str, str], Any] | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """Per item, from its stock on hand up: `expected_backorders` and
+    """Per item, from its existing quantity up: `expected_backorders` and
     `log_component_availability` (the natural logarithm of the item's
     availability, equation (2.2), from `log_item_availability`) at each
-    stock level, and `unit_cost`, in the arithmetic of `item_tables`' values
+    stock level, and `unit_price`, in the arithmetic of `item_tables`' values
     (`factors`, the use factors, in the same; computed when not given).
     `ValueError` (`check_slots`) before any is computed if one is not a
     probability."""
@@ -402,7 +433,7 @@ def component_tables(
     in_decimal = isinstance(first["expected_backorders"].iloc[0], Decimal)
     installed = installed_units(params, in_decimal=in_decimal)
     factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
-    start = {item.item_name: item.stock_on_hand for item in params.items}
+    start = {item.item_name: item.existing_quantity for item in params.items}
     check_slots(
         params,
         {name: table.loc[start[name], "expected_backorders"] for name, table in item_tables.items()},
@@ -422,7 +453,7 @@ def component_tables(
                 "item": name,
                 "expected_backorders": list(backorders[name]),
                 "log_component_availability": list(log_availability[name]),
-                "unit_cost": table["unit_cost"].iloc[0],
+                "unit_price": table["unit_price"].iloc[0],
             },
             index=pd.RangeIndex(start[name], start[name] + len(backorders[name]), name="stock_level"),
         )
@@ -473,8 +504,8 @@ def shopping_list(component_tables: dict[str, pd.DataFrame], cost_cap: float) ->
     rounding of its first terms; it is `log_availability_rate` at the row's stock
     levels; `-inf` while an item's q is 0), `availability` (its
     exponential, taken per row), and one `stock_level_<item_name>` column
-    per item. The sort values are differences of ln q. Step 0 is the stock on
-    hand. A step that takes the cumulative cost to or past `cost_cap` is
+    per item. The sort values are differences of ln q. Step 0 is the existing
+    quantity. A step that takes the cumulative cost to or past `cost_cap` is
     the last; the list also ends when every item reaches its
     `max_stock_level`.
 
@@ -496,8 +527,8 @@ def shopping_list(component_tables: dict[str, pd.DataFrame], cost_cap: float) ->
 def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataFrame:
     names = list(tables)
     in_decimal = isinstance(next(iter(tables.values()))["log_component_availability"].iloc[0], Decimal)
-    unit_cost = {name: float(table["unit_cost"].iloc[0]) for name, table in tables.items()}
-    divisor = {name: Decimal(cost) if in_decimal else cost for name, cost in unit_cost.items()}
+    unit_price = {name: float(table["unit_price"].iloc[0]) for name, table in tables.items()}
+    divisor = {name: Decimal(price) if in_decimal else price for name, price in unit_price.items()}
     backorders = {name: dict(table["expected_backorders"].items()) for name, table in tables.items()}
     logs = {name: list(table["log_component_availability"]) for name, table in tables.items()}
     stock = {name: int(table.index[0]) for name, table in tables.items()}
@@ -535,7 +566,7 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
         name = names[index]
         low, high, _ = segments[name][position]
         stock[name] = high
-        total_cost += (high - low) * unit_cost[name]
+        total_cost += (high - low) * unit_price[name]
         current_backorders[index] = backorders[name][high]
         current_logs[index] = logs[name][high - tables[name].index[0]]
         rows.append(row(len(rows), name, high - low, -negated))
@@ -547,11 +578,12 @@ def _shopping_list(tables: dict[str, pd.DataFrame], cost_cap: float) -> pd.DataF
 
 
 def analytic_shopping_list(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> pd.DataFrame:
-    """`shopping_list(component_tables(params, item_tables(params)),
-    params.cost_cap)`, at raised precision if asked, or if a use factor, the fleet,
-    a subtype's aircraft, a qpa or installed units are beyond the range of
-    doubles (`runs_in_decimal`). An item with `start_at_pipeline_mean` starts
-    from `pipeline_start`'s stock, which the costs and `cost_cap` count."""
+    """`shopping_list(component_tables(params, item_tables(params)), params.cost_cap)`,
+    at raised precision if asked, or if a use factor, the fleet, a product
+    variant's aircraft, a quantity_per_system or installed units are beyond the
+    range of doubles (`runs_in_decimal`). An item with `start_at_pipeline_mean`
+    starts from `pipeline_start`'s stock, which the costs and `cost_cap`
+    count."""
     start = pipeline_start(params)
     params = _from_start(params, start)
     in_decimal, _, factors, _ = _arithmetic(params, raised_precision)
@@ -575,13 +607,15 @@ def table_rows(params: AircraftAvailabilityInput, *, raised_precision: bool = Fa
     above the stock every item starts from and at most Model 2's
     `allocation_steps` under the cost cap (a step buys one unit or more)."""
     params = _from_start(params, pipeline_start(params))
-    levels = [item.max_stock_level - item.stock_on_hand for item in params.items]
-    steps = allocation_steps([item.unit_cost for item in params.items], [as_work(level) for level in levels], params.cost_cap)
+    levels = [item.max_stock_level - item.existing_quantity for item in params.items]
+    steps = allocation_steps(
+        [item.unit_price for item in params.items], [as_work(level) for level in levels], params.cost_cap
+    )
     return min(sum(levels), math.floor(steps)) + 1 if math.isfinite(steps) else sum(levels) + 1
 
 
 # The work, in the unit of Model 1's `work`, of each stock level of an item
-# from its stock on hand (its ln q and hull), of each subtype it is installed
+# from its existing quantity (its ln q and hull), of each product variant it is installed
 # on at that level (equation (2.4)), of a step of the list and of each item's
 # stock written in it; `Decimal` levels and terms cost DECIMAL_TIMES as much
 LEVEL_WORK = 3.0
@@ -593,15 +627,16 @@ STOCK_WORK = 1.0
 # fixed cost, about 1.7 ms measured, whatever the table's size)
 RUN_WORK = 1000.0
 ITEM_CHECK_WORK = 1000.0
-# and of each application, whatever the stock levels: its use factor, its
-# installed units and its slots, in precompute, the core and postcheck
-# (about 17 to 42 microseconds an application measured, the most for items
-# flown on a share of their subtypes, and about 16 more for postcheck's check of the slots)
+# and of each application, whatever the stock levels: its use factor, its installed units and its
+# slots, in precompute, the core and postcheck (about 17 to 42 microseconds an application measured,
+# the most for items with hourly demand on a share of their product variants, and about 16 more for
+# postcheck's check of the slots)
 APPLICATION_RUN_WORK = 30.0
-# per subtype, each call's passes over the subtypes (sizes, fleet, use factors), whether or not an item is on it
-SUBTYPE_WORK = 3.0
-# and, at raised precision, of each subtype at each level: equation (2.4) in
-# logarithms, a Decimal ln(1 - x), and on several subtypes or a share an
+# per product variant, each call's passes over the product variants (sizes, fleet, use factors),
+# whether or not an item is on it
+PRODUCT_VARIANT_WORK = 3.0
+# and, at raised precision, of each product variant at each level: equation (2.4) in
+# logarithms, a Decimal ln(1 - x), and on several product variants or a share an
 # exponential and a logarithm more (about 10 to 280 microseconds a term
 # measured, the most for half the slots empty on a share of the aircraft)
 DECIMAL_LOG_WORK = 100.0
@@ -612,13 +647,13 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     elementary steps `analytic_shopping_list(params,
     raised_precision=raised_precision)` takes, known without running it:
     Model 1's `tables_work` for the items' tables (one per distinct
-    pipeline), its levels from the stock
-    on hand with their applications, and the steps of the list. It also
-    counts the item tables `precompute` (up to the stock on hand) and
+    pipeline), its levels from the existing
+    quantity with their applications, and the steps of the list. It also
+    counts the item tables `precompute` (up to the existing quantity) and
     `postcheck` (up to `max_stock_level` at most, and for an item it never
-    bought, up to its stock on hand and its `max_stock_level`) compute
+    bought, up to its existing quantity and its `max_stock_level`) compute
     again, each item's Model 1 postcheck, each application's use factor,
-    slots and postcheck, and the passes over the subtypes, so that it bounds
+    slots and postcheck, and the passes over the product variants, so that it bounds
     the three together. At the precision the run uses
     (`runs_in_decimal`), and from the stock the list starts from."""
     params = _from_start(params, pipeline_start(params))
@@ -629,23 +664,23 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
     times = DECIMAL_TIMES if raised_precision else 1.0
     tables = 2 * tables_work([_as_model_1(item) for item in params.items], raised_precision=raised_precision)
     tables += 2 * tables_work(
-        [_as_model_1(item, item.stock_on_hand) for item in params.items], raised_precision=raised_precision
+        [_as_model_1(item, item.existing_quantity) for item in params.items], raised_precision=raised_precision
     )
     levels = terms = 0.0
     for item in params.items:
-        stock_levels = as_work(item.max_stock_level - item.stock_on_hand + 1)
+        stock_levels = as_work(item.max_stock_level - item.existing_quantity + 1)
         levels += stock_levels * (LEVEL_WORK + APPLICATION_WORK * applications[item.item_name])
         if applications[item.item_name]:
             terms += stock_levels * applications[item.item_name]
     steps = allocation_steps(
-        [item.unit_cost for item in params.items],
-        [as_work(item.max_stock_level - item.stock_on_hand) for item in params.items],
+        [item.unit_price for item in params.items],
+        [as_work(item.max_stock_level - item.existing_quantity) for item in params.items],
         params.cost_cap,
     )
     checks = (
         ITEM_CHECK_WORK * len(params.items)
         + APPLICATION_RUN_WORK * len(params.applications)
-        + SUBTYPE_WORK * len(params.subtypes)
+        + PRODUCT_VARIANT_WORK * len(params.product_variants)
     )
     logarithms = DECIMAL_LOG_WORK * terms if raised_precision else 0.0
     return finite_or_inf(
@@ -659,16 +694,15 @@ def work(params: AircraftAvailabilityInput, *, raised_precision: bool = False) -
 
 
 def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> list[Check]:
-    """How this input's result will be computed, as a record: the items'
-    input paths, every item's Model 1 decision, the start at the pipelines'
-    means (`start_checks`), the use factors and the arithmetic of the list;
-    a warning for an item with no availability at the stock it starts from
-    or no stock to buy, and for use factors beyond the range of doubles or a
-    qpa or installed units beyond the largest double, for which the run is
-    computed at raised precision.
-    `ValueError` if an item cannot be tabulated (Model 1's range) or
-    equation (2.4) is not a probability at the stock it starts from
-    (`check_slots`)."""
+    """How this input's result will be computed, as a record: the items' input
+    paths, every item's Model 1 decision, the start at the pipelines' means
+    (`start_checks`), the use factors and the arithmetic of the list; a warning
+    for an item with no availability at the stock it starts from or no stock to
+    buy, and for use factors beyond the range of doubles or a
+    quantity_per_system or installed units beyond the largest double, for which
+    the run is computed at raised precision. `ValueError` if an item cannot be
+    tabulated (Model 1's range) or equation (2.4) is not a probability at the
+    stock it starts from (`check_slots`)."""
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
     in_decimal, installed, factors, exact = _arithmetic(params, raised_precision)
@@ -682,7 +716,11 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     large = beyond_largest_double(params)
     causes = [
         *(["a use factor is beyond the range of doubles"] if beyond else []),
-        *(["a fleet, a qpa or an item's installed units are beyond the largest double"] if large else []),
+        *(
+            ["a fleet, a quantity_per_system or an item's installed units are beyond the largest double"]
+            if large
+            else []
+        ),
     ]
     if automatic:
         # Model 1 records raised precision as requested; here the input asked for it
@@ -693,7 +731,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
         ]
     start = pipeline_start(params)
     params = _from_start(params, start)
-    starts_at = "the stock it starts from" if start.on else "its stock on hand"
+    starts_at = "the stock it starts from" if start.on else "its existing quantity"
     backorders = starting_backorders(params, raised_precision=in_decimal)
     check_slots(params, backorders, installed=installed, factors=factors)
     starting = log_item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
@@ -704,11 +742,11 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             f"{item.item_name} has no availability at {starts_at} (in the run's arithmetic, where a share of "
             "slots empty close to 1 can round to 1): every aircraft carrying it is expected to "
             "miss a unit, so the aircraft availability is 0 "
-            + ("until it is bought." if item.max_stock_level > item.stock_on_hand else "on every row of the list."),
+            + ("until it is bought." if item.max_stock_level > item.existing_quantity else "on every row of the list."),
             "Its first units that give it an availability above 0 have an infinite sort value and are bought "
             "first, whatever they cost, unless cost_cap ends the list first; the list starts from an availability "
             "of 0 (postcheck says if no stock level up to max_stock_level gives it one)."
-            if item.max_stock_level > item.stock_on_hand
+            if item.max_stock_level > item.existing_quantity
             else "None of it can be bought; its own warning says so.",
             "warning",
         )
@@ -720,13 +758,13 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "precompute",
             item.item_name,
             f"{item.item_name} has no stock to buy: its max_stock_level is "
-            f"{starts_at if start.on else 'its stock_on_hand'}, {item.stock_on_hand}.",
-            f"Its component availability stays at {starts_at if start.on else 'its stock on hand'}'s in every step. "
+            f"{starts_at if start.on else 'its existing_quantity'}, {item.existing_quantity}.",
+            f"Its component availability stays at {starts_at if start.on else 'its existing quantity'}'s in every step. "
             "Raise max_stock_level to let the list buy it.",
             "warning",
         )
         for item in params.items
-        if item.max_stock_level == item.stock_on_hand
+        if item.max_stock_level == item.existing_quantity
     ]
     if beyond:
         edges.append(
@@ -735,7 +773,9 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
                 "all items",
                 "These use factors are beyond the range of doubles (they would round to 0, a subnormal or "
                 "infinity): "
-                + "; ".join(f"{name} on {subtype}: {_text(value)}" for (name, subtype), value in beyond.items())
+                + "; ".join(
+                    f"{name} on {product_variant}: {_text(value)}" for (name, product_variant), value in beyond.items()
+                )
                 + ".",
                 f"The whole run is computed at raised precision ({DECIMAL_DIGITS} digits)"
                 + (", as requested." if raised_precision else ", as if it had been requested."),
@@ -753,24 +793,24 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
                 "warning" if automatic else "info",
             )
         )
-    flown = [item.item_name for item in params.items if item.demand_per_flying_hour]
-    if not flown:
+    by_hour = [item.item_name for item in params.items if item.demand_per_operating_hour]
+    if not by_hour:
         use = Check(
             "precompute",
             "all items",
-            "No item's arrival rate was given per flying hour.",
+            "No item's arrival rate was given per operating hour.",
             "Every use factor is 1: an item's backorders fall on its installed units in proportion to their number "
             "(equation 2.1).",
             "info",
         )
     else:
-        hourly = [value for (name, _), value in exact.items() if name in flown]
+        hourly = [value for (name, _), value in exact.items() if name in by_hour]
         use = Check(
             "precompute",
             "all items",
-            f"The arrival rates of {', '.join(flown)} are treated as per flying hour: a complete input path gives "
+            f"The arrival rates of {', '.join(by_hour)} are treated as per operating hour: a complete input path gives "
             "them so.",
-            "Their backorders fall on their installed units in proportion to the hours they fly (use factors, "
+            "Their backorders fall on their installed units in proportion to the hours they operate (use factors, "
             f"equation 2.3), from {_text(min(hourly))} to {_text(max(hourly))}; every other item's use factor is 1 "
             "(equation 2.1).",
             "info",
@@ -808,7 +848,7 @@ def _never_available(
     unbought = [
         item
         for item in params.items
-        if tables[item.item_name].index[-1] == item.stock_on_hand < item.max_stock_level
+        if tables[item.item_name].index[-1] == item.existing_quantity < item.max_stock_level
     ]
     log_tops = log_item_availability(
         params,
@@ -828,10 +868,10 @@ def _never_available(
             f"{item.item_name} has no availability at any stock level up to its max_stock_level, "
             f"{item.max_stock_level}: the aircraft availability is 0 on every row.",
             "Its share of slots empty (use factor times expected backorders over installed units) rounds to 1 on "
-            f"every subtype even in {DECIMAL_DIGITS}-digit arithmetic."
+            f"every product variant even in {DECIMAL_DIGITS}-digit arithmetic."
             if in_decimal
             else "Its share of slots empty (use factor times expected backorders over installed units) rounds to 1 on "
-            "every subtype in doubles, from its backorders or the input's numbers. Computing this model at "
+            "every product variant in doubles, from its backorders or the input's numbers. Computing this model at "
             f"raised precision ({DECIMAL_DIGITS} digits) resolves them, or refuses the input where exact arithmetic "
             "finds more backorders than slots.",
             "warning",
@@ -860,15 +900,15 @@ def _underflowing_slots(
     for a in params.applications:
         ebo = backorders[a.item_name]
         with np.errstate(under="ignore"):
-            x = factors[a.item_name, a.subtype_name] * ebo / installed[a.item_name]
+            x = factors[a.item_name, a.product_variant_name] * ebo / installed[a.item_name]
         low = (ebo != 0) & (np.abs(x) < sys.float_info.min)
         if low.any():
             checks.append(
                 Check(
                     "postcheck",
                     a.item_name,
-                    f"On {a.subtype_name}, {a.item_name}'s share of slots empty (use factor "
-                    f"{_text(factors[a.item_name, a.subtype_name])} times its expected backorders over "
+                    f"On {a.product_variant_name}, {a.item_name}'s share of slots empty (use factor "
+                    f"{_text(factors[a.item_name, a.product_variant_name])} times its expected backorders over "
                     f"{_text(installed[a.item_name])} installed units) is below the smallest normal double at "
                     f"{_levels(int(low.sum()))}, from {int(tables[a.item_name].index[low.argmax()])}.",
                     "Its gains there lose digits or round to 0 in doubles. Computing this model at raised precision "

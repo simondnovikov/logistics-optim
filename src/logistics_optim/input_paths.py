@@ -3,7 +3,7 @@
 A raw input class declares them as data:
 
     INPUT_PATHS = {"arrival_rate": {"direct": ("arrival_rate",),
-                                    "derived": ("utilization_per_system", ...)}}
+                                    "derived": ("operating_hours_per_system", ...)}}
 
 and calls `check_input_paths(self)` from a model validator, so the rule that
 is enforced and the rule that `TabularLayout.missing_inputs` reports are the

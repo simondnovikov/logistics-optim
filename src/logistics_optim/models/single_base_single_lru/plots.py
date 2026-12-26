@@ -31,7 +31,7 @@ def plot_metrics_vs_stock(table: pd.DataFrame) -> Figure:
     """
     panels = [
         ("p", "p(s)", "tab:blue"),
-        ("shortage_prob", "R(s)", "tab:orange"),
+        ("backorder_prob", "R(s)", "tab:orange"),
         ("expected_backorders", "EBO(s)", "tab:red"),
         ("backorder_variance", "VBO(s)", "tab:green"),
     ]

@@ -15,7 +15,7 @@ rates. Every number is finite.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text, default `item` | Label for the LRU. |
-| `unit_cost` | float, above 0 | Cost of one spare, the same at the depot and every base. |
+| `unit_price` | float, above 0 | Price of one spare, the same at the depot and every base. |
 | `mean_repair_time` | float, above 0 | Expected repair time at the depot workshop. |
 | `transport_time_base_to_depot` | float, at least 0 | Time to send a defect unit from a base to the depot; may be 0. |
 | `transport_time_depot_to_base` | float, at least 0 | Time to send a functioning unit from the depot to a base; may be 0. |
@@ -30,7 +30,7 @@ rates. Every number is finite.
 `DepotMultiBaseSingleLRURawInput` and `resolve()`. As tables it is three
 sheets:
 
-- `items` — exactly one `ItemRawInput` row: `item_name`, `unit_cost`,
+- `items` — exactly one `ItemRawInput` row: `item_name`, `unit_price`,
   `mean_repair_time`, `mean_repair_time_unit`, `quantity_per_system` and
   `start_at_pipeline_mean`, the same columns as Models 1 and 2 have on their `items` sheet.
 - `bases` — one `BaseRawInput` row per base: `base_name`, and the base's
@@ -52,7 +52,7 @@ blank.
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | Label of the LRU; `item` when blank. | — |
-| `items` | `unit_cost` | Cost per spare unit, the same at the depot and every base (required). | cost |
+| `items` | `unit_price` | Price of one spare, the same at the depot and every base (required). | price |
 | `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
@@ -60,8 +60,8 @@ blank.
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `arrival_rate` | Defect arrivals at this base, if already known. | per `arrival_rate_time_unit` |
 | `bases` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
-| `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
-| `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `bases` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
+| `bases` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
 | `bases` | `mtbr_hours` | Mean time between removals, in operating hours. | operating hours |
 | `bases` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
 | `bases` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
@@ -81,17 +81,16 @@ Each row of `bases` gives its arrival rate by one of `INPUT_PATHS`
 | Target field | Path | Columns |
 |---|---|---|
 | `arrival_rate` of the base | `direct` | `arrival_rate` |
-| `arrival_rate` of the base | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` |
+| `arrival_rate` of the base | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` |
 | `arrival_rate` of the base | `calendar` | `mtbr_calendar_time`, `number_of_systems` |
-| `arrival_rate` of the base | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` |
+| `arrival_rate` of the base | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` |
 
 Every path gives the base's removals as the repair shop receives them, all
-installed units together: `quantity_per_system` does not enter the rate.
-Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
-(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
-define them, so where a part has more than one unit per system (Model 8's
-`qpa`, Model 9's `quantity_per_system`) the same column means a different
-rate to them.
+installed units together: `quantity_per_system` does not enter the rate. Models
+8 and 9 read their `mtbr_hours` and `removals_per_1000_hours` (Model 8 also
+`mtbr_calendar_time`) per installed unit, as their sources define them, so
+where a part has more than one unit per system (`quantity_per_system` above 1)
+the same column means a different rate to them.
 
 ### `resolve(raw)`
 
@@ -107,8 +106,8 @@ sum.
 
 `fixed_depot_solutions`, `restricted_curves`, `analytic_efficient_curve`,
 `work` and `availability_work` take `least_stocks`, a stock by place, `depot`
-or a base's name (0 where it is left out), which Model 10 sets to the stock
-on hand. This model's own input has no such column. The curve then starts at
+or a base's name (0 where it is left out), which Model 10 sets to the existing
+quantity. This model's own input has no such column. The curve then starts at
 those stocks at a cost of 0, no row holds less anywhere, and
 `cumulative_cost`, `cost_cap` and `max_total_stock` count what is above them;
 `total_stock` and the `stock_level_*` columns are the whole stock.
@@ -140,10 +139,10 @@ time and `excess`, the variance less the mean over the mean (the
 variance-to-mean ratio less 1, which the ratio itself would round away where
 it is small), in the arithmetic of the depot values given (`float` or `Decimal`).
 
-### `negative_binomial_table(name, mean, excess, unit_cost, max_stock_level)`
+### `negative_binomial_table(name, mean, excess, unit_price, max_stock_level)`
 
-A base's backorder table (`item`, `p`, `shortage_prob`, `expected_backorders`,
-`unit_cost`, `cumulative_cost`, index `stock_level`) when its pipeline is
+A base's backorder table (`item`, `p`, `backorder_prob`, `expected_backorders`,
+`unit_price`, `cumulative_cost`, index `stock_level`) when its pipeline is
 negative binomial with this mean and `excess`, its variance-to-mean ratio
 less 1, above 0. In
 doubles every row is summed from its definition
@@ -152,7 +151,7 @@ doubles every row is summed from its definition
 recursion from the probabilities, carried as logarithms
 (`logistics_optim.negative_binomial.decimal_log_negative_binomial`).
 
-### `empty_pipeline_table(name, mean, unit_cost, max_stock_level)`
+### `empty_pipeline_table(name, mean, unit_price, max_stock_level)`
 
 The same table for a pipeline that holds nothing: no backorders at any
 stock.
@@ -208,7 +207,7 @@ The allocation over the bases with the depot's stock held fixed: Model 2's
 ### `restricted_curves(params, *, raised_precision=False, least_stocks=None)`
 
 Those tables for every depot stock from 0, or its least, up, one at a time (a generator:
-they are not all held at once). In doubles the bases' shortage
+they are not all held at once). In doubles the bases' backorder
 probabilities and expected backorders are computed for many depot stocks
 together (`logistics_optim.tails.grouped_backorders`), with the values
 `base_tables` has.

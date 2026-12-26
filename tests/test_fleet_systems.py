@@ -69,7 +69,7 @@ def by_definition(sites: list[Site], fleet: int) -> tuple[float, float]:
         [(3.0, 0.0, 1), (2.0, 0.5, 4)],
         # many spares: the systems down are far below the rounding of 1
         [(1.0, 0.0, 14), (0.5, 0.2, 15)],
-        # a deep shortage: so is the share up
+        # many backorders: so is the share up
         [(40.0, 0.0, 0), (30.0, 0.3, 1)],
         [(0.0, 0.0, 0), (2.0, 0.0, 3), (1.0, 1.0, 0)],
         # joined in pairs, and the pairs in pairs: 5 and 8 sites

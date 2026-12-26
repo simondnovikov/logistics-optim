@@ -12,7 +12,7 @@ use the schemas and what each function computes.
 |---|---|---|
 | `arrival_rate` | float, above 0 | `lambda`, defects per time unit. |
 | `mean_repair_time` | float, above 0 | `T`, in the time unit of `arrival_rate`. |
-| `unit_cost` | float, above 0 | `c`, the cost of one spare. |
+| `unit_price` | float, above 0 | `c`, the price of one spare. |
 | `max_stock_level` | int, at least 0 | How far to tabulate the stock level `s`. |
 | `item_name` | text, default `item` | Label for the LRU in tables and plots. |
 | `number_of_systems` | int above 0, optional | Fleet size — not used by the other columns, only for the `availability` column and its target lookups below. |
@@ -30,8 +30,8 @@ one sheet, `items`, with a single row. A time unit is one of `hour`,
 |---|---|---|---|
 | `items` | `arrival_rate` | Defect arrivals, if already known. | per `arrival_rate_time_unit` |
 | `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
-| `items` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
-| `items` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `items` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
+| `items` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
 | `items` | `mtbr_hours` | Mean time between removals, in operating hours (not calendar time). | operating hours |
 | `items` | `mtbr_calendar_time` | Mean calendar time between removals on one system. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
@@ -40,7 +40,7 @@ one sheet, `items`, with a single row. A time unit is one of `hour`,
 | `items` | `number_of_systems` | Fleet size the item is installed across; needed by every path but `direct`. | systems |
 | `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
-| `items` | `unit_cost` | Cost per spare unit (required). | cost |
+| `items` | `unit_price` | Price of one spare (required). | price |
 | `items` | `item_name` | Label used in output tables and plots; `item` when blank. | — |
 | `items` | `max_stock_level` | Tabulation horizon; when blank, `resolve()` picks it from the resolved arrival rate and repair time. | stock level |
 | `items` | `start_at_pipeline_mean` | TRUE to start the table at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
@@ -51,17 +51,16 @@ sets that can supply `arrival_rate`:
 | Target field | Path | Columns | Arrival rate |
 |---|---|---|---|
 | `arrival_rate` | `direct` | `arrival_rate` | as given |
-| `arrival_rate` | `derived` | `utilization_per_system`, `mtbr_hours`, `number_of_systems` | `number_of_systems * utilization_per_system / mtbr_hours` (fleet operating hours per unit time, divided by operating hours between removals) |
+| `arrival_rate` | `derived` | `operating_hours_per_system`, `mtbr_hours`, `number_of_systems` | `number_of_systems * operating_hours_per_system / mtbr_hours` (fleet operating hours per unit time, divided by operating hours between removals) |
 | `arrival_rate` | `calendar` | `mtbr_calendar_time`, `number_of_systems` | `number_of_systems / mtbr_calendar_time`, for an MTBR stated in calendar time per system ("one removal every 50 days per aircraft") |
-| `arrival_rate` | `removal_rate` | `utilization_per_system`, `removals_per_1000_hours`, `number_of_systems` | `number_of_systems * utilization_per_system * removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled to 1,000 operating hours |
+| `arrival_rate` | `removal_rate` | `operating_hours_per_system`, `removals_per_1000_hours`, `number_of_systems` | `number_of_systems * operating_hours_per_system * removals_per_1000_hours / 1000`, the reciprocal of `mtbr_hours` scaled to 1,000 operating hours |
 
 Every path gives the item's removals as the repair shop receives them, all
-installed units together: `quantity_per_system` does not enter the rate.
-Models 8 and 9 read their `mtbr_hours` and `removals_per_1000_hours`
-(Model 8 also `mtbr_calendar_time`) per installed unit, as their sources
-define them, so where a part has more than one unit per system (Model 8's
-`qpa`, Model 9's `quantity_per_system`) the same column means a different
-rate to them.
+installed units together: `quantity_per_system` does not enter the rate. Models
+8 and 9 read their `mtbr_hours` and `removals_per_1000_hours` (Model 8 also
+`mtbr_calendar_time`) per installed unit, as their sources define them, so
+where a part has more than one unit per system (`quantity_per_system` above 1)
+the same column means a different rate to them.
 
 `calendar` is not `mtbr_hours` in another unit: `mtbr_hours` counts
 operating hours only, so converting 50 days to 1,200 hours and giving it
@@ -88,19 +87,19 @@ product. `ValueError` when that product is not a finite number.
 
 ### `backorder_table(params, *, raised_precision=False, decimal_values=False)`
 
-Builds a table of backorder metrics (`p`, `shortage_prob`,
-`no_shortage_prob`, `expected_backorders`, `backorder_variance`, cost) for
+Builds a table of backorder metrics (`p`, `backorder_prob`,
+`no_backorder_prob`, `expected_backorders`, `backorder_variance`, cost) for
 `s = 0..max_stock_level`, one row per stock level (from the start of
 `start_at_pipeline_mean`, where it is on: see the range below). Because each row `s`
 differs from row `s-1` by exactly one purchased unit, this table also *is*
 the purchase order/cumulative-cost table.
 
-`shortage_prob` is the probability that more than `s` units are in repair
+`backorder_prob` is the probability that more than `s` units are in repair
 at a random moment, so that at least one system is waiting;
-`no_shortage_prob` is one minus it, the probability that no system is
+`no_backorder_prob` is one minus it, the probability that no system is
 waiting (sometimes called the ready rate). It is not the fill rate, the
 share of demands that find a spare on the shelf, which needs at most
-`s - 1` units in repair: `1 - shortage_prob` of row `s - 1`, and 0 with no
+`s - 1` units in repair: `1 - backorder_prob` of row `s - 1`, and 0 with no
 stock. At `lambda * T = 20` and `s = 20` the two are 0.559 and 0.470.
 
 With `number_of_systems` it also has `availability`, right after
@@ -134,7 +133,7 @@ out. Its range and precision, and `raised_precision` and
 once: inputs with the same `pipeline_key`, the product `arrival_rate *
 mean_repair_time`, `max_stock_level` and `number_of_systems`, have the same
 numbers, and an input whose key came before gets a table of those numbers with
-its own `item`, `unit_cost` and `cumulative_cost`. Models 2 and 8 build
+its own `item`, `unit_price` and `cumulative_cost`. Models 2 and 8 build
 their item tables with it; a fleet's items often share their pipelines
 (2,000 items over 14 pipelines, 0.23 seconds for their tables in version
 0.28.2, where computing each takes 0.74: `max_stock_level` 60, no fleet,
@@ -203,7 +202,7 @@ relative precision; in decimals it is the logarithm of the source's
 recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
 1)`. A probability below the double range is `0.0` in `p`.
 
-- In doubles, at any finite product, `shortage_prob`, `expected_backorders`
+- In doubles, at any finite product, `backorder_prob`, `expected_backorders`
   and `backorder_variance` are computed row by row from their definitions
   rather than by the source's recursions, (1.6) `R(s) = P(X > s) = sum_{k >
   s} P(X = k)` and (1.9) `EBO(s) = sum_{k > s} (k - s) P(X = k)`, and
@@ -217,7 +216,7 @@ recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
   below it the same moments through `P(X <= s)` and `A(s) = E[(s - X)+] =
   sum_{j < s} P(X <= j)`, summed forward from where `P(X <= s)` is zero in
   doubles, `EBO(s) = product - s + A(s)` (from (1.1) and (1.2)), and
-  `no_shortage_prob` is `P(X <= s)` itself. The developer allowed computing
+  `no_backorder_prob` is `P(X <= s)` itself. The developer allowed computing
   from the definitions, and the form below the mean (#89). Against values
   summed in 40 to 70 digits, every row of these three is within about
   `3e-14` of its own
@@ -225,8 +224,8 @@ recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
   100,000, however small the value, and within about `1.3e-13` thirty
   standard deviations out: the error of a probability grows with the size
   of its logarithm, about 450 there, and `p` itself far below the mean
-  reaches `1e-13` the same way; `shortage_prob` within about `1e-14` at products of 1e6
-  to 1e8, nine standard deviations out. No row is negative, `no_shortage_prob` is never
+  reaches `1e-13` the same way; `backorder_prob` within about `1e-14` at products of 1e6
+  to 1e8, nine standard deviations out. No row is negative, `no_backorder_prob` is never
   above 1, and `availability` is within about `1e-14` of its value. The
   source's recursions, which subtract, left an absolute error instead, so
   that rows far past the mean had no correct digit and some were negative
@@ -268,7 +267,7 @@ recursion, `log P(X = s + 1) = log P(X = s) + log(product) - log(s +
 - With `raised_precision=True`, a product above `1e49`
   (`DECIMALS_RESOLVE_UP_TO`, 10 to the power of one less than the digits)
   is refused with `ValueError` before anything is tabulated: there 50
-  digits cannot subtract a shortage probability of 1 from expected
+  digits cannot subtract a backorder probability of 1 from expected
   backorders that large. In doubles any finite product is computed.
 - The table needs several hundred bytes per stock level while it is built.
   A `max_stock_level` beyond the machine's address space fails at once
@@ -308,7 +307,7 @@ The horizon `resolve()` picks when none is given, from the product
 ### `postcheck(params, table, *, raised_precision=False)`
 
 One `warning` per column with values outside its valid range (`p`,
-`shortage_prob`, `no_shortage_prob`, `availability` in [0, 1];
+`backorder_prob`, `no_backorder_prob`, `availability` in [0, 1];
 `expected_backorders`, `backorder_variance` at least 0), and one where
 `availability` is below `1 - expected_backorders / number_of_systems` by
 more than rounding (`logistics_optim.availability.availability_findings`),
@@ -361,7 +360,7 @@ Cost vs. expected backorders, the classic METRIC tradeoff curve.
 
 ### `plot_metrics_vs_stock(table)`
 
-`p`, `shortage_prob`, `expected_backorders`, `backorder_variance` vs. `s`,
+`p`, `backorder_prob`, `expected_backorders`, `backorder_variance` vs. `s`,
 log-scaled since all four decay towards zero.
 
 The rest:

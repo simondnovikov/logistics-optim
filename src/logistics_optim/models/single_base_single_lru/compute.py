@@ -32,8 +32,8 @@ from .schema import SingleBaseSingleLRUInput
 
 _BOUNDS: dict[str, tuple[float | None, float | None]] = {
     "p": (0.0, 1.0),
-    "shortage_prob": (0.0, 1.0),
-    "no_shortage_prob": (0.0, 1.0),
+    "backorder_prob": (0.0, 1.0),
+    "no_backorder_prob": (0.0, 1.0),
     "expected_backorders": (0.0, None),
     "backorder_variance": (0.0, None),
 }
@@ -84,7 +84,7 @@ def check_computable(params: SingleBaseSingleLRUInput, *, raised_precision: bool
         raise ValueError(
             # every digit a double has, so that a product just above the limit does not print as it
             f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t!r} is above "
-            f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a shortage "
+            f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a backorder "
             "probability of 1 from expected backorders of that size; compute it without raised precision"
         )
 
@@ -97,7 +97,7 @@ def _start(params: SingleBaseSingleLRUInput) -> PipelineStart:
                 name,
                 on=params.start_at_pipeline_mean,
                 means={name: params.arrival_rate * params.mean_repair_time},
-                unit_costs={name: params.unit_cost},
+                unit_prices={name: params.unit_price},
                 max_stock_level=params.max_stock_level,
             )
         ]
@@ -157,7 +157,7 @@ def _precision_checks(
         Check(
             "precompute",
             params.item_name,
-            f"arrival_rate * mean_repair_time is {lam_t:g}; every row's shortage probability, expected backorders "
+            f"arrival_rate * mean_repair_time is {lam_t:g}; every row's backorder probability, expected backorders "
             "and variance are computed from their definitions, which double precision resolves at any product.",
             "The table is computed in double precision.",
             "info",
@@ -294,16 +294,16 @@ def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) ->
 Columns = dict[str, np.ndarray]
 
 
-def columns_table(columns: Columns, name: str, unit_cost: float, first: int = 0) -> pd.DataFrame:
-    """The backorder table of the item `name` at `unit_cost` with these
+def columns_table(columns: Columns, name: str, unit_price: float, first: int = 0) -> pd.DataFrame:
+    """The backorder table of the item `name` at `unit_price` with these
     columns, whose rows start at stock level `first`."""
     levels = pd.RangeIndex(first, first + len(columns["p"]), name="stock_level")
     return pd.DataFrame(
         {
             "item": name,
             **columns,
-            "unit_cost": unit_cost,
-            "cumulative_cost": unit_cost * np.arange(levels.start, levels.stop, dtype=float),
+            "unit_price": unit_price,
+            "cumulative_cost": unit_price * np.arange(levels.start, levels.stop, dtype=float),
         },
         index=levels,
     )
@@ -340,7 +340,7 @@ def backorder_table(
     above `DECIMALS_RESOLVE_UP_TO` (`check_computable`).
     """
     columns = backorder_columns(params, raised_precision=raised_precision, decimal_values=decimal_values)
-    return columns_table(columns, params.item_name, params.unit_cost, first_stock_level(params))
+    return columns_table(columns, params.item_name, params.unit_price, first_stock_level(params))
 
 
 def backorder_columns(
@@ -362,8 +362,8 @@ def backorder_columns(
         r, ebo, vbo = _recursion(lam_t, p)
         columns = {
             "p": p,
-            "shortage_prob": r,
-            "no_shortage_prob": [1 - x for x in r],
+            "backorder_prob": r,
+            "no_backorder_prob": [1 - x for x in r],
             "expected_backorders": ebo,
         }
         if fleet:
@@ -380,7 +380,7 @@ def backorder_columns(
 
 def pipeline_key(params: SingleBaseSingleLRUInput) -> tuple:
     """What a backorder table's numbers depend on: two inputs with the same
-    key have the same table but for `item`, `unit_cost` and
+    key have the same table but for `item`, `unit_price` and
     `cumulative_cost` (`backorder_tables`)."""
     mean = params.arrival_rate * params.mean_repair_time
     return (mean, first_stock_level(params), params.max_stock_level, params.number_of_systems)
@@ -391,12 +391,12 @@ def backorder_tables(
 ) -> list[pd.DataFrame]:
     """`backorder_table` of each input, in order, each distinct pipeline
     (`pipeline_key`) computed once: an input whose key came before gets a
-    table of the same values with its own `item`, `unit_cost` and
+    table of the same values with its own `item`, `unit_price` and
     `cumulative_cost`. Many items of a fleet share a pipeline."""
     inputs = list(inputs)
     columns = shared_backorder_columns(inputs, raised_precision=raised_precision, decimal_values=decimal_values)
     return [
-        columns_table(own, params.item_name, params.unit_cost, first_stock_level(params))
+        columns_table(own, params.item_name, params.unit_price, first_stock_level(params))
         for params, own in zip(inputs, columns, strict=True)
     ]
 
@@ -439,8 +439,8 @@ def _double_columns(lam_t: float, first: int, s_max: int, fleet: int | None) -> 
     moments = poisson_backorder_moments(lam_t, first, s_max + 1)
     columns = {
         "p": moments.p,
-        "shortage_prob": moments.r,
-        "no_shortage_prob": moments.at_most,
+        "backorder_prob": moments.r,
+        "no_backorder_prob": moments.at_most,
         "expected_backorders": moments.ebo,
     }
     if fleet:
@@ -460,9 +460,9 @@ def optimal_stock_level(table: pd.DataFrame, backorder_cost: float) -> int:
     """
     if backorder_cost <= 0:
         raise ValueError("backorder_cost (q) must be positive")
-    unit_cost = table["unit_cost"].iloc[0]
-    threshold = unit_cost / backorder_cost
-    matches = table.index[table["shortage_prob"] <= threshold]
+    unit_price = table["unit_price"].iloc[0]
+    threshold = unit_price / backorder_cost
+    matches = table.index[table["backorder_prob"] <= threshold]
     if len(matches) == 0:
         raise ValueError(
             "no stock level in the tabulated range satisfies R(s) <= c/q; "

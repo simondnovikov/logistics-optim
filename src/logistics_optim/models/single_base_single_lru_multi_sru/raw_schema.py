@@ -1,7 +1,7 @@
 """Organization-facing input for Model 4, and its resolution into the
 model-ready `SingleBaseSingleLRUMultiSRUInput`.
 
-Three sheets: `items` (the one LRU: name, cost, repair time, and optionally
+Three sheets: `items` (the one LRU: name, price, repair time, and optionally
 its arrival rate in any of Model 1's ways), `srus` (one row per SRU, its
 arrival rate given directly or as its share of the LRU's) and `settings`
 (cost cap, approximation, fleet size). Each time carries its own unit;
@@ -54,7 +54,7 @@ class ItemRawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare LRU.")
+    unit_price: float = Field(gt=0, description="Price of one spare LRU.")
     mean_repair_time: float = Field(
         ge=0,
         description=(
@@ -69,17 +69,17 @@ class ItemRawInput(BaseModel):
         description="LRU defects per arrival_rate_time_unit; needed only for SRUs given by share_of_lru_failures.",
     )
     arrival_rate_time_unit: TimeUnit = Field(default="day", description="Time unit of arrival_rate.")
-    utilization_per_system: float | None = Field(
-        default=None, gt=0, description="Operating/flight hours per system per utilization_time_unit."
+    operating_hours_per_system: float | None = Field(
+        default=None, gt=0, description="Operating hours per system per operating_hours_time_unit."
     )
-    utilization_time_unit: TimeUnit = Field(default="day", description="Time unit of utilization_per_system.")
+    operating_hours_time_unit: TimeUnit = Field(default="day", description="Time unit of operating_hours_per_system.")
     mtbr_hours: float | None = Field(default=None, gt=0, description=MTBR_HOURS_DESCRIPTION)
     mtbr_calendar_time: float | None = Field(default=None, gt=0, description=MTBR_CALENDAR_TIME_DESCRIPTION)
     mtbr_calendar_time_unit: TimeUnit = Field(default="day", description="Time unit of mtbr_calendar_time.")
     removals_per_1000_hours: float | None = Field(
         default=None, gt=0, description=REMOVALS_PER_1000_HOURS_DESCRIPTION
     )
-    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     number_of_systems: int | None = Field(default=None, gt=0, description="Fleet size the LRU is installed across.")
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
@@ -112,7 +112,7 @@ class SRURawInput(BaseModel):
     }
 
     sru_name: str = Field(description="Label for this SRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare unit of this SRU.")
+    unit_price: float = Field(gt=0, description="Price of one spare of this SRU.")
     mean_repair_time: float = Field(
         gt=0, description="Expected repair time of a defect unit of this SRU, in mean_repair_time_unit."
     )
@@ -225,18 +225,18 @@ def resolve(raw: SingleBaseSingleLRUMultiSRURawInput) -> SingleBaseSingleLRUMult
         )
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        cost_cap = item.unit_cost * default_max_stock_level(pipeline)
+        cost_cap = item.unit_price * default_max_stock_level(pipeline)
 
     return SingleBaseSingleLRUMultiSRUInput(
         item_name=item.item_name,
-        unit_cost=item.unit_cost,
+        unit_price=item.unit_price,
         mean_repair_time=lru_time,
         srus=[
             {
                 "sru_name": sru.sru_name,
                 "arrival_rate": rates[sru.sru_name],
                 "mean_repair_time": sru_times[sru.sru_name],
-                "unit_cost": sru.unit_cost,
+                "unit_price": sru.unit_price,
             }
             for sru in raw.srus
         ],

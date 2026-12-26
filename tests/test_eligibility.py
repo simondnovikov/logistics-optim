@@ -69,26 +69,26 @@ def test_incomplete_input_path_lists_what_each_alternative_still_needs():
 
 
 def test_missing_required_columns_are_grouped_over_rows():
-    items = three_items().drop(columns="unit_cost")
+    items = three_items().drop(columns="unit_price")
 
     multi = by_model({"items": items})["single_base_multi_lru"]
 
-    assert multi.missing == (MissingInput("items", "unit_cost", (("unit_cost",),), (0, 1, 2)),)
+    assert multi.missing == (MissingInput("items", "unit_price", (("unit_price",),), (0, 1, 2)),)
     assert multi.problems == ()
 
 
 def test_invalid_values_are_reported_apart_from_missing_data():
     items = three_items()
-    items.loc[0, "unit_cost"] = -1.0
+    items.loc[0, "unit_price"] = -1.0
     items.loc[1, "mean_repair_time"] = None
     # the third example item gives arrival_rate directly; completing another path too is accepted
-    items.loc[2, ["utilization_per_system", "mtbr_hours", "number_of_systems"]] = [6.0, 80.0, 40]
+    items.loc[2, ["operating_hours_per_system", "mtbr_hours", "number_of_systems"]] = [6.0, 80.0, 40]
 
     multi = by_model({"items": items})["single_base_multi_lru"]
 
     assert multi.missing == (MissingInput("items", "mean_repair_time", (("mean_repair_time",),), (1,)),)
     assert [(p.row, p.column, p.kind) for p in multi.problems] == [
-        (0, "unit_cost", "greater_than"),
+        (0, "unit_price", "greater_than"),
     ]
 
 
@@ -99,10 +99,10 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
         assert not result.can_run
         assert all(m.rows is None for m in result.missing)
     for name in ("single_base_single_lru", "single_base_multi_lru"):
-        assert {m.target for m in results[name].missing} == {"mean_repair_time", "unit_cost", "arrival_rate"}
+        assert {m.target for m in results[name].missing} == {"mean_repair_time", "unit_price", "arrival_rate"}
     assert {(m.sheet, m.target) for m in results["depot_multi_base_single_lru"].missing} == {
         ("items", "mean_repair_time"),
-        ("items", "unit_cost"),
+        ("items", "unit_price"),
         ("bases", "base_name"),
         ("bases", "arrival_rate"),
         ("settings", "transport_time_base_to_depot"),
@@ -110,19 +110,19 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
     }
     assert {(m.sheet, m.target) for m in results["single_base_single_lru_multi_sru"].missing} == {
         ("items", "mean_repair_time"),
-        ("items", "unit_cost"),
+        ("items", "unit_price"),
         ("srus", "sru_name"),
-        ("srus", "unit_cost"),
+        ("srus", "unit_price"),
         ("srus", "mean_repair_time"),
         ("srus", "arrival_rate"),
     }
     assert {(m.sheet, m.target) for m in results["depot_multi_base_single_lru_multi_sru"].missing} == {
         ("items", "mean_repair_time"),
-        ("items", "unit_cost"),
+        ("items", "unit_price"),
         ("bases", "base_name"),
         ("bases", "arrival_rate"),
         ("srus", "sru_name"),
-        ("srus", "unit_cost"),
+        ("srus", "unit_price"),
         ("srus", "mean_repair_time"),
         ("srus", "arrival_rate"),
         ("settings", "transport_time_base_to_depot"),
@@ -130,23 +130,23 @@ def test_no_data_at_all_reports_every_required_input_without_rows():
     }
     assert {(m.sheet, m.target) for m in results["depot_single_base_multi_lru_flying_program"].missing} == {
         ("items", "item_name"),
-        ("items", "unit_cost"),
-        ("items", "failures_per_flying_hour"),
+        ("items", "unit_price"),
+        ("items", "failures_per_operating_hour"),
         ("items", "nrts_share"),
         ("items", "base_repair_time"),
         ("items", "order_and_ship_time"),
         ("items", "depot_repair_time"),
-        ("flying_program", "from_day"),
-        ("flying_program", "flying_hours_per_day"),
+        ("operating_program", "from_day"),
+        ("operating_program", "operating_hours_per_day"),
         ("settings", "evaluation_day"),
         ("settings", "number_of_systems"),
     }
     arrival = next(m for m in results["single_base_single_lru"].missing if m.target == "arrival_rate")
     assert arrival.alternatives == (
         ("arrival_rate",),
-        ("utilization_per_system", "mtbr_hours", "number_of_systems"),
+        ("operating_hours_per_system", "mtbr_hours", "number_of_systems"),
         ("mtbr_calendar_time", "number_of_systems"),
-        ("utilization_per_system", "removals_per_1000_hours", "number_of_systems"),
+        ("operating_hours_per_system", "removals_per_1000_hours", "number_of_systems"),
     )
 
 
@@ -166,18 +166,18 @@ def test_nothing_is_concluded_from_a_sheet_that_occurs_twice(empty_first):
 
 def test_nothing_is_concluded_from_a_column_that_occurs_twice():
     frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
-    frames["items"]["Unit_Cost "] = frames["items"]["unit_cost"]
-    frames["items"]["unit_cost"] = None
+    frames["items"]["Unit_Price "] = frames["items"]["unit_price"]
+    frames["items"]["unit_price"] = None
 
     results = by_model(frames)
 
     for result in results.values():
         assert not [m for m in result.missing if m.sheet == "items"]
-        assert [(p.column, p.kind) for p in result.problems] == [("unit_cost", "duplicate_column")]
+        assert [(p.column, p.kind) for p in result.problems] == [("unit_price", "duplicate_column")]
     assert results["single_base_multi_lru"].missing == ()
 
 
-@pytest.mark.parametrize("drop", [[], ["mtbr_hours"], ["unit_cost"], ["mtbr_hours", "unit_cost", "mean_repair_time"]])
+@pytest.mark.parametrize("drop", [[], ["mtbr_hours"], ["unit_price"], ["mtbr_hours", "unit_price", "mean_repair_time"]])
 def test_missing_inputs_agree_with_validation(drop):
     items = three_items().iloc[:2].drop(columns=drop)
 
@@ -277,7 +277,7 @@ def test_one_workbook_runs_model_1_and_model_4_on_the_same_item_row():
 
 def test_srus_given_by_share_without_the_lrus_rate_are_a_problem_not_missing_data():
     frames = MODEL_4.to_frames(RAW_EXAMPLES["single_base_single_lru_multi_sru"])
-    frames["items"] = frames["items"].drop(columns=["utilization_per_system", "mtbr_hours"])
+    frames["items"] = frames["items"].drop(columns=["operating_hours_per_system", "mtbr_hours"])
 
     result = by_model(frames)["single_base_single_lru_multi_sru"]
 
@@ -294,7 +294,7 @@ def test_model_3s_workbook_lacks_the_srus_for_model_4():
 
     assert [(p.sheet, p.kind) for p in result.problems] == [("srus", "too_short")]
     assert {(m.sheet, m.target, m.rows) for m in result.missing} == {
-        ("srus", target, None) for target in ("sru_name", "unit_cost", "mean_repair_time", "arrival_rate")
+        ("srus", target, None) for target in ("sru_name", "unit_price", "mean_repair_time", "arrival_rate")
     }
 
 
@@ -313,19 +313,19 @@ def test_model_3s_and_model_4s_workbooks_together_run_model_5():
     assert results["depot_multi_base_single_lru"].can_run
     assert results["depot_multi_base_single_lru_multi_sru"].can_run
     raw = read_frames(MODEL_5, frames)
-    # Model 3's bases, with no price of their own: the item's unit_cost
-    assert [base.model_dump(exclude={"unit_cost"}) for base in raw.bases] == [
+    # Model 3's bases, with no price of their own: the item's unit_price
+    assert [base.model_dump(exclude={"unit_price"}) for base in raw.bases] == [
         base.model_dump() for base in RAW_EXAMPLES["depot_multi_base_single_lru"].bases
     ]
-    assert {base.unit_cost for base in raw.bases} == {None} and raw.depot_unit_cost is None
+    assert {base.unit_price for base in raw.bases} == {None} and raw.depot_unit_price is None
     assert [sru.model_dump() for sru in raw.srus] == [
         sru.model_dump() for sru in RAW_EXAMPLES["single_base_single_lru_multi_sru"].srus
     ]
     params = MODEL_5.resolve(raw)
     lru_rate = sum(base.arrival_rate for base in params.bases)
     assert params.srus[0].arrival_rate == pytest.approx(0.5 * lru_rate)
-    unit_cost = RAW_EXAMPLES["depot_multi_base_single_lru"].items[0].unit_cost
-    assert {params.depot_unit_cost, *(base.unit_cost for base in params.bases)} == {unit_cost}
+    unit_price = RAW_EXAMPLES["depot_multi_base_single_lru"].items[0].unit_price
+    assert {params.depot_unit_price, *(base.unit_price for base in params.bases)} == {unit_price}
 
 
 def test_model_4s_workbook_lacks_the_bases_and_transport_times_for_model_5():
@@ -371,15 +371,15 @@ def test_no_base_stocks_is_not_missing_and_one_without_its_base_is(name, base_st
     result = by_model(frames)[name]
     assert result.missing == () and result.can_run
 
-    row = {"item_name": spec.example.items[0].item_name, "stock_on_hand": 2}
+    row = {"item_name": spec.example.items[0].item_name, "existing_quantity": 2}
     result = by_model(frames | {"base_stocks": pd.DataFrame([row])})[name]
     assert [(m.sheet, m.target, m.rows) for m in result.missing] == [("base_stocks", "base_name", (0,))]
 
 
-def test_the_stock_on_hand_of_model_2s_items_is_ignored_by_the_models_that_read_the_depots():
+def test_the_existing_quantity_of_model_2s_items_is_ignored_by_the_models_that_read_the_depots():
     spec = get_model("depot_multi_base_multi_lru")
     frames = spec.tabular.to_frames(spec.example)
-    frames["items"]["stock_on_hand"] = 4
+    frames["items"]["existing_quantity"] = 4
 
     assert read_frames(spec, frames) == spec.example
     assert by_model(frames)[spec.name].can_run

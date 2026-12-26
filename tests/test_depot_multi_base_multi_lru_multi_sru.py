@@ -62,17 +62,17 @@ def lru(
     rates: tuple[float, ...],
     srus: list[tuple[str, float, float, float]],
     *,
-    unit_cost: float,
+    unit_price: float,
     max_item_cost: float,
     mean_repair_time: float = 1.0,
 ) -> LRUItem:
     """An LRU family by hand; each SRU is (name, arrival rate, repair time, price)."""
     return LRUItem(
         item_name=name,
-        unit_cost=unit_cost,
+        unit_price=unit_price,
         mean_repair_time=mean_repair_time,
         bases=[Base(base_name=base, arrival_rate=rate) for base, rate in zip(BASES, rates, strict=True)],
-        srus=[SRU(sru_name=s, arrival_rate=r, mean_repair_time=t, unit_cost=c) for s, r, t, c in srus],
+        srus=[SRU(sru_name=s, arrival_rate=r, mean_repair_time=t, unit_price=c) for s, r, t, c in srus],
         max_item_cost=max_item_cost,
     )
 
@@ -80,8 +80,8 @@ def lru(
 def small(**update) -> DepotMultiBaseMultiLRUMultiSRUInput:
     values = {
         "items": [
-            lru("pump", (0.5, 0.3), [("valve", 0.5, 2.0, 0.4), ("seal", 0.3, 1.0, 0.3)], unit_cost=1.0, max_item_cost=6.0),
-            lru("radar", (0.2, 0.4), [("board", 0.6, 3.0, 0.5)], unit_cost=1.7, max_item_cost=7.0, mean_repair_time=0.5),
+            lru("pump", (0.5, 0.3), [("valve", 0.5, 2.0, 0.4), ("seal", 0.3, 1.0, 0.3)], unit_price=1.0, max_item_cost=6.0),
+            lru("radar", (0.2, 0.4), [("board", 0.6, 3.0, 0.5)], unit_price=1.7, max_item_cost=7.0, mean_repair_time=0.5),
         ],
         "transport_time_base_to_depot": 1.0,
         "transport_time_depot_to_base": 0.5,
@@ -228,7 +228,7 @@ def test_the_columns_are_a_row_per_step_from_no_stock():
 
 def test_two_alike_families_are_bought_in_turn_the_first_listed_first():
     pump = small().items[0]
-    twin = lru("twin", (0.5, 0.3), [("valve2", 0.5, 2.0, 0.4), ("seal2", 0.3, 1.0, 0.3)], unit_cost=1.0, max_item_cost=6.0)
+    twin = lru("twin", (0.5, 0.3), [("valve2", 0.5, 2.0, 0.4), ("seal2", 0.3, 1.0, 0.3)], unit_price=1.0, max_item_cost=6.0)
 
     for items in ([pump, twin], [twin, pump]):
         table = analytic_total_efficient_curve(small(items=items, cost_cap=4.0))
@@ -264,7 +264,7 @@ def test_efficient_rows_keep_the_first_of_one_cost_and_only_rows_that_lower_the_
 def test_equal_points_on_a_familys_curve_give_no_step_of_no_cost():
     # no time to the depot and none to repair: a spare SRU and a spare LRU at the depot give one point
     items = [
-        lru(name, (1.0, 0.3), [(f"s_{name}", 1.0, 0.5, 1.0)], unit_cost=1.0, max_item_cost=8.0, mean_repair_time=0.0)
+        lru(name, (1.0, 0.3), [(f"s_{name}", 1.0, 0.5, 1.0)], unit_price=1.0, max_item_cost=8.0, mean_repair_time=0.0)
         for name in ("a", "b")
     ]
     params = small(items=items, transport_time_base_to_depot=0.0, transport_time_depot_to_base=0.0, cost_cap=16.0)
@@ -310,15 +310,15 @@ def test_no_row_costs_more_than_the_cap_nor_a_family_more_than_its_own(cost_cap)
 
 def spent(table: pd.DataFrame, item: LRUItem) -> pd.Series:
     """The cost of the family's stock at each row."""
-    prices = {"depot": item.unit_cost} | {base.base_name: item.unit_cost for base in item.bases}
-    prices |= {sru.sru_name: sru.unit_cost for sru in item.srus}
+    prices = {"depot": item.unit_price} | {base.base_name: item.unit_price for base in item.bases}
+    prices |= {sru.sru_name: sru.unit_price for sru in item.srus}
     return sum(table[f"stock_level_{item.item_name}_{place}"] * price for place, price in prices.items())
 
 
 def test_a_cap_a_hair_below_a_basket_buys_it_as_model_5_does():
     # nothing of dear is bought; cheap's curve, as Model 5 computes it, reaches 3 spares of 0.1 under the cap
-    dear = lru("dear", (0.5, 0.3), [("d", 0.5, 2.0, 1.0)], unit_cost=1.0, max_item_cost=0.5)
-    cheap = lru("cheap", (0.5, 0.3), [("c", 0.5, 2.0, 0.1)], unit_cost=0.1, max_item_cost=10.0)
+    dear = lru("dear", (0.5, 0.3), [("d", 0.5, 2.0, 1.0)], unit_price=1.0, max_item_cost=0.5)
+    cheap = lru("cheap", (0.5, 0.3), [("c", 0.5, 2.0, 0.1)], unit_price=0.1, max_item_cost=10.0)
     params = small(items=[dear, cheap], cost_cap=0.3 - 1e-11)
     own = analytic_efficient_curve(as_model_5(params, cheap))
     assert own["cumulative_cost"].max() > params.cost_cap
@@ -404,13 +404,13 @@ def test_several_units_per_system_are_warned_about_by_lru_and_change_nothing():
 
 def raw_input(items: list[dict], srus: list[dict], arrivals: list[tuple] = (), **update) -> DepotMultiBaseMultiLRUMultiSRURawInput:
     values = {
-        "items": [ItemRawInput(**{"unit_cost": 10.0, "mean_repair_time": 1.0} | item) for item in items],
+        "items": [ItemRawInput(**{"unit_price": 10.0, "mean_repair_time": 1.0} | item) for item in items],
         "bases": [
-            BaseRawInput(base_name="n", number_of_systems=10, utilization_per_system=6.0),
-            BaseRawInput(base_name="s", number_of_systems=4, utilization_per_system=21.0, utilization_time_unit="week"),
+            BaseRawInput(base_name="n", number_of_systems=10, operating_hours_per_system=6.0),
+            BaseRawInput(base_name="s", number_of_systems=4, operating_hours_per_system=21.0, operating_hours_time_unit="week"),
         ],
         "arrivals": [ArrivalRawInput(item_name=i, base_name=b, arrival_rate=r, arrival_rate_time_unit=u) for i, b, r, u in arrivals],
-        "srus": [SRURawInput(**{"unit_cost": 2.0, "mean_repair_time": 4.0} | sru) for sru in srus],
+        "srus": [SRURawInput(**{"unit_price": 2.0, "mean_repair_time": 4.0} | sru) for sru in srus],
         "transport_time_base_to_depot": 12.0,
         "transport_time_base_to_depot_unit": "hour",
         "transport_time_depot_to_base": 1.0,
@@ -424,7 +424,7 @@ def sru(name: str, item: str, **columns) -> dict:
     return {"sru_name": name, "item_name": item} | ({} if given else {"share_of_lru_failures": 1.0}) | columns
 
 
-# each LRU by one path: the fleets fly 60 and 12 hours a day
+# each LRU by one path: the fleets operate 60 and 12 hours a day
 BY_PATH = {
     "direct": ({}, [("x", "n", 7.0, "week"), ("x", "s", 0.5, "day")], (1.0, 0.5)),
     "derived": ({"mtbr_hours": 120.0}, [], (0.5, 0.1)),
@@ -577,7 +577,7 @@ def test_an_sru_of_no_lru_and_an_lru_with_no_sru_are_refused_at_their_rows():
 
 def test_names_that_give_two_stocks_one_column_are_refused():
     items = [{"item_name": "a", "mtbr_hours": 60.0}, {"item_name": "a_b", "mtbr_hours": 60.0}]
-    bases = [BaseRawInput(base_name=name, number_of_systems=1, utilization_per_system=1.0) for name in ("c", "b_c")]
+    bases = [BaseRawInput(base_name=name, number_of_systems=1, operating_hours_per_system=1.0) for name in ("c", "b_c")]
 
     with pytest.raises(ValidationError) as caught:
         raw_input(items, [sru("s", "a"), sru("t", "a_b")], bases=bases)
@@ -614,7 +614,7 @@ def test_the_final_input_refuses_the_same_names():
     refused("no SRU may be named 'depot'", [pump, with_srus(radar, "depot")])
     refused("radar: its SRU s has a base's name", [pump, with_srus(radar, "s")])
     refused("pump_x at c and pump at x_c would share", [based(pump, "c", "x_c"), based(radar, "c", "x_c", item_name="pump_x")])
-    refused("radar: its cost cap, the least of cost_cap and its max_item_cost, over the price", [pump, radar.model_copy(update={"unit_cost": 1e-308})])
+    refused("radar: its cost cap, the least of cost_cap and its max_item_cost, over the price", [pump, radar.model_copy(update={"unit_price": 1e-308})])
     with pytest.raises(ValidationError, match="srus"):
         LRUItem.model_validate(radar.model_dump() | {"srus": []})
 
@@ -647,10 +647,10 @@ ELIGIBILITY = {
         True,
     ),
     "no fleet at the bases": (lambda: frames(bases=blank("bases", "number_of_systems")), False),
-    "no flying hours, the radar by its arrivals only": (lambda: frames(bases=blank("bases", "utilization_per_system")), False),
-    "no flying hours, a calendar path": (
+    "no operating hours, the radar by its arrivals only": (lambda: frames(bases=blank("bases", "operating_hours_per_system")), False),
+    "no operating hours, a calendar path": (
         lambda: frames(
-            bases=blank("bases", "utilization_per_system"), items=example_sheet("items").assign(mtbr_calendar_time=20.0)
+            bases=blank("bases", "operating_hours_per_system"), items=example_sheet("items").assign(mtbr_calendar_time=20.0)
         ),
         True,
     ),
@@ -698,8 +698,8 @@ def test_an_lru_without_a_path_is_named_with_the_bases_it_lacks():
         ({"mtbr_hours": 1000.0}, [{"share_of_lru_failures": 1e-323}], [], "a of x: its arrival rate per day, from the share path, comes out as 0"),
         ({"mtbr_hours": 1.0}, [{"mean_repair_time": 1e-323, "mean_repair_time_unit": "hour"}], [], "a of x: mean_repair_time, in days, comes out as 0"),
         ({"mtbr_hours": 1e-10, "mean_repair_time": 1e300}, [], [], "x: its arrival rates times the transport and repair times"),
-        ({"mtbr_hours": 1.0, "unit_cost": 1e308}, [], [], "x: max_item_cost is left blank"),
-        ({"mtbr_hours": 1.0, "unit_cost": 1e306, "max_item_cost": 1.7e308}, [], [], "cost_cap is left blank"),
+        ({"mtbr_hours": 1.0, "unit_price": 1e308}, [], [], "x: max_item_cost is left blank"),
+        ({"mtbr_hours": 1.0, "unit_price": 1e306, "max_item_cost": 1.7e308}, [], [], "cost_cap is left blank"),
     ],
 )
 def test_an_input_that_cannot_be_resolved_names_the_lru_and_the_base_or_sru(item, srus, arrivals, message):
@@ -786,7 +786,7 @@ def test_table_rows_bounds_the_table(cost_cap, raised_precision):
     assert len(analytic_total_efficient_curve(params, raised_precision=raised_precision)) <= rows
 
 
-# --- stock on hand ---
+# --- existing quantity ---
 
 
 def held(item: LRUItem, depot: int = 0, bases: dict[str, int] | None = None, srus: dict[str, int] | None = None) -> LRUItem:
@@ -794,9 +794,9 @@ def held(item: LRUItem, depot: int = 0, bases: dict[str, int] | None = None, sru
     return LRUItem(
         **values
         | {
-            "depot_stock_on_hand": depot,
-            "base_stocks": [BaseStock(base_name=name, stock_on_hand=stock) for name, stock in (bases or {}).items()],
-            "sru_stocks": [SRUStock(sru_name=name, stock_on_hand=stock) for name, stock in (srus or {}).items()],
+            "depot_existing_quantity": depot,
+            "base_stocks": [BaseStock(base_name=name, existing_quantity=stock) for name, stock in (bases or {}).items()],
+            "sru_stocks": [SRUStock(sru_name=name, existing_quantity=stock) for name, stock in (srus or {}).items()],
         }
     )
 
@@ -808,29 +808,29 @@ def stocked(**update) -> DepotMultiBaseMultiLRUMultiSRUInput:
 
 
 def least_of(item: LRUItem) -> tuple[int, ...]:
-    return tuple(item.stock_on_hand[place] for place in places(item))
+    return tuple(item.existing_quantity[place] for place in places(item))
 
 
 def with_stock(raw: DepotMultiBaseMultiLRUMultiSRURawInput, base_stocks: list[tuple], depot: dict[str, int], srus: dict[str, int]) -> DepotMultiBaseMultiLRUMultiSRURawInput:
     """The raw input again, validated, with these stocks: rows of `base_stocks`, by LRU at the depot and by SRU."""
     values = raw.model_dump()
     for item in values["items"]:
-        item["depot_stock_on_hand"] = depot.get(item["item_name"], 0)
+        item["depot_existing_quantity"] = depot.get(item["item_name"], 0)
     for row in values["srus"]:
-        row["stock_on_hand"] = srus.get(row["sru_name"], 0)
-    values["base_stocks"] = [{"item_name": item, "base_name": base, "stock_on_hand": stock} for item, base, stock in base_stocks]
+        row["existing_quantity"] = srus.get(row["sru_name"], 0)
+    values["base_stocks"] = [{"item_name": item, "base_name": base, "existing_quantity": stock} for item, base, stock in base_stocks]
     return DepotMultiBaseMultiLRUMultiSRURawInput.model_validate(values)
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
 @pytest.mark.parametrize("update", [{}, {"cost_cap": 4e5, "number_of_systems": None}], ids=["example", "a cost cap"])
-def test_no_stock_on_hand_written_out_is_none_given(update, raised_precision):
+def test_no_existing_quantity_written_out_is_none_given(update, raised_precision):
     raw = EXAMPLE.model_copy(update=update)
     values = raw.model_dump(exclude={"base_stocks"})
     for item in values["items"]:
-        del item["depot_stock_on_hand"]
+        del item["depot_existing_quantity"]
     for row in values["srus"]:
-        del row["stock_on_hand"]
+        del row["existing_quantity"]
     left_out = DepotMultiBaseMultiLRUMultiSRURawInput.model_validate(values)
     zeros = with_stock(raw, [(item.item_name, base.base_name, 0) for item in raw.items for base in raw.bases], {}, {})
     precision = {"raised_precision": raised_precision}
@@ -853,11 +853,11 @@ def test_no_stock_on_hand_written_out_is_none_given(update, raised_precision):
     assert work(explicit, **precision) == work(one, **precision)
     assert precompute(zeros, explicit, **precision) == precompute(left_out, one, **precision)
     assert postcheck(explicit, table, **precision) == postcheck(one, table, **precision)
-    assert not [check for check in precompute(zeros, other) if "on hand" in check.finding]
+    assert not [check for check in precompute(zeros, other) if "already owned" in check.finding]
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
-def test_every_row_is_at_or_above_the_stock_on_hand_and_pays_for_what_is_bought(raised_precision):
+def test_every_row_is_at_or_above_the_existing_quantity_and_pays_for_what_is_bought(raised_precision):
     params = stocked(number_of_systems=4)
     pump, radar = params.items
 
@@ -866,7 +866,7 @@ def test_every_row_is_at_or_above_the_stock_on_hand_and_pays_for_what_is_bought(
     assert stocks_at(table.iloc[0], pump) == (1, 0, 2, 0, 1) == least_of(pump)
     assert stocks_at(table.iloc[0], radar) == (0, 0, 0, 0)
     assert table["cumulative_cost"].iloc[0] == 0 and table["item_purchased"].iloc[0] is None
-    of_least = pd.DataFrame([{f"stock_level_{i.item_name}_{place}": i.stock_on_hand[place] for i in (pump, radar) for place in places(i)}])
+    of_least = pd.DataFrame([{f"stock_level_{i.item_name}_{place}": i.existing_quantity[place] for i in (pump, radar) for place in places(i)}])
     for _, row in table.iterrows():
         ebos = []
         for item in params.items:
@@ -885,7 +885,7 @@ def best_at_each_cost(params: DepotMultiBaseMultiLRUMultiSRUInput) -> list[tuple
     from (5.1)-(5.3), and then their sums."""
     fronts = []
     for item in params.items:
-        prices = [item.unit_cost] * (1 + len(item.bases)) + [sru.unit_cost for sru in item.srus]
+        prices = [item.unit_price] * (1 + len(item.bases)) + [sru.unit_price for sru in item.srus]
         points = []
 
         def add(bought: tuple[int, ...], left: float, item=item, prices=prices, points=points) -> None:
@@ -932,8 +932,8 @@ def test_the_depots_step_can_miss_the_best_where_the_bases_hold_stock():
     """The source's second step takes the bases to hold nothing: here three
     LRUs at the depot and no SRU are not efficient to it, and with the stock
     at base n they are the start of the best for the whole cap."""
-    pump = lru("pump", (0.4, 0.6), [("valve", 0.25, 2.0, 0.4), ("seal", 0.75, 2.0, 0.7)], unit_cost=1.0, max_item_cost=100.0)
-    radar = lru("radar", (0.1, 0.1), [("board", 0.2, 1.0, 0.7)], unit_cost=1.0, max_item_cost=100.0)
+    pump = lru("pump", (0.4, 0.6), [("valve", 0.25, 2.0, 0.4), ("seal", 0.75, 2.0, 0.7)], unit_price=1.0, max_item_cost=100.0)
+    radar = lru("radar", (0.1, 0.1), [("board", 0.2, 1.0, 0.7)], unit_price=1.0, max_item_cost=100.0)
     params = small(
         items=[held(pump, 0, {"n": 1}, {"seal": 2}), held(radar, 2, {"n": 2, "s": 2}, {"board": 1})],
         transport_time_base_to_depot=1.2,
@@ -946,7 +946,7 @@ def test_the_depots_step_can_miss_the_best_where_the_bases_hold_stock():
     assert 0.4 < gaps[-1] < 0.6
 
 
-def test_the_list_from_no_stock_holds_less_somewhere_than_the_stock_on_hand():
+def test_the_list_from_no_stock_holds_less_somewhere_than_the_existing_quantity():
     pump, radar = small().items
     free = analytic_total_efficient_curve(small())
     params = small(items=[held(pump, 0, {"s": 3}, {"seal": 2}), radar])
@@ -962,7 +962,7 @@ def test_both_caps_are_for_what_is_bought():
     params = stocked(cost_cap=4.0)
     pump, radar = params.items
     table = analytic_total_efficient_curve(params)
-    # its own stock on hand alone is worth 3.3
+    # its own existing quantity alone is worth 3.3
     own = [sum(s * p for s, p in zip(stocks_at(row, pump), (1.0, 1.0, 1.0, 0.4, 0.3), strict=True)) for _, row in table.iterrows()]
     assert table["cumulative_cost"].max() <= 4.0 + 1e-9 < max(own)
 
@@ -972,7 +972,7 @@ def test_both_caps_are_for_what_is_bought():
     assert spent(table, pump).max() > 3.3 and table["item_purchased"].iloc[-1] == "radar"
 
 
-def test_stock_on_hand_that_meets_a_target_costs_nothing_and_one_short_of_the_fleet_is_blank():
+def test_existing_quantity_that_meets_a_target_costs_nothing_and_one_short_of_the_fleet_is_blank():
     pump, radar = small().items
     plenty = small(
         items=[held(pump, 5, {"n": 3, "s": 2}, {"valve": 3, "seal": 2}), held(radar, 5, {"n": 2, "s": 3}, {"board": 4})],
@@ -990,29 +990,29 @@ def test_stock_on_hand_that_meets_a_target_costs_nothing_and_one_short_of_the_fl
     assert warning.item == "pump, radar" and warning.finding.startswith("availability is blank in")
 
 
-def test_the_stock_on_hand_is_recorded_once_without_names():
+def test_the_existing_quantity_is_recorded_once_without_names():
     params = stocked()
 
-    (check,) = [check for check in precompute(None, params) if "There is stock on hand" in check.finding]
+    (check,) = [check for check in precompute(None, params) if "Spares already owned" in check.finding]
 
-    assert check.level == "info" and "4 spares in all" in check.finding
-    assert "cumulative_cost, cost_cap and max_item_cost count what is bought above it" in check.decision
+    assert check.level == "info" and "already owned: 4 in all" in check.finding
+    assert "cumulative_cost, cost_cap and max_item_cost count what is bought above them" in check.decision
     names = [item.item_name for item in params.items] + [place for item in params.items for place in places(item) if len(place) > 1]
     assert not any(name in check.finding + check.decision for name in names)
     # with stock at the depot the bases' pipelines are never as long as with none
-    assert [("were nothing on hand" in check.finding) for check in precompute(None, params) if "largest mean" in check.finding] == [True]
+    assert [("were none already owned" in check.finding) for check in precompute(None, params) if "largest mean" in check.finding] == [True]
 
 
-def test_the_rows_bounded_are_those_of_the_curves_from_the_stock_on_hand():
+def test_the_rows_bounded_are_those_of_the_curves_from_the_existing_quantity():
     params = small(items=[held(small().items[0], 2, {"n": 2}), small().items[1]], cost_cap=8.0)
     pump, radar = params.items
-    from_held = model_5_table_rows(as_model_5(params, pump), least_stocks=pump.stock_on_hand)
+    from_held = model_5_table_rows(as_model_5(params, pump), least_stocks=pump.existing_quantity)
 
     assert from_held != model_5_table_rows(as_model_5(params, pump))
     assert table_rows(params) == from_held + model_5_table_rows(as_model_5(params, radar)) - 1
 
 
-def test_a_familys_curve_from_deep_stock_on_hand_is_not_told_to_lower_the_cap(monkeypatch):
+def test_a_familys_curve_from_deep_existing_quantity_is_not_told_to_lower_the_cap(monkeypatch):
     params, original = stocked(), compute.model_5.analytic_efficient_curve
     table = analytic_total_efficient_curve(params)
     monkeypatch.setattr(
@@ -1029,7 +1029,7 @@ def test_a_familys_curve_from_deep_stock_on_hand_is_not_told_to_lower_the_cap(mo
 
 
 @pytest.mark.parametrize("seals", [0, 1])
-def test_what_removes_a_raised_precision_residue_is_not_a_lower_cap_with_stock_on_hand(seals):
+def test_what_removes_a_raised_precision_residue_is_not_a_lower_cap_with_existing_quantity(seals):
     pump, radar = small().items
     params = small(items=[held(pump, srus={"seal": seals}), radar])
     table = analytic_total_efficient_curve(params).assign(expected_backorders=-1e-46)
@@ -1047,8 +1047,8 @@ def test_the_defaults_and_the_stocks_are_resolved_from_the_sheets():
     params = resolve(raw)
 
     engine, radar = params.items
-    assert engine.stock_on_hand == {"depot": 300, "north": 0, "south": 0, "east": 0} | {sru.sru_name: 0 for sru in engine.srus}
-    assert radar.stock_on_hand["south"] == 2 and radar.stock_on_hand["receiver"] == 4 and sum(radar.stock_on_hand.values()) == 6
+    assert engine.existing_quantity == {"depot": 300, "north": 0, "south": 0, "east": 0} | {sru.sru_name: 0 for sru in engine.srus}
+    assert radar.existing_quantity["south"] == 2 and radar.existing_quantity["receiver"] == 4 and sum(radar.existing_quantity.values()) == 6
     # what is bought, whatever is held
     assert [item.max_item_cost for item in params.items] == [item.max_item_cost for item in none.items]
     given = SPEC.tabular.to_frames(raw)
@@ -1060,7 +1060,7 @@ def test_the_defaults_and_the_stocks_are_resolved_from_the_sheets():
 
 
 def test_wrong_base_stocks_rows_are_refused_at_their_row():
-    stocks = pd.DataFrame({"item_name": ["radar", "radar", "rader", "radar"], "base_name": ["south", "south", "south", "west"], "stock_on_hand": 1})
+    stocks = pd.DataFrame({"item_name": ["radar", "radar", "rader", "radar"], "base_name": ["south", "south", "south", "west"], "existing_quantity": 1})
 
     assert problems(frames(base_stocks=stocks)) == [
         ("base_stocks", 1, None, "repeated_base_stock", "radar at south has more than one row"),
@@ -1075,7 +1075,7 @@ def test_the_final_input_refuses_stock_of_what_the_lru_lacks():
         held(pump, 0, {"west": 1})
     with pytest.raises(ValidationError, match="pump: its sru_stocks name board, not among its srus"):
         held(pump, 0, {}, {"board": 1})
-    twice = [SRUStock(sru_name="seal", stock_on_hand=1)] * 2
+    twice = [SRUStock(sru_name="seal", existing_quantity=1)] * 2
     with pytest.raises(ValidationError, match="sru_name must be unique across the sru_stocks of pump"):
         LRUItem(**{name: getattr(pump, name) for name in LRUItem.model_fields} | {"sru_stocks": twice})
 
@@ -1099,7 +1099,7 @@ def passes_of_step_3(monkeypatch, *, sooner: int = 0) -> list[tuple[int, int]]:
 
 def every_curves_table(params: DepotMultiBaseMultiLRUMultiSRUInput, item: LRUItem) -> pd.DataFrame:
     """A family's curve from Model 5's public step functions, which leave no depot stock out."""
-    return efficient_curve(restricted_curves(as_model_5(params, item), least_stocks=item.stock_on_hand))
+    return efficient_curve(restricted_curves(as_model_5(params, item), least_stocks=item.existing_quantity))
 
 
 def test_the_depot_stocks_left_out_on_the_example_change_no_familys_curve(monkeypatch):
@@ -1139,7 +1139,7 @@ def test_plots_name_every_lru_place_and_sru():
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
-def test_from_the_pipelines_means_the_curve_is_that_of_the_same_stock_on_hand_and_paid_for(raised_precision):
+def test_from_the_pipelines_means_the_curve_is_that_of_the_same_existing_quantity_and_paid_for(raised_precision):
     # the pump's pipelines are 1.6, 2.5 and 1.5 units and its SRUs' 3.5 and 1.2, the radar's 0.9, 1, 2 and 1.8
     off = small(transport_time_depot_to_base=5.0, cost_cap=30.0)
     pump, radar = off.items
@@ -1151,8 +1151,8 @@ def test_from_the_pipelines_means_the_curve_is_that_of_the_same_stock_on_hand_an
                 seal.model_copy(update={"mean_repair_time": 4.0}),
             ],
             "max_item_cost": 12.0,
-            "base_stocks": [BaseStock(base_name="s", stock_on_hand=2)],
-            "sru_stocks": [SRUStock(sru_name="valve", stock_on_hand=1)],
+            "base_stocks": [BaseStock(base_name="s", existing_quantity=2)],
+            "sru_stocks": [SRUStock(sru_name="valve", existing_quantity=1)],
         }
     )
     radar = radar.model_copy(update={"max_item_cost": 14.0})
@@ -1163,13 +1163,13 @@ def test_from_the_pipelines_means_the_curve_is_that_of_the_same_stock_on_hand_an
     held = [
         item.model_copy(
             update={
-                "depot_stock_on_hand": starts[item.item_name][0],
+                "depot_existing_quantity": starts[item.item_name][0],
                 "base_stocks": [
-                    BaseStock(base_name=base, stock_on_hand=stock)
+                    BaseStock(base_name=base, existing_quantity=stock)
                     for base, stock in zip(BASES, starts[item.item_name][1:3], strict=True)
                 ],
                 "sru_stocks": [
-                    SRUStock(sru_name=sru.sru_name, stock_on_hand=stock)
+                    SRUStock(sru_name=sru.sru_name, existing_quantity=stock)
                     for sru, stock in zip(item.srus, starts[item.item_name][3:], strict=True)
                 ],
                 "max_item_cost": item.max_item_cost - costs[item.item_name],

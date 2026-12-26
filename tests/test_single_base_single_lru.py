@@ -43,7 +43,7 @@ def direct_ebo(lam_t: float, s: int, n_terms: int = 60) -> float:
     return sum((k - s) * direct_pmf(lam_t, k) for k in range(s + 1, s + n_terms))
 
 
-def direct_shortage_prob(lam_t: float, s: int, n_terms: int = 60) -> float:
+def direct_backorder_prob(lam_t: float, s: int, n_terms: int = 60) -> float:
     return sum(direct_pmf(lam_t, k) for k in range(s + 1, s + n_terms))
 
 
@@ -52,7 +52,7 @@ def params() -> SingleBaseSingleLRUInput:
     return SingleBaseSingleLRUInput(
         arrival_rate=2.0,
         mean_repair_time=1.5,
-        unit_cost=100.0,
+        unit_price=100.0,
         max_stock_level=20,
         item_name="engine",
     )
@@ -65,11 +65,11 @@ def test_table_matches_direct_computation(params):
         assert table.loc[s, "expected_backorders"] == pytest.approx(
             direct_ebo(lam_t, s), abs=1e-9
         )
-        assert table.loc[s, "shortage_prob"] == pytest.approx(
-            direct_shortage_prob(lam_t, s), abs=1e-9
+        assert table.loc[s, "backorder_prob"] == pytest.approx(
+            direct_backorder_prob(lam_t, s), abs=1e-9
         )
         at_most_s = sum(math.exp(-lam_t) * lam_t**k / math.factorial(k) for k in range(s + 1))
-        assert table.loc[s, "no_shortage_prob"] == pytest.approx(at_most_s, abs=1e-9)
+        assert table.loc[s, "no_backorder_prob"] == pytest.approx(at_most_s, abs=1e-9)
 
 
 def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
@@ -87,7 +87,7 @@ def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
             r.append(r[s] - p[s + 1])
             ebo.append(ebo[s] - r[s])
             vbo.append(vbo[s] - (ebo[s] + ebo[s + 1]) * (1 - r[s]))
-        columns = {"p": p, "shortage_prob": r, "expected_backorders": ebo, "backorder_variance": vbo}
+        columns = {"p": p, "backorder_prob": r, "expected_backorders": ebo, "backorder_variance": vbo}
         return pd.DataFrame({name: [float(v) for v in values] for name, values in columns.items()})
 
 
@@ -97,7 +97,7 @@ def paper_recursion(lam_t: float, s_max: int) -> pd.DataFrame:
 )
 def test_table_in_doubles_matches_the_recursion_in_high_precision(lam_t, s_max):
     table = backorder_table(
-        SingleBaseSingleLRUInput(arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=s_max)
+        SingleBaseSingleLRUInput(arrival_rate=lam_t, mean_repair_time=1.0, unit_price=1.0, max_stock_level=s_max)
     )
     expected = paper_recursion(lam_t, s_max)
 
@@ -111,7 +111,7 @@ def beyond_doubles(lam_t: float, max_stock_level: int | None = None) -> SingleBa
     if max_stock_level is None:
         max_stock_level = math.ceil(lam_t + 10 * math.sqrt(lam_t) + 10)
     return SingleBaseSingleLRUInput(
-        arrival_rate=lam_t, mean_repair_time=1.0, unit_cost=1.0, max_stock_level=max_stock_level, item_name="pump"
+        arrival_rate=lam_t, mean_repair_time=1.0, unit_price=1.0, max_stock_level=max_stock_level, item_name="pump"
     )
 
 
@@ -120,12 +120,12 @@ def test_table_matches_direct_computation_on_both_sides_of_the_double_range(lam_
     table = backorder_table(beyond_doubles(lam_t))
     sd = math.sqrt(lam_t)
 
-    assert table.loc[0, ["shortage_prob", "expected_backorders", "backorder_variance"]].tolist() == [1.0, lam_t, lam_t]
+    assert table.loc[0, ["backorder_prob", "expected_backorders", "backorder_variance"]].tolist() == [1.0, lam_t, lam_t]
     for s in [int(lam_t - 3 * sd), int(lam_t), int(lam_t + 3 * sd)]:
-        shortage_prob, ebo = direct_tail(lam_t, s)
-        assert table.loc[s, "shortage_prob"] == pytest.approx(shortage_prob, rel=1e-8)
+        backorder_prob, ebo = direct_tail(lam_t, s)
+        assert table.loc[s, "backorder_prob"] == pytest.approx(backorder_prob, rel=1e-8)
         assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-8)
-    assert (table["shortage_prob"].diff().dropna() <= 0).all()
+    assert (table["backorder_prob"].diff().dropna() <= 0).all()
     assert table["backorder_variance"].iloc[-1] == pytest.approx(0, abs=1e-6)
 
 
@@ -133,7 +133,7 @@ def test_table_matches_direct_computation_on_both_sides_of_the_double_range(lam_
 def test_decimal_path_leaves_no_residue_at_the_default_horizon(lam_t):
     table = backorder_table(beyond_doubles(lam_t), raised_precision=True)
 
-    assert (table[["shortage_prob", "expected_backorders", "backorder_variance"]] > 0).all().all()
+    assert (table[["backorder_prob", "expected_backorders", "backorder_variance"]] > 0).all().all()
 
 
 @pytest.mark.parametrize(("lam_t", "s_max"), [(709.0, 1100), (2400.0, 3000)])
@@ -154,7 +154,7 @@ def test_table_starts_at_any_product_its_arithmetic_resolves(lam_t, raised):
     table = backorder_table(beyond_doubles(lam_t, 3), raised_precision=raised)
 
     assert table["p"].tolist() == [0.0] * 4
-    assert table["shortage_prob"].tolist() == [1.0] * 4
+    assert table["backorder_prob"].tolist() == [1.0] * 4
     assert table["expected_backorders"].iloc[0] == lam_t
     # beyond 2^53 a double cannot tell these apart
     assert table["expected_backorders"].tolist() == [lam_t, lam_t - 1, lam_t - 2, lam_t - 3]
@@ -220,7 +220,7 @@ def test_a_product_beyond_2_to_the_53_keeps_every_system_waiting(lam_t, raised):
     assert check.level == "info"
     # every system waits: neither arithmetic leaves the backorders at the same value from row to row
     assert table["availability"].tolist() == [0.0] * 5
-    assert table["shortage_prob"].tolist() == [1.0] * 5
+    assert table["backorder_prob"].tolist() == [1.0] * 5
 
 
 @pytest.mark.parametrize("lam_t", [0.001, 20.0, 500.0, 709.0, 2400.0, 1e15, 2.0**53, 1e300])
@@ -228,7 +228,7 @@ def test_precompute_records_double_precision_at_any_product(lam_t):
     (check,) = precompute(None, beyond_doubles(lam_t, 10))
 
     assert (check.stage, check.item, check.level) == ("precompute", "pump", "info")
-    assert check.finding.startswith(f"arrival_rate * mean_repair_time is {lam_t:g}; every row's shortage probability")
+    assert check.finding.startswith(f"arrival_rate * mean_repair_time is {lam_t:g}; every row's backorder probability")
     assert check.decision == "The table is computed in double precision."
 
 
@@ -273,7 +273,7 @@ def with_value(table: pd.DataFrame, column: str, row: int, value: float) -> pd.D
     return table
 
 
-@pytest.mark.parametrize("column", ["shortage_prob", "backorder_variance", "expected_backorders"])
+@pytest.mark.parametrize("column", ["backorder_prob", "backorder_variance", "expected_backorders"])
 def test_postcheck_takes_a_value_below_its_bound_in_doubles_for_residue_raised_precision_removes(column):
     params = beyond_doubles(20.0)
     table = with_value(backorder_table(params), column, 70, -1e-17)
@@ -312,8 +312,8 @@ def test_postcheck_beyond_the_default_horizon_promises_only_what_raised_precisio
 
 def test_postcheck_shows_a_value_just_above_its_bound_as_it_is():
     params = beyond_doubles(5.0)
-    table = with_value(backorder_table(params), "no_shortage_prob", 12, 1.0000000000000002)
-    finding = next(check.finding for check in postcheck(params, table) if "no_shortage_prob" in check.finding)
+    table = with_value(backorder_table(params), "no_backorder_prob", 12, 1.0000000000000002)
+    finding = next(check.finding for check in postcheck(params, table) if "no_backorder_prob" in check.finding)
 
     assert "the most extreme 1.0000000000000" in finding
 
@@ -334,16 +334,16 @@ def test_table_rows_is_known_without_the_table(params):
 
 def test_resolve_refuses_a_rate_that_is_not_finite_in_the_common_time_unit():
     raw = SingleBaseSingleLRURawInput(
-        item_name="pump", arrival_rate=1e308, arrival_rate_time_unit="hour", mean_repair_time=1.0, unit_cost=1.0
+        item_name="pump", arrival_rate=1e308, arrival_rate_time_unit="hour", mean_repair_time=1.0, unit_price=1.0
     )
 
     with pytest.raises(ValueError, match="pump: .* not a finite number"):
         resolve(raw)
 
 
-@pytest.mark.parametrize("field", ["arrival_rate", "mean_repair_time", "unit_cost"])
+@pytest.mark.parametrize("field", ["arrival_rate", "mean_repair_time", "unit_price"])
 def test_final_input_rejects_non_finite_numbers(field):
-    values = {"arrival_rate": 2.0, "mean_repair_time": 1.5, "unit_cost": 100.0, "max_stock_level": 5}
+    values = {"arrival_rate": 2.0, "mean_repair_time": 1.5, "unit_price": 100.0, "max_stock_level": 5}
 
     with pytest.raises(ValueError, match="finite"):
         SingleBaseSingleLRUInput(**values | {field: float("inf")})
@@ -358,7 +358,7 @@ def test_ebo_is_decreasing_and_nonnegative(params):
 
 def test_cumulative_cost_and_columns(params):
     table = backorder_table(params)
-    assert list(table["cumulative_cost"]) == [params.unit_cost * s for s in table.index]
+    assert list(table["cumulative_cost"]) == [params.unit_price * s for s in table.index]
     assert (table["item"] == "engine").all()
     assert table.loc[0, "expected_backorders"] == pytest.approx(
         params.arrival_rate * params.mean_repair_time
@@ -369,10 +369,10 @@ def test_optimal_stock_level_matches_proposition_1_1(params):
     table = backorder_table(params)
     q = 50.0  # cost per grounded aircraft
     s_hat = optimal_stock_level(table, backorder_cost=q)
-    threshold = params.unit_cost / q
-    assert table.loc[s_hat, "shortage_prob"] <= threshold
+    threshold = params.unit_price / q
+    assert table.loc[s_hat, "backorder_prob"] <= threshold
     if s_hat > 0:
-        assert table.loc[s_hat - 1, "shortage_prob"] >= threshold
+        assert table.loc[s_hat - 1, "backorder_prob"] >= threshold
 
 
 def test_optimal_stock_level_rejects_out_of_range(params):
@@ -449,7 +449,7 @@ def test_availability_is_the_expected_share_of_systems_up(params, number_of_syst
         assert table.loc[s, "availability"] == pytest.approx(direct, abs=1e-12)
     # one system: down whenever anything is backordered
     if number_of_systems == 1:
-        assert table["availability"].tolist() == pytest.approx((1 - table["shortage_prob"]).tolist(), abs=1e-12)
+        assert table["availability"].tolist() == pytest.approx((1 - table["backorder_prob"]).tolist(), abs=1e-12)
     # with lambda*T = 3 above two systems, more expected backorders than systems, but never more systems down
     assert table["availability"].between(0, 1).all()
     assert (table["availability"] >= 1 - table["expected_backorders"] / number_of_systems - 1e-15).all()
@@ -519,13 +519,13 @@ def test_plots_return_figures(params):
 
 
 def test_raw_input_rejects_a_missing_arrival_rate_path():
-    common = {"mean_repair_time": 10.0, "unit_cost": 8500.0}
+    common = {"mean_repair_time": 10.0, "unit_price": 8500.0}
     with pytest.raises(ValueError):
         SingleBaseSingleLRURawInput(**common)  # neither path given
     with pytest.raises(ValueError):
         SingleBaseSingleLRURawInput(  # derived path without number_of_systems
             **common,
-            utilization_per_system=6.0,
+            operating_hours_per_system=6.0,
             mtbr_hours=1200.0,
         )
 
@@ -537,11 +537,11 @@ def test_several_complete_paths_use_the_first_and_compare_the_others(mtbr_hours,
     # 40 systems * 6 h/day / 1200 h = 0.2 per day, the direct rate
     raw = SingleBaseSingleLRURawInput(
         arrival_rate=0.2,
-        utilization_per_system=6.0,
+        operating_hours_per_system=6.0,
         mtbr_hours=mtbr_hours,
         number_of_systems=40,
         mean_repair_time=10.0,
-        unit_cost=8500.0,
+        unit_price=8500.0,
         item_name="pump",
     )
     params = resolve(raw)
@@ -561,14 +561,14 @@ def test_several_complete_paths_use_the_first_and_compare_the_others(mtbr_hours,
     "other",
     [
         {"mtbr_calendar_time": 1e-323, "mtbr_calendar_time_unit": "hour", "number_of_systems": 40},
-        {"utilization_per_system": 6.0, "mtbr_hours": 1200.0, "number_of_systems": 10**400},
-        {"utilization_per_system": 1e308, "utilization_time_unit": "hour", "mtbr_hours": 1.0, "number_of_systems": 40},
+        {"operating_hours_per_system": 6.0, "mtbr_hours": 1200.0, "number_of_systems": 10**400},
+        {"operating_hours_per_system": 1e308, "operating_hours_time_unit": "hour", "mtbr_hours": 1.0, "number_of_systems": 40},
         {"mtbr_calendar_time": 1e308, "mtbr_calendar_time_unit": "year", "number_of_systems": 40},
     ],
     ids=["calendar zero", "fleet beyond floats", "overflows to inf", "underflows to 0"],
 )
 def test_a_path_not_used_that_cannot_be_computed_is_a_warning(other):
-    raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_cost=8500.0, **other)
+    raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_price=8500.0, **other)
 
     checks = precompute(raw, resolve(raw))
 
@@ -580,18 +580,18 @@ def test_paths_are_compared_relative_to_the_used_value():
     # the derived 40 * 30 / 1200 = 1.0 is just over 1% of the used 0.9900001 away, but under 1% of 1.0
     raw = SingleBaseSingleLRURawInput(
         arrival_rate=0.9900001,
-        utilization_per_system=30.0,
+        operating_hours_per_system=30.0,
         mtbr_hours=1200.0,
         number_of_systems=40,
         mean_repair_time=10.0,
-        unit_cost=8500.0,
+        unit_price=8500.0,
     )
 
     assert any(c.level == "warning" for c in precompute(raw, resolve(raw)))
 
 
 def test_one_complete_path_is_recorded():
-    raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_cost=8500.0)
+    raw = SingleBaseSingleLRURawInput(arrival_rate=0.2, mean_repair_time=10.0, unit_price=8500.0)
 
     checks = precompute(raw, resolve(raw))
 
@@ -605,7 +605,7 @@ def test_resolve_direct_arrival_rate_converts_units():
         arrival_rate_time_unit="week",
         mean_repair_time=240.0,
         mean_repair_time_unit="hour",
-        unit_cost=8500.0,
+        unit_price=8500.0,
         max_stock_level=15,
     )
     resolved = resolve(raw)
@@ -617,15 +617,15 @@ def test_resolve_direct_arrival_rate_converts_units():
 def test_resolve_derived_arrival_rate_matches_formula():
     raw = SingleBaseSingleLRURawInput(
         number_of_systems=40,
-        utilization_per_system=6.0,
-        utilization_time_unit="day",
+        operating_hours_per_system=6.0,
+        operating_hours_time_unit="day",
         mtbr_hours=1200.0,
         mean_repair_time=10.0,
         mean_repair_time_unit="day",
-        unit_cost=8500.0,
+        unit_price=8500.0,
     )
     resolved = resolve(raw)
-    expected = 40 * 6.0 / 1200.0  # number_of_systems * utilization / MTBR, per day
+    expected = 40 * 6.0 / 1200.0  # number_of_systems * operating hours / MTBR, per day
     assert resolved.arrival_rate == pytest.approx(expected)
     assert resolved.number_of_systems == 40
 
@@ -633,16 +633,16 @@ def test_resolve_derived_arrival_rate_matches_formula():
 @pytest.mark.parametrize(
     "path",
     [
-        {"utilization_per_system": 6.0, "mtbr_hours": 1200.0},
+        {"operating_hours_per_system": 6.0, "mtbr_hours": 1200.0},
         # one removal every 200 days on each system: 1200 operating hours at 6 a day
         {"mtbr_calendar_time": 200.0},
         {"mtbr_calendar_time": 4800.0, "mtbr_calendar_time_unit": "hour"},
-        {"utilization_per_system": 42.0, "utilization_time_unit": "week", "removals_per_1000_hours": 1000 / 1200},
+        {"operating_hours_per_system": 42.0, "operating_hours_time_unit": "week", "removals_per_1000_hours": 1000 / 1200},
     ],
     ids=["operating hours", "calendar days", "calendar hours", "removals per 1000 hours"],
 )
 def test_every_arrival_rate_path_gives_the_same_rate_for_the_same_fleet(path):
-    raw = SingleBaseSingleLRURawInput(number_of_systems=40, mean_repair_time=10.0, unit_cost=8500.0, **path)
+    raw = SingleBaseSingleLRURawInput(number_of_systems=40, mean_repair_time=10.0, unit_price=8500.0, **path)
 
     resolved = resolve(raw)
 
@@ -650,19 +650,19 @@ def test_every_arrival_rate_path_gives_the_same_rate_for_the_same_fleet(path):
     assert resolved.number_of_systems == 40
 
 
-def test_calendar_mtbr_needs_the_fleet_size_and_ignores_utilization():
-    common = {"mean_repair_time": 10.0, "unit_cost": 8500.0, "mtbr_calendar_time": 200.0}
+def test_calendar_mtbr_needs_the_fleet_size_and_ignores_operating_hours():
+    common = {"mean_repair_time": 10.0, "unit_price": 8500.0, "mtbr_calendar_time": 200.0}
     with pytest.raises(ValueError):
         SingleBaseSingleLRURawInput(**common)
 
-    resolved = resolve(SingleBaseSingleLRURawInput(**common, number_of_systems=40, utilization_per_system=6.0))
+    resolved = resolve(SingleBaseSingleLRURawInput(**common, number_of_systems=40, operating_hours_per_system=6.0))
 
     assert resolved.arrival_rate == pytest.approx(40 / 200.0)
 
 
 def test_calendar_mtbr_that_rounds_to_zero_is_refused_by_name():
     raw = SingleBaseSingleLRURawInput(
-        number_of_systems=40, mean_repair_time=10.0, unit_cost=1.0, mtbr_calendar_time=5e-324, mtbr_calendar_time_unit="hour"
+        number_of_systems=40, mean_repair_time=10.0, unit_price=1.0, mtbr_calendar_time=5e-324, mtbr_calendar_time_unit="hour"
     )
 
     with pytest.raises(ValueError, match="mtbr_calendar_time is zero"):
@@ -671,13 +671,13 @@ def test_calendar_mtbr_that_rounds_to_zero_is_refused_by_name():
 
 def test_resolve_auto_computes_max_stock_level_when_omitted():
     raw = SingleBaseSingleLRURawInput(
-        arrival_rate=2.0, mean_repair_time=1.5, unit_cost=100.0
+        arrival_rate=2.0, mean_repair_time=1.5, unit_price=100.0
     )
     resolved = resolve(raw)
     lam_t = resolved.arrival_rate * resolved.mean_repair_time
     table = backorder_table(resolved)
     # horizon should be generous enough that the tail is negligible
-    assert table["shortage_prob"].iloc[-1] < 1e-6
+    assert table["backorder_prob"].iloc[-1] < 1e-6
     assert resolved.max_stock_level > lam_t
 
 
@@ -686,7 +686,7 @@ def test_resolve_auto_computes_max_stock_level_when_omitted():
 @pytest.mark.parametrize("arrival_rate", [0.09, 0.9, 1.25, 1.299, 12.0])
 def test_from_the_pipelines_mean_on_the_rows_are_those_without_the_option(arrival_rate, fleet, raised_precision):
     off = SingleBaseSingleLRUInput(
-        arrival_rate=arrival_rate, mean_repair_time=10.0, unit_cost=3.7, max_stock_level=140, number_of_systems=fleet
+        arrival_rate=arrival_rate, mean_repair_time=10.0, unit_price=3.7, max_stock_level=140, number_of_systems=fleet
     )
     on = off.model_copy(update={"start_at_pipeline_mean": True})
     first = math.floor(arrival_rate * 10.0)
@@ -707,12 +707,12 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
     charts)."""
     raw = SingleBaseSingleLRURawInput(
         number_of_systems=40,
-        utilization_per_system=6.0,
-        utilization_time_unit="day",
+        operating_hours_per_system=6.0,
+        operating_hours_time_unit="day",
         mtbr_hours=120.0,  # low enough that lambda*T=20 fails even the 80% target at s=0
         mean_repair_time=10.0,
         mean_repair_time_unit="day",
-        unit_cost=8500.0,
+        unit_price=8500.0,
         item_name="hydraulic_pump",
     )
     params = resolve(raw)

@@ -1,13 +1,13 @@
 """Organization-facing input for Model 5, and its resolution into the
 model-ready `DepotMultiBaseSingleLRUMultiSRUInput`.
 
-Four sheets: `items` (the one LRU: name, cost, repair time at the depot),
+Four sheets: `items` (the one LRU: name, price, repair time at the depot),
 `bases` (Model 3's: one row per base, with Model 1's alternative ways of
 giving an arrival rate, and the price of a spare there), `srus` (Model
 4's: one row per SRU, its arrival rate given directly or as its share of
 the LRU's) and `settings` (transport times, the price of a spare LRU at
 the depot, cost cap, fleet size). A price left blank at the depot or at a
-base is the item's `unit_cost`. Each time carries its own unit;
+base is the item's `unit_price`. Each time carries its own unit;
 `resolve()` converts them all via `logistics_optim.units`.
 """
 
@@ -39,11 +39,11 @@ class ItemRawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label used in output tables and plots.")
-    unit_cost: float = Field(
+    unit_price: float = Field(
         gt=0,
         description=(
-            "Cost per spare LRU, at the depot and at every base, except where depot_unit_cost on settings or a "
-            "base's unit_cost gives another."
+            "Price of one spare LRU, at the depot and at every base, except where depot_unit_price on settings or a "
+            "base's unit_price gives another."
         ),
     )
     mean_repair_time: float = Field(
@@ -54,7 +54,7 @@ class ItemRawInput(BaseModel):
         ),
     )
     mean_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of mean_repair_time.")
-    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system (QPA).")
+    quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
 
@@ -62,8 +62,8 @@ class BaseRawInput(_Model3BaseRawInput):
     """One base, as a row of the `bases` sheet: Model 3's, with the price of
     a spare LRU held there."""
 
-    unit_cost: float | None = Field(
-        default=None, gt=0, description="Cost per spare LRU held at this base; if omitted, the item's unit_cost."
+    unit_price: float | None = Field(
+        default=None, gt=0, description="Price of one spare LRU held at this base; if omitted, the item's unit_price."
     )
 
 
@@ -99,8 +99,8 @@ class DepotMultiBaseSingleLRUMultiSRURawInput(BaseModel):
     transport_time_depot_to_base_unit: TimeUnit = Field(
         default="day", description="Time unit of transport_time_depot_to_base."
     )
-    depot_unit_cost: float | None = Field(
-        default=None, gt=0, description="Cost per spare LRU held at the depot; if omitted, the item's unit_cost."
+    depot_unit_price: float | None = Field(
+        default=None, gt=0, description="Price of one spare LRU held at the depot; if omitted, the item's unit_price."
     )
     cost_cap: float | None = Field(
         default=None,
@@ -140,13 +140,13 @@ class DepotMultiBaseSingleLRUMultiSRURawInput(BaseModel):
 
 
 def resolve(raw: DepotMultiBaseSingleLRUMultiSRURawInput) -> DepotMultiBaseSingleLRUMultiSRUInput:
-    """Derive the model-ready input with every rate and time in days. A
-    price of a spare LRU left blank at the depot or at a base is the
-    item's `unit_cost`. An SRU's share is of the bases' arrival rates added up. If omitted,
-    `cost_cap` is the cost of Model 1's default horizon of spare LRUs for
-    the whole fleet's pipeline with no stock anywhere, each at the dearest
-    price of a spare LRU, and
-    `number_of_systems` the bases' added up when each base gives one."""
+    """Derive the model-ready input with every rate and time in days. A price
+    of a spare LRU left blank at the depot or at a base is the item's
+    `unit_price`. An SRU's share is of the bases' arrival rates added up. If
+    omitted, `cost_cap` is the cost of Model 1's default horizon of spare LRUs
+    for the whole fleet's pipeline with no stock anywhere, each at the dearest
+    price of a spare LRU, and `number_of_systems` the bases' added up when each
+    base gives one."""
     (item,) = raw.items
     base_rates = [arrival_rate_from_path(base.as_model_1(), complete_path(base, "arrival_rate")) for base in raw.bases]
     lru_rate = math.fsum(base_rates)
@@ -164,27 +164,27 @@ def resolve(raw: DepotMultiBaseSingleLRUMultiSRURawInput) -> DepotMultiBaseSingl
             f"{item.item_name}: the arrival rates times the transport and repair times are not a finite number once "
             "converted to a common time unit"
         )
-    depot_unit_cost = item.unit_cost if raw.depot_unit_cost is None else raw.depot_unit_cost
-    base_unit_costs = [item.unit_cost if base.unit_cost is None else base.unit_cost for base in raw.bases]
+    depot_unit_price = item.unit_price if raw.depot_unit_price is None else raw.depot_unit_price
+    base_unit_prices = [item.unit_price if base.unit_price is None else base.unit_price for base in raw.bases]
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        cost_cap = max(depot_unit_cost, *base_unit_costs) * default_max_stock_level(fleet_pipeline)
+        cost_cap = max(depot_unit_price, *base_unit_prices) * default_max_stock_level(fleet_pipeline)
     number_of_systems = raw.number_of_systems
     if number_of_systems is None and all(base.number_of_systems is not None for base in raw.bases):
         number_of_systems = sum(base.number_of_systems for base in raw.bases)
 
     return DepotMultiBaseSingleLRUMultiSRUInput(
         item_name=item.item_name,
-        depot_unit_cost=depot_unit_cost,
+        depot_unit_price=depot_unit_price,
         mean_repair_time=mean_repair_time,
         transport_time_base_to_depot=to_depot,
         transport_time_depot_to_base=to_base,
         bases=[
-            {"base_name": base.base_name, "arrival_rate": rate, "unit_cost": unit_cost}
-            for base, rate, unit_cost in zip(raw.bases, base_rates, base_unit_costs, strict=True)
+            {"base_name": base.base_name, "arrival_rate": rate, "unit_price": unit_price}
+            for base, rate, unit_price in zip(raw.bases, base_rates, base_unit_prices, strict=True)
         ],
         srus=[
-            {"sru_name": sru.sru_name, "arrival_rate": rate, "mean_repair_time": time, "unit_cost": sru.unit_cost}
+            {"sru_name": sru.sru_name, "arrival_rate": rate, "mean_repair_time": time, "unit_price": sru.unit_price}
             for sru, rate, time in zip(raw.srus, sru_rates, sru_times, strict=True)
         ],
         cost_cap=cost_cap,

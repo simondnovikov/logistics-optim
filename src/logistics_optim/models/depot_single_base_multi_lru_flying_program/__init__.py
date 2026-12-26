@@ -1,6 +1,6 @@
 """Model 9 (Slay et al., *Optimizing Spares Support: The Aircraft
 Sustainability Model*, 1996): a depot and one base, several LRUs, demand
-driven by a flying program that changes from day to day; expected
+driven by an operating program that changes from day to day; expected
 backorders and availability with cannibalization at the end of one day.
 
 Source: Chapter 3 (Sections 3.2-3.4) and Appendix B for the pipelines on
@@ -19,12 +19,12 @@ from .compute import (
     check_computable,
     depot_table,
     expected_systems_down,
-    flying_hours,
     item_pipeline_means,
     item_table,
     item_tables,
     largest_pipeline_mean,
     log_confidence_columns,
+    operating_hours,
     pipeline_means,
     postcheck,
     precompute,
@@ -41,11 +41,11 @@ from .plots import (
 )
 from .raw_schema import (
     DepotSingleBaseMultiLRUFlyingProgramRawInput,
-    FlyingPeriodRawInput,
     ItemRawInput,
+    OperatingPeriodRawInput,
     resolve,
 )
-from .schema import DepotSingleBaseMultiLRUFlyingProgramInput, FlyingPeriod, LRUItem
+from .schema import DepotSingleBaseMultiLRUFlyingProgramInput, LRUItem, OperatingPeriod
 
 SPEC = ModelSpec(
     name="depot_single_base_multi_lru_flying_program",
@@ -72,10 +72,10 @@ __all__ = [
     "SPEC",
     "DepotSingleBaseMultiLRUFlyingProgramInput",
     "DepotSingleBaseMultiLRUFlyingProgramRawInput",
-    "FlyingPeriod",
-    "FlyingPeriodRawInput",
     "ItemRawInput",
     "LRUItem",
+    "OperatingPeriod",
+    "OperatingPeriodRawInput",
     "ProgramHours",
     "analytic_shopping_list",
     "base_table",
@@ -83,12 +83,12 @@ __all__ = [
     "check_computable",
     "depot_table",
     "expected_systems_down",
-    "flying_hours",
     "item_pipeline_means",
     "item_table",
     "item_tables",
     "largest_pipeline_mean",
     "log_confidence_columns",
+    "operating_hours",
     "pipeline_means",
     "postcheck",
     "precompute",

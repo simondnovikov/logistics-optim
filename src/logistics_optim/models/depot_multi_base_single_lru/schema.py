@@ -32,7 +32,7 @@ class DepotMultiBaseSingleLRUInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(default="item", description="Label for the LRU, used in output tables and plots.")
-    unit_cost: float = Field(gt=0, description="Cost per spare unit (c), the same at the depot and every base.")
+    unit_price: float = Field(gt=0, description="Price of one spare (c), the same at the depot and every base.")
     mean_repair_time: float = Field(gt=0, description="Expected repair time at the depot workshop (T_rep).")
     transport_time_base_to_depot: float = Field(
         ge=0, description="Time to send a defect unit from a base to the depot (T_bd)."
@@ -71,5 +71,5 @@ class DepotMultiBaseSingleLRUInput(BaseModel):
 
     @model_validator(mode="after")
     def _finite_number_of_spares(self) -> DepotMultiBaseSingleLRUInput:
-        check_finite_spares(self.cost_cap, [self.unit_cost])
+        check_finite_spares(self.cost_cap, [self.unit_price])
         return self

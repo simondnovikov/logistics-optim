@@ -18,7 +18,7 @@ rates. Every number is finite.
 | `items` | list of at least 2 `LRUItem`, unique `item_name`s | The LRUs (below). |
 | `transport_time_base_to_depot` | float, at least 0 | Time to send a defect unit from a base to the depot, the same for every LRU; may be 0. |
 | `transport_time_depot_to_base` | float, at least 0 | Time to send a functioning unit from the depot to a base, the same for every LRU; may be 0. |
-| `cost_cap` | float, above 0 | No row of the table costs more than this, up to rounding. It counts what is bought, not the stock on hand. |
+| `cost_cap` | float, above 0 | No row of the table costs more than this, up to rounding. It counts what is bought, not the existing quantity. |
 | `approximation` | `vari-metric` (default) or `metric` | The distribution taken for the number of units in a base's pipeline, as in Model 3. |
 | `number_of_systems` | int above 0, optional | Fleet size across all bases, used only for the `availability` column and its target lookups. |
 
@@ -27,17 +27,18 @@ rates. Every number is finite.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text | Label for this LRU in tables and plots. |
-| `unit_cost` | float, above 0 | Cost of one spare, the same at the depot and every base. |
+| `unit_price` | float, above 0 | Price of one spare, the same at the depot and every base. |
 | `mean_repair_time` | float, above 0 | Expected repair time at the depot workshop. |
 | `bases` | list of at least one of Model 3's `Base` | `base_name` and the `arrival_rate` (above 0) of this LRU's defects there. Every LRU has the same bases in the same order; names are unique and none may be `depot`. |
-| `max_stock_level` | int, at least 0 | The most spares of this LRU to consider, at the depot and the bases together, those on hand included. |
-| `depot_stock_on_hand` | int, at least 0, default 0 | Spares of this LRU already owned at the depot. |
-| `base_stocks` | list of `BaseStock`, default empty | The same at the bases: a `base_name`, one of the LRU's `bases` and in one row only, and its `stock_on_hand` (int, at least 0). A base not listed holds none. |
-| `start_at_pipeline_mean` | bool, default `False` | Whether this LRU starts at the mean of each of its pipelines, rounded down, instead of at the stock on hand (see the range below). |
+| `max_stock_level` | int, at least 0 | The most spares of this LRU to consider, at the depot and the bases together, those already owned included. |
+| `depot_existing_quantity` | int, at least 0, default 0 | Spares of this LRU already owned at the depot. |
+| `base_stocks` | list of `BaseStock`, default empty | The same at the bases: a `base_name`, one of the LRU's `bases` and in one row only, and its `existing_quantity` (int, at least 0). A base not listed holds none. |
+| `start_at_pipeline_mean` | bool, default `False` | Whether this LRU starts at the mean of each of its pipelines, rounded down, instead of at the existing quantity (see the range below). |
 
-The table starts at the stock on hand, unless `start_at_pipeline_mean` is on. An LRU's, at the depot and the bases
-together, is at most its `max_stock_level`; its property `stock_on_hand` is
-the stock at each place by name (`depot` and the bases).
+The table starts at the existing quantity, unless `start_at_pipeline_mean` is
+on. An LRU's, at the depot and the bases together, is at most its
+`max_stock_level`; its property `existing_quantity` is the stock at each place
+by name (`depot` and the bases).
 
 The result has a column `stock_level_<item_name>_<place>` for every LRU at
 the depot and at every base, so names under which two of them would be the
@@ -51,8 +52,8 @@ sheets:
 - `items` — one `ItemRawInput` row per LRU, at least 2: its price, repair
   time, quantity per system, its stock at the depot and, where known, its
   reliability figures and `max_stock_level`. Names must differ
-  (`repeated_item_name`), and a `max_stock_level` below the LRU's stock on
-  hand, at the depot and the bases together, is refused
+  (`repeated_item_name`), and a `max_stock_level` below the LRU's existing
+  quantity, at the depot and the bases together, is refused
   (`stock_above_horizon`).
 - `bases` — one `BaseRawInput` row per base: its fleet and how much a
   system there operates. Names must differ (`repeated_base_name`) and none
@@ -75,7 +76,7 @@ blank.
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | Label of the LRU (required). | — |
-| `items` | `unit_cost` | Cost per spare unit, the same at the depot and every base (required). | cost |
+| `items` | `unit_price` | Price of one spare, the same at the depot and every base (required). | price |
 | `items` | `mean_repair_time` | Expected repair time per unit at the depot workshop (required). | `mean_repair_time_unit` |
 | `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
 | `items` | `quantity_per_system` | Units of the LRU installed on each system; 1 when blank. It enters no rate, only the `precompute` warning that the availability takes the units as one (see the range). | units |
@@ -84,19 +85,19 @@ blank.
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours. | per 1,000 operating hours |
 | `items` | `max_stock_level` | The most spares of the LRU, at the depot and the bases together; when blank, see `resolve()`. | spares |
-| `items` | `depot_stock_on_hand` | Spares of the LRU already owned at the depot; 0 when blank. | spares |
+| `items` | `depot_existing_quantity` | Spares of the LRU already owned at the depot; 0 when blank. | spares |
 | `items` | `start_at_pipeline_mean` | TRUE to start this LRU at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `bases` | `base_name` | Label of the base (required). | — |
 | `bases` | `number_of_systems` | Systems operating from this base. | systems |
-| `bases` | `utilization_per_system` | Operating/flight hours per system. | hours per `utilization_time_unit` |
-| `bases` | `utilization_time_unit` | Time unit of `utilization_per_system`. | time unit |
+| `bases` | `operating_hours_per_system` | Operating hours per system. | hours per `operating_hours_time_unit` |
+| `bases` | `operating_hours_time_unit` | Time unit of `operating_hours_per_system`. | time unit |
 | `arrivals` | `item_name` | The LRU, as on `items` (required). | — |
 | `arrivals` | `base_name` | The base, as on `bases` (required). | — |
 | `arrivals` | `arrival_rate` | Defect arrivals of this LRU at this base (required in each row). | per `arrival_rate_time_unit` |
 | `arrivals` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
 | `base_stocks` | `item_name` | The LRU, as on `items` (required). | — |
 | `base_stocks` | `base_name` | The base, as on `bases` (required). | — |
-| `base_stocks` | `stock_on_hand` | Spares of this LRU already owned at this base; 0 when blank. | spares |
+| `base_stocks` | `existing_quantity` | Spares of this LRU already owned at this base; 0 when blank. | spares |
 | `settings` | `transport_time_base_to_depot` | Time to send a defect unit from a base to the depot (required). | `transport_time_base_to_depot_unit` |
 | `settings` | `transport_time_base_to_depot_unit` | Its time unit. | time unit |
 | `settings` | `transport_time_depot_to_base` | Time to send a functioning unit from the depot to a base (required). | `transport_time_depot_to_base_unit` |
@@ -114,9 +115,9 @@ for every base:
 | Target field | Path | Columns |
 |---|---|---|
 | `arrival_rate` of the LRU at each base | `direct` | `arrivals.arrival_rate` |
-| `arrival_rate` of the LRU at each base | `derived` | `mtbr_hours`, `bases.utilization_per_system`, `bases.number_of_systems` |
+| `arrival_rate` of the LRU at each base | `derived` | `mtbr_hours`, `bases.operating_hours_per_system`, `bases.number_of_systems` |
 | `arrival_rate` of the LRU at each base | `calendar` | `mtbr_calendar_time`, `bases.number_of_systems` |
-| `arrival_rate` of the LRU at each base | `removal_rate` | `removals_per_1000_hours`, `bases.utilization_per_system`, `bases.number_of_systems` |
+| `arrival_rate` of the LRU at each base | `removal_rate` | `removals_per_1000_hours`, `bases.operating_hours_per_system`, `bases.number_of_systems` |
 
 The `arrivals` rows of an LRU that lacks some base are ignored when another
 path is complete. With none complete, the LRU's row is refused, naming the
@@ -144,14 +145,14 @@ path), `base_stock_errors` (the `base_stocks` rows refused), with
 `resolve()` converts every time to days and every rate to per day. An LRU's
 `max_stock_level`, when omitted, is Model 3's default horizon for that LRU
 alone: Model 1's `default_max_stock_level` of the whole fleet's pipeline
-with no stock at the depot, plus the LRU's stock on hand at the depot and the
+with no stock at the depot, plus the LRU's existing quantity at the depot and the
 bases together. The horizon is one number for the depot and all the bases,
-and stock at one place is no spare at another, so the stock on hand, wherever
+and stock at one place is no spare at another, so the existing quantity, wherever
 it lies, takes nothing off what can be bought.
 
-`cost_cap`, when omitted, is the cost of buying every LRU from its stock on
-hand up to its `max_stock_level` (`logistics_optim.names.default_cost_cap`),
-so that every curve is followed to its end, or the cheapest `unit_cost` where
+`cost_cap`, when omitted, is the cost of buying every LRU from its existing
+quantity up to its `max_stock_level` (`logistics_optim.names.default_cost_cap`),
+so that every curve is followed to its end, or the cheapest `unit_price` where
 that is 0. When `number_of_systems` is omitted and every base gives its
 fleet, it is their sum. A rate, a time or a default that is not a finite
 number above 0 once converted is refused with a `ValueError` naming the LRU,
@@ -162,7 +163,7 @@ and the base where it is one base's.
 ### `most_spares(params, item)`
 
 The number of spares at which an LRU's curve ends: its `max_stock_level`,
-or its stock on hand and the most that `cost_cap` alone would buy of it if
+or its existing quantity and the most that `cost_cap` alone would buy of it if
 that is fewer (with Model 3's `COST_CAP_TOLERANCE`).
 
 ### `as_model_3(params, item)`
@@ -170,13 +171,13 @@ that is fewer (with Model 3's `COST_CAP_TOLERANCE`).
 One LRU as Model 3's final input, its cost cap set so that Model 3's
 `max_total_stock` is what is left to buy up to `most_spares`, and without
 `number_of_systems`, since the availability here is not Model 3's. The
-stock on hand is not in it: Model 3's functions take that as their
+existing quantity is not in it: Model 3's functions take that as their
 `least_stocks`.
 
 ### `item_curves(params, *, raised_precision=False)`
 
 For each LRU in turn, the `LRUItem`, its Model 3 input and Model 3's
-`analytic_efficient_curve` for it from its stock on hand (`least_stocks`).
+`analytic_efficient_curve` for it from its existing quantity (`least_stocks`).
 A generator; it refuses an input that
 cannot be computed before it computes the first curve.
 
@@ -188,7 +189,7 @@ Model 3's `efficient_curve`, with the same `stock_level_<place>` columns.
 
 Only the `efficient` rows of a curve are used, and the stretch from one to
 the next is a segment, bought as a whole. Starting from the first row of
-every curve, which is the stock on hand, each step
+every curve, which is the existing quantity, each step
 takes the steepest of the LRUs' next segments (the largest drop in expected
 backorders per cost); of equally steep ones, that of the LRU given first.
 An LRU's segments are taken in their own order. It stops at the first
@@ -200,13 +201,13 @@ spares at its price per spare, and the rounding of the costs. With
 index is not read as a count of spares: there is no `units_purchased`
 (Model 11, whose curves are Model 5's, with stocks that can fall).
 
-One row per step (index `step`, step 0 at the stock on hand and a cost of
+One row per step (index `step`, step 0 at the existing quantity and a cost of
 0), with columns:
 
 - `item_purchased`, `units_purchased` (above 1 where a segment joins totals
   that are not next to each other) and `marginal_value`, the segment's
   quotient;
-- `cumulative_cost`, of what is bought above the stock on hand, and
+- `cumulative_cost`, of what is bought above the existing quantity, and
   `expected_backorders`, the LRUs' own values at their
   stocks in that row, added up afresh and rounded once, not a running total;
 - with `number_of_systems`, `availability`: the Aircraft Availability
@@ -215,19 +216,19 @@ One row per step (index `step`, step 0 at the stock on hand and a cost of
   (`logistics_optim.availability.aircraft_availability`, as in Model 2). It
   is NaN where an LRU's expected backorders exceed the fleet;
 - `stock_level_<item_name>_depot` and `stock_level_<item_name>_<base_name>`,
-  the whole stock there, that on hand included.
+  the whole stock there, the existing quantity included.
 
 A segment joins two best splits of one LRU's spares, each best for its own
 total, so the stock at one place can go down from one step to the next while
 the LRU's total goes up: with one spare more, the best split may hold fewer
 at the depot and more at the bases, or the other way round. Read a row as what to hold and where, not as a
 shipment to add to the row before. In the example it happens in 35 of the
-194 steps. No row holds less than the stock on hand at any place, so what is
+194 steps. No row holds less than the existing quantity at any place, so what is
 owned is never moved: a stock falls only as far as that.
 
 ### `analytic_total_efficient_curve(params, *, raised_precision=False)`
 
-`total_efficient_curve` of the `item_curves`, from the stock on hand or, with
+`total_efficient_curve` of the `item_curves`, from the existing quantity or, with
 `start_at_pipeline_mean`, the pipelines' means; this is `SPEC.core_table`.
 
 ### `basket_for_target(table, *, target_ebo=None, budget=None)`
@@ -246,13 +247,13 @@ With `start_at_pipeline_mean` on, an LRU starts at the depot at the mean
 number of units on their way to it or in repair there, its arrival rates at
 the bases added up times the transport and repair times, and at each base at
 the mean number on their way there from the depot, its arrival rate there
-times that transport time, each rounded down. An item starts from its stock on
-hand at a place where that is more, and the items with the option off start
+times that transport time, each rounded down. An item starts from its existing
+quantity at a place where that is more, and the items with the option off start
 there.
 
 That stock is bought: `cumulative_cost` counts it in every row, above the
-stock on hand, and so do the limits on the cost. From there the curve goes on
-as from the same stock on hand. Solutions with less stock at any place are not
+existing quantity, and so do the limits on the cost. From there the curve goes on
+as from the same existing quantity. Solutions with less stock at any place are not
 listed, and one of them may meet a target for less: where the first row
 already meets one, `logistics_optim.pipeline_start.restart_below_start` gives
 the input to compute the table again from without the option. Nothing checks a
@@ -301,12 +302,13 @@ anything is computed.
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
-Records the LRUs' `path_checks()` and the `quantity_per_system` warnings
-when `raw` is given; with stock on hand, Model 2's `stock_on_hand_checks`;
-the checks of the start at the pipelines' means; one `info` check naming the LRUs whose
-`max_stock_level` ends their curve where `cost_cap` alone would buy more;
-the arithmetic, with the largest pipeline mean (that of nothing on hand,
-and worded so where there is some); and the approximation.
+Records the LRUs' `path_checks()` and the `quantity_per_system` warnings when
+`raw` is given; with spares already owned, Model 2's
+`existing_quantity_checks`; the checks of the start at the pipelines' means;
+one `info` check naming the LRUs whose `max_stock_level` ends their curve where
+`cost_cap` alone would buy more; the arithmetic, with the largest pipeline mean
+(that with none already owned, and worded so where there is some); and the
+approximation.
 
 ### `postcheck(params, table, *, raised_precision=False)`
 
@@ -332,7 +334,7 @@ An upper bound on the elementary steps of `precompute`, the core table and
 3's `work` for every LRU's curve, twice, since `postcheck` computes it
 again, and Model 2's `allocation_work` for the steps. The curves dominate.
 An LRU's curve grows as the square of what is bought of it, up to its
-`most_spares`, times the number of bases, and as that times its stock on hand
+`most_spares`, times the number of bases, and as that times its existing quantity
 at the bases, whose rows are in every table, so one cheap LRU under a large `cost_cap` is bounded by its
 `max_stock_level`.
 

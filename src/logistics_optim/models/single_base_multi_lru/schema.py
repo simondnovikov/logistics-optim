@@ -20,17 +20,17 @@ class LRUItem(BaseModel):
         gt=0,
         description="Expected repair time per unit (T_j), in the same time unit as arrival_rate.",
     )
-    unit_cost: float = Field(gt=0, description="Cost per spare unit (c_j).")
+    unit_price: float = Field(gt=0, description="Price of one spare (c_j).")
     max_stock_level: int = Field(
         ge=0,
         description="Highest stock level to tabulate this item's quotients up to.",
     )
-    stock_on_hand: int = Field(default=0, ge=0, description="Spares already owned; the table starts there.")
+    existing_quantity: int = Field(default=0, ge=0, description="Spares already owned; the table starts there.")
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
 
     @model_validator(mode="after")
     def _starts_within_its_table(self) -> LRUItem:
-        check_within_horizon(self.item_name, self.stock_on_hand, self.max_stock_level)
+        check_within_horizon(self.item_name, self.existing_quantity, self.max_stock_level)
         return self
 
 

@@ -1,7 +1,7 @@
 """Organization-facing input for Model 2, and its resolution into the
 model-ready `SingleBaseMultiLRUInput`.
 
-Each item is Model 1's own raw schema with the stock on hand added, and
+Each item is Model 1's own raw schema with the existing quantity added, and
 reuses its `resolve()` directly — the per-item unit conversion and
 arrival-rate derivation are identical to Model 1, just repeated once per LRU.
 """
@@ -30,9 +30,9 @@ from .schema import LRUItem, SingleBaseMultiLRUInput
 
 class ItemRawInput(SingleBaseSingleLRURawInput):
     """One LRU, as a row of the `items` sheet: Model 1's raw input (see that
-    class for the alternative arrival-rate paths) and the stock on hand."""
+    class for the alternative arrival-rate paths) and the existing quantity."""
 
-    stock_on_hand: int = Field(
+    existing_quantity: int = Field(
         default=0,
         ge=0,
         description=(
@@ -44,7 +44,7 @@ class ItemRawInput(SingleBaseSingleLRURawInput):
     @model_validator(mode="after")
     def _starts_within_its_table(self) -> ItemRawInput:
         if self.max_stock_level is not None:
-            message = above_horizon(self.item_name, self.stock_on_hand, self.max_stock_level)
+            message = above_horizon(self.item_name, self.existing_quantity, self.max_stock_level)
             if message:
                 raise PydanticCustomError("stock_above_horizon", "{message}", {"message": message})
         return self
@@ -62,7 +62,7 @@ class SingleBaseMultiLRURawInput(BaseModel):
         default=None,
         gt=0,
         description=(
-            "C^max, for what is bought; if omitted, the cost of buying every item from its stock on hand up to its "
+            "C^max, for what is bought; if omitted, the cost of buying every item from its existing quantity up to its "
             "max_stock_level."
         ),
     )
@@ -112,8 +112,8 @@ def _at_item(error: ErrorDetails, index: int) -> InitErrorDetails:
 def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
     """Resolve each item via Model 1's `resolve()`, then assemble the
     Model 2 input. If omitted, an item's `max_stock_level` is Model 1's
-    default or its stock on hand, the larger, and `cost_cap` the cost of
-    buying every item from its stock on hand up to its `max_stock_level`."""
+    default or its existing quantity, the larger, and `cost_cap` the cost of
+    buying every item from its existing quantity up to its `max_stock_level`."""
     items = []
     for index, raw_item in enumerate(raw.items):
         item = _resolve_item(index, raw_item)
@@ -122,20 +122,21 @@ def resolve(raw: SingleBaseMultiLRURawInput) -> SingleBaseMultiLRUInput:
                 item_name=item.item_name,
                 arrival_rate=item.arrival_rate,
                 mean_repair_time=item.mean_repair_time,
-                unit_cost=item.unit_cost,
-                # Model 1's default may be below the stock on hand; one that is given is not
-                max_stock_level=max(item.max_stock_level, raw_item.stock_on_hand),
-                stock_on_hand=raw_item.stock_on_hand,
+                unit_price=item.unit_price,
+                # Model 1's default may be below the existing quantity; one that is given is not
+                max_stock_level=max(item.max_stock_level, raw_item.existing_quantity),
+                existing_quantity=raw_item.existing_quantity,
                 start_at_pipeline_mean=raw_item.start_at_pipeline_mean,
             )
         )
 
     cost_cap = raw.cost_cap
     if cost_cap is None:
-        # at least one unit's cost, for items that start at their horizon
+        # at least one unit's price, for items that start at their horizon
         cost_cap = default_cost_cap(
-            [(item.item_name, item.max_stock_level - item.stock_on_hand, item.unit_cost) for item in items], add=sum
-        ) or min(item.unit_cost for item in items)
+            [(item.item_name, item.max_stock_level - item.existing_quantity, item.unit_price) for item in items],
+            add=sum,
+        ) or min(item.unit_price for item in items)
 
     return SingleBaseMultiLRUInput(
         items=items,

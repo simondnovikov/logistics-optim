@@ -239,13 +239,13 @@ def _trimmed(values: np.ndarray) -> np.ndarray:
     return values[: nonzero[-1] + 1] if len(nonzero) else values[:1]
 
 
-def backorder_distribution(p: Sequence, shortage_prob: Sequence, stock: int, number_of_systems: int) -> np.ndarray:
+def backorder_distribution(p: Sequence, backorder_prob: Sequence, stock: int, number_of_systems: int) -> np.ndarray:
     """P(B = k) for k = 0..N-1, B = (X - stock)+, from one pipeline's
     backorder table in `Decimal`s: P(X = k) (`p`) and P(X > k)
-    (`shortage_prob`), which need rows up to stock + N - 1. P(B = 0) is P(X
+    (`backorder_prob`), which need rows up to stock + N - 1. P(B = 0) is P(X
     <= stock), P(B = k) for k >= 1 is P(X = stock + k)."""
     p = np.asarray(p, dtype=object)
-    head = np.array([1 - shortage_prob[stock]], dtype=object)
+    head = np.array([1 - backorder_prob[stock]], dtype=object)
     return np.concatenate([head, p[stock + 1 : stock + number_of_systems]])
 
 
@@ -312,7 +312,7 @@ def decimal_fleet_systems_down_at(
 
     if len(tables) == 1:
         ((name, table),) = tables.items()
-        ebo, r = table["expected_backorders"].tolist(), table["shortage_prob"].tolist()[-1]
+        ebo, r = table["expected_backorders"].tolist(), table["backorder_prob"].tolist()[-1]
         past = expected_backorders_beyond(beyond(name, number_of_systems), r, ebo[-1], len(ebo) - 1, number_of_systems)
         down = systems_down_from_backorders(ebo, past, number_of_systems)
         return [down[level] for level in levels[:, 0].tolist()]
@@ -320,12 +320,12 @@ def decimal_fleet_systems_down_at(
     for (name, table), top in zip(tables.items(), tops, strict=True):
         p = table["p"].tolist()
         p += beyond(name, max(top + number_of_systems - len(p), 0))
-        columns.append((np.array(p, dtype=object), table["shortage_prob"].tolist()))
+        columns.append((np.array(p, dtype=object), table["backorder_prob"].tolist()))
     down = []
     for row in levels.tolist():
         sites = [
-            backorder_distribution(p, shortage_prob, level, number_of_systems)
-            for (p, shortage_prob), level in zip(columns, row, strict=True)
+            backorder_distribution(p, backorder_prob, level, number_of_systems)
+            for (p, backorder_prob), level in zip(columns, row, strict=True)
         ]
         down.append(expected_min(total_backorder_distribution(sites, number_of_systems), number_of_systems))
     return down
@@ -443,42 +443,46 @@ def below_zero_checks(table: pd.DataFrame, item: str) -> list[Check]:
 
 
 def log_component_availability(
-    expected_backorders: Any, installed: Any, qpa: Any = 1, application_share: Any = 1.0, use_factor: Any = 1.0
+    expected_backorders: Any, installed: Any, quantity_per_system: Any = 1, application_share: Any = 1.0, use_factor: Any = 1.0
 ) -> Any:
     """The natural logarithm of the Aircraft Availability Model's component
-    availability (O'Malley 1983, equation (2.4); (2.1) with `use_factor`
-    1): of the probability that a system is not missing a unit of an item
-    that has `installed` units over the fleet, `expected_backorders` of them
-    on backorder, when the item is installed `qpa` times on
-    `application_share` of the systems. With x = `use_factor *
-    expected_backorders / installed`, the share of slots empty, it is
-    `qpa * ln(1 - x)`, and with a share b below 1
-    `ln(1 + b * (exp(qpa * ln(1 - x)) - 1))`; `ln(1 + .)` and `exp(.) - 1`
-    are taken without forming the sum near 0 (`log1p`, `expm1`; their
-    series at raised precision), so that a large `qpa` or a small x keeps
-    its digits. Elementwise over arrays, in the arithmetic of its arguments
-    (`Decimal`s in the active decimal context): `-inf` where every slot is
-    empty (x = 1, b = 1), NaN where x > 1, and no other check."""
+    availability (O'Malley 1983, equation (2.4); (2.1) with `use_factor` 1): of
+    the probability that a system is not missing a unit of an item that has
+    `installed` units over the fleet, `expected_backorders` of them on
+    backorder, when the item is installed `quantity_per_system` times on
+    `application_share` of the systems. With x =
+    `use_factor * expected_backorders / installed`, the share of slots empty,
+    it is `quantity_per_system * ln(1 - x)`, and with a share b below 1
+    `ln(1 + b * (exp(quantity_per_system * ln(1 - x)) - 1))`; `ln(1 + .)` and
+    `exp(.) - 1` are taken without forming the sum near 0 (`log1p`, `expm1`;
+    their series at raised precision), so that a large `quantity_per_system` or
+    a small x keeps its digits. Elementwise over arrays, in the arithmetic of
+    its arguments (`Decimal`s in the active decimal context): `-inf` where
+    every slot is empty (x = 1, b = 1), NaN where x > 1, and no other check."""
     empty = use_factor * expected_backorders / installed
     if _in_decimal(empty):
-        log_power = qpa * _elementwise(decimal_log1p, -empty)
+        log_power = quantity_per_system * _elementwise(decimal_log1p, -empty)
         if application_share == 1:
             return log_power
         return _elementwise(decimal_log1p, application_share * _elementwise(decimal_expm1, log_power))
     # beyond 1 the formula is not a probability; the callers give those rows NaN or refuse them
     with np.errstate(divide="ignore", invalid="ignore"):
-        log_power = qpa * np.log1p(-empty)
+        log_power = quantity_per_system * np.log1p(-empty)
         if application_share == 1:
             return log_power
         return np.log1p(application_share * np.expm1(log_power))
 
 
 def component_availability(
-    expected_backorders: Any, installed: Any, qpa: Any = 1, application_share: Any = 1.0, use_factor: Any = 1.0
+    expected_backorders: Any,
+    installed: Any,
+    quantity_per_system: Any = 1,
+    application_share: Any = 1.0,
+    use_factor: Any = 1.0,
 ) -> Any:
     """`exp(log_component_availability(...))`: equation (2.4) as a plain
     probability, for a caller that needs the value itself."""
-    log = log_component_availability(expected_backorders, installed, qpa, application_share, use_factor)
+    log = log_component_availability(expected_backorders, installed, quantity_per_system, application_share, use_factor)
     if _in_decimal(log):
         return _elementwise(Decimal.exp, log)
     return np.exp(log)

@@ -86,25 +86,27 @@ def lru_stock_column(params: SingleBaseSingleLRUMultiSRUInput) -> str:
     return f"stock_level_{params.item_name}"
 
 
-def _tolerance(params: SingleBaseSingleLRUMultiSRUInput, unit_cost: float) -> float:
+def _tolerance(params: SingleBaseSingleLRUMultiSRUInput, unit_price: float) -> float:
     # COST_CAP_TOLERANCE spares of the cheapest kind, in spares of this one
-    cheapest = min(params.unit_cost, *(sru.unit_cost for sru in params.srus))
-    return COST_CAP_TOLERANCE * cheapest / unit_cost
+    cheapest = min(params.unit_price, *(sru.unit_price for sru in params.srus))
+    return COST_CAP_TOLERANCE * cheapest / unit_price
 
 
 def max_sru_stock(params: SingleBaseSingleLRUMultiSRUInput) -> dict[str, int]:
     """Each SRU's s_i^max: the most spares of it alone that cost at most
     `cost_cap`, allowing `COST_CAP_TOLERANCE` spares of the cheapest kind.
     From least stocks it is the most that can be bought above them."""
-    allowance = COST_CAP_TOLERANCE * min(params.unit_cost, *(sru.unit_cost for sru in params.srus))
-    return {sru.sru_name: math.floor(params.cost_cap / sru.unit_cost + allowance / sru.unit_cost) for sru in params.srus}
+    allowance = COST_CAP_TOLERANCE * min(params.unit_price, *(sru.unit_price for sru in params.srus))
+    return {
+        sru.sru_name: math.floor(params.cost_cap / sru.unit_price + allowance / sru.unit_price) for sru in params.srus
+    }
 
 
 def lru_spares_within(params: SingleBaseSingleLRUMultiSRUInput, sru_cost: float) -> int:
     """The most spare LRUs that `cost_cap` still pays for after `sru_cost`
     spent on SRUs, with the same tolerance; negative when `sru_cost` alone
     is over the cap."""
-    return math.floor((params.cost_cap - sru_cost) / params.unit_cost + _tolerance(params, params.unit_cost))
+    return math.floor((params.cost_cap - sru_cost) / params.unit_price + _tolerance(params, params.unit_price))
 
 
 def pipeline_start(params: SingleBaseSingleLRUMultiSRUInput) -> PipelineStart:
@@ -114,9 +116,10 @@ def pipeline_start(params: SingleBaseSingleLRUMultiSRUInput) -> PipelineStart:
     means = {params.item_name: lru_arrival_rate(params) * params.mean_repair_time} | {
         sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus
     }
-    prices = {params.item_name: params.unit_cost} | {sru.sru_name: sru.unit_cost for sru in params.srus}
+    prices = {params.item_name: params.unit_price} | {sru.sru_name: sru.unit_price for sru in params.srus}
     return starting_stocks(
-        [ItemStart(params.item_name, on=params.start_at_pipeline_mean, means=means, unit_costs=prices)], params.cost_cap
+        [ItemStart(params.item_name, on=params.start_at_pipeline_mean, means=means, unit_prices=prices)],
+        params.cost_cap,
     )
 
 
@@ -126,14 +129,16 @@ def table_rows(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bo
     the cheapest SRU, which bounds the LRU stocks its curve can have. With
     `start_at_pipeline_mean`, of what is bought above the start."""
     params, *_ = after_start(params, pipeline_start(params))
-    cheapest = min(sru.unit_cost for sru in params.srus)
+    cheapest = min(sru.unit_price for sru in params.srus)
     steps = min(
         sum(max_sru_stock(params).values()),
         math.floor(params.cost_cap / cheapest + _tolerance(params, cheapest)),
     )
     # in exact rationals: the terms can be far beyond the range of a double
-    first = Fraction(params.cost_cap) / Fraction(params.unit_cost) + Fraction(_tolerance(params, params.unit_cost)) + 1
-    decrease = Fraction(cheapest) / Fraction(params.unit_cost)
+    first = (
+        Fraction(params.cost_cap) / Fraction(params.unit_price) + Fraction(_tolerance(params, params.unit_price)) + 1
+    )
+    decrease = Fraction(cheapest) / Fraction(params.unit_price)
     return math.ceil((steps + 1) * first - decrease * steps * (steps + 1) / 2)
 
 
@@ -173,9 +178,9 @@ def step_1_work(
     above its stock in `least_stocks`, and Model 2's allocation over them
     for at most `allocation_steps` steps, each also summing every SRU's
     EBO_i and VBO_i."""
-    costs, levels = sru_levels(params)
+    prices, levels = sru_levels(params)
     held = [as_work(stock) for stock in _least_sru_stocks(params, least_stocks).values()]
-    steps = allocation_steps(costs, levels, params.cost_cap)
+    steps = allocation_steps(prices, levels, params.cost_cap)
     means = [sru.arrival_rate * sru.mean_repair_time for sru in params.srus]
     return (
         sum(
@@ -189,7 +194,7 @@ def step_1_work(
 
 def sru_levels(params: SingleBaseSingleLRUMultiSRUInput) -> tuple[list[float], list[float]]:
     """The SRUs' prices, and the stock levels their tables hold past the first the allocation takes."""
-    return [sru.unit_cost for sru in params.srus], [as_work(level + 1) for level in max_sru_stock(params).values()]
+    return [sru.unit_price for sru in params.srus], [as_work(level + 1) for level in max_sru_stock(params).values()]
 
 
 def lru_pipeline_bounds(
@@ -234,7 +239,7 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
         continued = as_work(params.number_of_systems or 0) * CONTINUED_ROW_WORK
     else:
         row = SUMMED_ROW_WORK + point
-        most_rows = params.cost_cap / params.unit_cost + 2 + lru_start
+        most_rows = params.cost_cap / params.unit_price + 2 + lru_start
         mean = pipeline_means(params)[params.item_name]
         least, ratio = lru_pipeline_bounds(params, least_stocks=sru_starts)
         beyond = levels_beyond(mean, ratio, most_rows, least_mean=least) * LEVEL_BEYOND_WORK
@@ -245,11 +250,11 @@ def work(params: SingleBaseSingleLRUMultiSRUInput, *, raised_precision: bool = F
         row += AVAILABILITY_ROW_WORK[raised_precision] + (0.0 if raised_precision else SUMMED_ROW_WORK)
         beyond += AVAILABILITY_CURVE_WORK + continued
     curve = CURVE_WORK + TABLE_WORK + CURVE_SRU_WORK * srus + beyond + (2 + lru_start) * row
-    costs, levels = sru_levels(params)
+    prices, levels = sru_levels(params)
     return finite_or_inf(
         RUN_WORK
         + step_1_work(params, in_decimal=raised_precision, least_stocks=sru_starts)
-        + sum_over_states(costs, levels, params.cost_cap, (curve, row / params.unit_cost, 0.0))
+        + sum_over_states(prices, levels, params.cost_cap, (curve, row / params.unit_price, 0.0))
     )
 
 
@@ -384,7 +389,11 @@ def postcheck(
     if params.number_of_systems:
         findings += availability_findings(table, params.number_of_systems)
     return rounding_checks(
-        findings, table, in_decimal=raised_precision, empty=empty_rows, stock_on_hand=bool(pipeline_start(params).on)
+        findings,
+        table,
+        in_decimal=raised_precision,
+        empty=empty_rows,
+        existing_quantity=bool(pipeline_start(params).on),
     )
 
 
@@ -406,7 +415,7 @@ def sru_tables(
         SingleBaseSingleLRUInput(
             arrival_rate=sru.arrival_rate,
             mean_repair_time=sru.mean_repair_time,
-            unit_cost=sru.unit_cost,
+            unit_price=sru.unit_price,
             max_stock_level=least[sru.sru_name] + levels[sru.sru_name] + 1,
             item_name=sru.sru_name,
         )
@@ -431,7 +440,7 @@ def sru_steps(
     steps = efficient_solutions(tables, params.cost_cap, least_stocks=least)
     stock = steps[[f"stock_level_{name}" for name in tables]].to_numpy()
     bought = (stock - np.array(list(least.values()))).tolist()
-    costs = [math.fsum(sru.unit_cost * level for sru, level in zip(params.srus, row, strict=True)) for row in bought]
+    costs = [math.fsum(sru.unit_price * level for sru, level in zip(params.srus, row, strict=True)) for row in bought]
     within = np.array([lru_spares_within(params, cost) >= 0 for cost in costs])
     steps, stock = steps.assign(cumulative_cost=costs)[within], stock[within]
 
@@ -507,21 +516,21 @@ def lru_table(
         mean = in_repair + sru_ebo
         pipeline_time = float(mean / lam_0)
         if pipeline_time <= 0:
-            table = empty_pipeline_table(params.item_name, mean, params.unit_cost, max_stock_level)
+            table = empty_pipeline_table(params.item_name, mean, params.unit_price, max_stock_level)
             if fleet:
                 insert_availability(table, pd.Series(mean * 0 + 1, index=table.index))
             return table, "empty"
         # the variance less the mean, over the mean, not formed from their sums, which would round it away
         excess = (sru_vbo - sru_ebo) / mean
         if params.approximation == "vari-metric" and sru_stocked and excess > 0:
-            table = negative_binomial_table(params.item_name, mean, excess, params.unit_cost, max_stock_level)
+            table = negative_binomial_table(params.item_name, mean, excess, params.unit_price, max_stock_level)
             if fleet:
                 insert_availability(table, _negative_binomial_availability(table, mean, excess, fleet))
             return table, "negative binomial"
     poisson = SingleBaseSingleLRUInput(
         arrival_rate=lru_arrival_rate(params),
         mean_repair_time=pipeline_time,
-        unit_cost=params.unit_cost,
+        unit_price=params.unit_price,
         max_stock_level=max_stock_level,
         item_name=params.item_name,
         number_of_systems=fleet,
@@ -540,7 +549,7 @@ def _negative_binomial_availability(table: pd.DataFrame, mean: float, excess: fl
     last = table.iloc[-1]
     log_last = decimal_log_negative_binomial(mean, excess, top + 1)[-1]
     probabilities = decimal_probabilities_beyond(mean, excess, log_last, top, fleet)
-    beyond = expected_backorders_beyond(probabilities, last["shortage_prob"], last["expected_backorders"], top, fleet)
+    beyond = expected_backorders_beyond(probabilities, last["backorder_prob"], last["expected_backorders"], top, fleet)
     down = systems_down_from_backorders(table["expected_backorders"].tolist(), beyond, fleet)
     return share_up_availability(pd.Series(down, index=table.index), fleet)
 
@@ -566,7 +575,7 @@ def _restricted_curve(
             lru_stock_column(params): lru_stock,
             **{f"stock_level_{name}": level for name, level in stock.items()},
             "sru_step": step,
-            "cumulative_cost": params.unit_cost * (lru_stock - lru_start) + sru_cost,
+            "cumulative_cost": params.unit_price * (lru_stock - lru_start) + sru_cost,
             "expected_backorders": lru["expected_backorders"].astype(float).to_numpy(),
             **availability,
             "sru_expected_backorders": float(solution["expected_backorders"]),
