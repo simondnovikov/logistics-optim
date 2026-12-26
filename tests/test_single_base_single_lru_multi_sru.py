@@ -70,10 +70,10 @@ def small(
 ) -> SingleBaseSingleLRUMultiSRUInput:
     return SingleBaseSingleLRUMultiSRUInput(
         unit_price=lru_cost,
-        mean_repair_time=lru_time,
+        repair_turnaround_time_sru_in_stock=lru_time,
         srus=[
-            SRU(sru_name="a", arrival_rate=0.5, mean_repair_time=2.0, unit_price=1.0),
-            SRU(sru_name="b", arrival_rate=0.3, mean_repair_time=4.0, unit_price=b_cost),
+            SRU(sru_name="a", demand_rate=0.5, repair_turnaround_time=2.0, unit_price=1.0),
+            SRU(sru_name="b", demand_rate=0.3, repair_turnaround_time=4.0, unit_price=b_cost),
         ],
         cost_cap=cost_cap,
         approximation=approximation,
@@ -83,7 +83,7 @@ def small(
 def direct_sru_moments(params: SingleBaseSingleLRUMultiSRUInput, stock: tuple[int, ...]) -> tuple[float, float]:
     """(4.1)-(4.2): the SRUs' Poisson backorders' means and variances, summed directly."""
     moments = [
-        tail_moments(lambda k, m=sru.arrival_rate * sru.mean_repair_time: poisson_pmf(m, k), s)
+        tail_moments(lambda k, m=sru.demand_rate * sru.repair_turnaround_time: poisson_pmf(m, k), s)
         for sru, s in zip(params.srus, stock, strict=True)
     ]
     return sum(m[0] for m in moments), sum(m[1] for m in moments)
@@ -93,7 +93,7 @@ def direct_lru_pmf(params: SingleBaseSingleLRUMultiSRUInput, stock: tuple[int, .
     """The LRU's pipeline pmf from (4.3)-(4.4): Poisson under METRIC or with
     no SRU stock (4.7), else negative binomial."""
     ebo, vbo = direct_sru_moments(params, stock)
-    in_repair = sum(sru.arrival_rate for sru in params.srus) * params.mean_repair_time
+    in_repair = sum(sru.demand_rate for sru in params.srus) * params.repair_turnaround_time_sru_in_stock
     mean, variance = in_repair + ebo, in_repair + vbo
     if params.approximation == "metric" or not any(stock):
         return lambda k: poisson_pmf(mean, k)
@@ -119,7 +119,7 @@ def test_sru_tables_are_each_srus_poisson_pipeline():
         assert list(table.index) == list(range(max_sru_stock(params)[sru.sru_name] + 2))
         last = table.index[-1]
         for s in table.index:
-            ebo, vbo = tail_moments(lambda k, m=sru.arrival_rate * sru.mean_repair_time: poisson_pmf(m, k), s)
+            ebo, vbo = tail_moments(lambda k, m=sru.demand_rate * sru.repair_turnaround_time: poisson_pmf(m, k), s)
             # the row past the cap, never read, carries a little more recursion residue
             assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-12, abs=1e-14 if s == last else 2e-15)
             # the variance's recursion leaves a residue some ten times the expected backorders'
@@ -152,7 +152,7 @@ def source_sru_sequence(params: SingleBaseSingleLRUMultiSRUInput) -> list[tuple[
     sequence = [tuple(stock)]
     while True:
         quotients = [
-            sum(poisson_pmf(sru.arrival_rate * sru.mean_repair_time, k) for k in range(s + 1, s + 400)) / sru.unit_price
+            sum(poisson_pmf(sru.demand_rate * sru.repair_turnaround_time, k) for k in range(s + 1, s + 400)) / sru.unit_price
             for sru, s in zip(params.srus, stock, strict=True)
         ]
         best = quotients.index(max(quotients))
@@ -165,10 +165,10 @@ def source_sru_sequence(params: SingleBaseSingleLRUMultiSRUInput) -> list[tuple[
 def near_the_cap() -> SingleBaseSingleLRUMultiSRUInput:
     return SingleBaseSingleLRUMultiSRUInput(
         unit_price=10.0,
-        mean_repair_time=1.0,
+        repair_turnaround_time_sru_in_stock=1.0,
         srus=[
-            SRU(sru_name="a", arrival_rate=1.0, mean_repair_time=5.0, unit_price=3.0),
-            SRU(sru_name="b", arrival_rate=0.1, mean_repair_time=1.0, unit_price=1.0),
+            SRU(sru_name="a", demand_rate=1.0, repair_turnaround_time=5.0, unit_price=3.0),
+            SRU(sru_name="b", demand_rate=0.1, repair_turnaround_time=1.0, unit_price=1.0),
         ],
         cost_cap=7.0,
     )
@@ -297,8 +297,8 @@ def test_points_repeated_on_two_curves_do_not_keep_later_points_efficient():
     of all the points, whichever curve it is on."""
     params = SingleBaseSingleLRUMultiSRUInput(
         unit_price=1.0,
-        mean_repair_time=0.0,
-        srus=[SRU(sru_name="a", arrival_rate=0.7, mean_repair_time=0.5, unit_price=1.0)],
+        repair_turnaround_time_sru_in_stock=0.0,
+        srus=[SRU(sru_name="a", demand_rate=0.7, repair_turnaround_time=0.5, unit_price=1.0)],
         cost_cap=6.0,
         approximation="metric",
     )
@@ -457,7 +457,7 @@ def test_sru_backorders_too_few_to_move_the_ratio_as_a_double_still_give_the_neg
 def test_the_bounds_work_counts_with_hold_at_every_sru_solution(cost_cap, lru_time):
     params = small(lru_time=lru_time, cost_cap=cost_cap)
     params = params.model_copy(
-        update={"srus": [sru.model_copy(update={"mean_repair_time": 20 * sru.mean_repair_time}) for sru in params.srus]}
+        update={"srus": [sru.model_copy(update={"repair_turnaround_time": 20 * sru.repair_turnaround_time}) for sru in params.srus]}
     )
     least, ratio = compute.lru_pipeline_bounds(params)
 
@@ -473,8 +473,8 @@ def test_identical_srus_share_a_table_computed_once(monkeypatch):
     params = small().model_copy(
         update={
             "srus": [
-                SRU(sru_name="a", arrival_rate=0.5, mean_repair_time=2.0, unit_price=1.0),
-                SRU(sru_name="b", arrival_rate=0.5, mean_repair_time=2.0, unit_price=1.0),
+                SRU(sru_name="a", demand_rate=0.5, repair_turnaround_time=2.0, unit_price=1.0),
+                SRU(sru_name="b", demand_rate=0.5, repair_turnaround_time=2.0, unit_price=1.0),
             ]
         }
     )
@@ -507,7 +507,7 @@ def test_a_large_pipeline_is_computed_in_doubles_as_at_raised_precision():
     # the LRU: 1,500 * (1 + 2) with no SRU stock; a: 1,500 * 2, where exp(-mean) is below the range of a double
     params = small(cost_cap=40.0).model_copy(
         update={
-            "srus": [SRU(sru_name="a", arrival_rate=1500.0, mean_repair_time=2.0, unit_price=1.0)],
+            "srus": [SRU(sru_name="a", demand_rate=1500.0, repair_turnaround_time=2.0, unit_price=1.0)],
             "number_of_systems": 3,
         }
     )
@@ -527,7 +527,7 @@ def test_a_large_pipeline_is_computed_in_doubles_as_at_raised_precision():
 @pytest.mark.parametrize("function", [analytic_efficient_curve, sru_solutions, partial(precompute, None)])
 def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision(monkeypatch, function):
     params = small(cost_cap=2.0).model_copy(
-        update={"srus": [SRU(sru_name="a", arrival_rate=1e50, mean_repair_time=4.0, unit_price=1.0)]}
+        update={"srus": [SRU(sru_name="a", demand_rate=1e50, repair_turnaround_time=4.0, unit_price=1.0)]}
     )
     function(params)
 
@@ -611,8 +611,8 @@ def test_an_lru_pipeline_with_no_mean_is_empty_and_flagged():
 def test_the_cost_cap_pays_for_whole_spares_within_a_billionth_of_one(cost_cap, sru_cost, sru_levels, lru_levels):
     params = SingleBaseSingleLRUMultiSRUInput(
         unit_price=sru_cost,
-        mean_repair_time=1.0,
-        srus=[SRU(sru_name="a", arrival_rate=0.5, mean_repair_time=2.0, unit_price=sru_cost)],
+        repair_turnaround_time_sru_in_stock=1.0,
+        srus=[SRU(sru_name="a", demand_rate=0.5, repair_turnaround_time=2.0, unit_price=sru_cost)],
         cost_cap=cost_cap,
     )
 
@@ -637,18 +637,18 @@ def test_table_rows_of_a_huge_cost_cap_is_computed_at_once():
 
 
 def lru(**fields) -> ItemRawInput:
-    return ItemRawInput(item_name="engine", unit_price=100.0, mean_repair_time=48.0, mean_repair_time_unit="hour", **fields)
+    return ItemRawInput(item_name="engine", unit_price=100.0, repair_turnaround_time_sru_in_stock=48.0, repair_turnaround_time_sru_in_stock_unit="hour", **fields)
 
 
 def raw(item: ItemRawInput | None = None, srus: list[SRURawInput] | None = None, **settings) -> SingleBaseSingleLRUMultiSRURawInput:
     return SingleBaseSingleLRUMultiSRURawInput(
-        items=[item or lru(arrival_rate=7.0, arrival_rate_time_unit="week", number_of_systems=12)],
+        items=[item or lru(demand_rate=7.0, demand_rate_time_unit="week", number_of_systems=12)],
         srus=srus
         or [
-            SRURawInput(sru_name="blade", unit_price=10.0, mean_repair_time=10.0, share_of_lru_failures=0.25),
+            SRURawInput(sru_name="blade", unit_price=10.0, repair_turnaround_time=10.0, share_of_lru_removals=0.25),
             SRURawInput(
-                sru_name="pump", unit_price=20.0, mean_repair_time=1.0, mean_repair_time_unit="week",
-                arrival_rate=0.75,
+                sru_name="pump", unit_price=20.0, repair_turnaround_time=1.0, repair_turnaround_time_unit="week",
+                demand_rate=0.75,
             ),
         ],
         **settings,
@@ -658,9 +658,9 @@ def raw(item: ItemRawInput | None = None, srus: list[SRURawInput] | None = None,
 def test_resolve_converts_every_time_to_days_and_derives_the_defaults():
     params = resolve(raw())
 
-    assert [sru.arrival_rate for sru in params.srus] == pytest.approx([0.25, 0.75])
-    assert [sru.mean_repair_time for sru in params.srus] == pytest.approx([10.0, 7.0])
-    assert params.mean_repair_time == pytest.approx(2.0)
+    assert [sru.demand_rate for sru in params.srus] == pytest.approx([0.25, 0.75])
+    assert [sru.repair_turnaround_time for sru in params.srus] == pytest.approx([10.0, 7.0])
+    assert params.repair_turnaround_time_sru_in_stock == pytest.approx(2.0)
     assert params.approximation == "vari-metric"
     # the LRU's pipeline with no SRU stock: 1 a day for 2 days, plus 2.5 + 5.25 of the SRUs'
     assert params.cost_cap == pytest.approx(100.0 * math.ceil(9.75 + 10 * math.sqrt(9.75) + 10))
@@ -668,14 +668,14 @@ def test_resolve_converts_every_time_to_days_and_derives_the_defaults():
     assert resolve(raw(number_of_systems=20)).number_of_systems == 20
 
 
-def test_an_sru_share_needs_the_lrus_arrival_rate():
+def test_an_sru_share_needs_the_lrus_demand_rate():
     with pytest.raises(ValidationError) as caught:
         raw(item=lru())
 
     (error,) = caught.value.errors()
-    assert (error["type"], error["loc"]) == ("missing_lru_arrival_rate", ("srus",))
-    assert error["msg"] == "blade give share_of_lru_failures, which needs the LRU's arrival rate on the items sheet"
-    direct = [SRURawInput(sru_name="blade", unit_price=10.0, mean_repair_time=10.0, arrival_rate=0.5)]
+    assert (error["type"], error["loc"]) == ("missing_lru_demand_rate", ("srus",))
+    assert error["msg"] == "blade give share_of_lru_removals, which needs the LRU's demand rate on the items sheet"
+    direct = [SRURawInput(sru_name="blade", unit_price=10.0, repair_turnaround_time=10.0, demand_rate=0.5)]
     assert resolve(raw(item=lru(), srus=direct)).number_of_systems is None
 
 
@@ -684,14 +684,14 @@ def test_the_lrus_rate_from_model_1s_ways_gives_the_shares_their_rate():
 
     params = resolve(raw(item=item))
 
-    assert params.srus[0].arrival_rate == pytest.approx(0.125)
+    assert params.srus[0].demand_rate == pytest.approx(0.125)
 
 
 def test_precompute_records_every_path_and_warns_when_the_srus_do_not_add_up_to_the_lru():
     given = raw()
     assert [check.level for check in precompute(given, resolve(given))] == ["info"] * 5
 
-    srus = [*given.srus[:1], given.srus[1].model_copy(update={"arrival_rate": 1.0})]
+    srus = [*given.srus[:1], given.srus[1].model_copy(update={"demand_rate": 1.0})]
     checks = precompute(raw(srus=srus), resolve(raw(srus=srus)))
 
     assert [(check.item, check.level) for check in checks[:4]] == [
@@ -702,21 +702,21 @@ def test_precompute_records_every_path_and_warns_when_the_srus_do_not_add_up_to_
     ]
     assert checks[1].decision == "It is taken from the share path: 0.25 per day."
     assert checks[3].finding.startswith(
-        "The SRUs' arrival rates add up to 1.25 per day, more than 1% away from the LRU's own 1;"
+        "The SRUs' demand rates add up to 1.25 per day, more than 1% away from the LRU's own 1;"
     )
 
 
 def test_an_sru_giving_both_ways_is_warned_about_when_they_disagree():
-    both = SRURawInput(sru_name="blade", unit_price=10.0, mean_repair_time=10.0, arrival_rate=0.5, share_of_lru_failures=0.25)
+    both = SRURawInput(sru_name="blade", unit_price=10.0, repair_turnaround_time=10.0, demand_rate=0.5, share_of_lru_removals=0.25)
     given = raw(srus=[both])
 
     checks = [check for check in precompute(given, resolve(given)) if check.item == "blade"]
 
     assert checks[0].decision == "It is taken from the direct path: 0.5 per day."
     assert checks[1].level == "warning"
-    assert checks[1].finding == "The share path gives an arrival rate of 0.25 per day, more than 1% away from the direct path's 0.5."
+    assert checks[1].finding == "The share path gives a demand rate of 0.25 per day, more than 1% away from the direct path's 0.5."
     no_lru = [check for check in precompute(raw(item=lru(), srus=[both]), resolve(raw(item=lru(), srus=[both]))) if check.item == "blade"]
-    assert no_lru[1].finding == "The share path's arrival rate cannot be computed: the items sheet gives no arrival rate for the LRU."
+    assert no_lru[1].finding == "The share path's demand rate cannot be computed: the items sheet gives no demand rate for the LRU."
 
 
 def test_approximation_is_read_in_any_letter_case():
@@ -728,7 +728,7 @@ def test_approximation_is_read_in_any_letter_case():
 @pytest.mark.parametrize(("names", "kind"), [(["blade", "blade"], "repeated_sru_name"), (["engine"], "sru_named_as_lru")])
 def test_sru_names_must_differ_from_each_other_and_from_the_lru(names, kind):
     with pytest.raises(ValidationError) as caught:
-        raw(srus=[SRURawInput(sru_name=name, unit_price=1.0, mean_repair_time=1.0, arrival_rate=1.0) for name in names])
+        raw(srus=[SRURawInput(sru_name=name, unit_price=1.0, repair_turnaround_time=1.0, demand_rate=1.0) for name in names])
 
     assert [error["type"] for error in caught.value.errors()] == [kind]
 
@@ -736,15 +736,15 @@ def test_sru_names_must_differ_from_each_other_and_from_the_lru(names, kind):
 @pytest.mark.parametrize("share", [0.0, 1.5])
 def test_a_share_is_above_zero_and_at_most_one(share):
     with pytest.raises(ValidationError):
-        SRURawInput(sru_name="blade", unit_price=1.0, mean_repair_time=1.0, share_of_lru_failures=share)
+        SRURawInput(sru_name="blade", unit_price=1.0, repair_turnaround_time=1.0, share_of_lru_removals=share)
 
 
 def test_an_sru_rate_that_rounds_to_zero_is_refused_at_the_sru():
-    tiny = lru(arrival_rate=5e-324)
+    tiny = lru(demand_rate=5e-324)
     with pytest.raises(ValidationError) as caught:
         resolve(raw(item=tiny))
 
-    assert [error["loc"] for error in caught.value.errors()] == [("srus", 0, "arrival_rate")]
+    assert [error["loc"] for error in caught.value.errors()] == [("srus", 0, "demand_rate")]
 
 
 def test_tabular_round_trip_and_one_lru():

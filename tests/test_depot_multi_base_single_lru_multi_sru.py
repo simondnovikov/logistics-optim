@@ -76,16 +76,16 @@ def small(
     n_cost, s_cost = base_costs or (lru_cost, lru_cost)
     return DepotMultiBaseSingleLRUMultiSRUInput(
         depot_unit_price=lru_cost,
-        mean_repair_time=repair_time,
-        transport_time_base_to_depot=to_depot,
-        transport_time_depot_to_base=to_base,
+        repair_turnaround_time_sru_in_stock=repair_time,
+        transit_time_base_to_depot=to_depot,
+        transit_time_depot_to_base=to_base,
         bases=[
-            Base(base_name="n", arrival_rate=1.0, unit_price=n_cost),
-            Base(base_name="s", arrival_rate=0.5, unit_price=s_cost),
+            Base(base_name="n", demand_rate=1.0, unit_price=n_cost),
+            Base(base_name="s", demand_rate=0.5, unit_price=s_cost),
         ],
         srus=[
-            SRU(sru_name="a", arrival_rate=0.5, mean_repair_time=2.0, unit_price=1.0),
-            SRU(sru_name="b", arrival_rate=1.0, mean_repair_time=1.0, unit_price=b_cost),
+            SRU(sru_name="a", demand_rate=0.5, repair_turnaround_time=2.0, unit_price=1.0),
+            SRU(sru_name="b", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=b_cost),
         ],
         cost_cap=cost_cap,
     )
@@ -105,9 +105,9 @@ def stock_of(row: pd.Series, params: DepotMultiBaseSingleLRUMultiSRUInput) -> St
 
 def direct_depot_ebo(params: DepotMultiBaseSingleLRUMultiSRUInput, srus: tuple[int, ...], depot: int) -> float:
     """EBO_00 from (5.1)-(5.2): Poisson SRU and depot pipelines, summed directly."""
-    sru_ebo = sum(poisson_ebo(sru.arrival_rate * sru.mean_repair_time, s) for sru, s in zip(params.srus, srus, strict=True))
-    lam_00 = sum(base.arrival_rate for base in params.bases)
-    t_00 = params.transport_time_base_to_depot + params.mean_repair_time
+    sru_ebo = sum(poisson_ebo(sru.demand_rate * sru.repair_turnaround_time, s) for sru, s in zip(params.srus, srus, strict=True))
+    lam_00 = sum(base.demand_rate for base in params.bases)
+    t_00 = params.transit_time_base_to_depot + params.repair_turnaround_time_sru_in_stock
     return poisson_ebo(lam_00 * t_00 + sru_ebo, depot)
 
 
@@ -115,9 +115,9 @@ def direct_ebo(params: DepotMultiBaseSingleLRUMultiSRUInput, stock: Stock) -> fl
     """F(s), the bases' EBO_0j added up, each a Poisson pipeline with mean (5.3)."""
     srus, depot, bases = stock
     depot_ebo = direct_depot_ebo(params, srus, depot)
-    lam_00 = sum(base.arrival_rate for base in params.bases)
+    lam_00 = sum(base.demand_rate for base in params.bases)
     return sum(
-        poisson_ebo(base.arrival_rate * (params.transport_time_depot_to_base + depot_ebo / lam_00), s)
+        poisson_ebo(base.demand_rate * (params.transit_time_depot_to_base + depot_ebo / lam_00), s)
         for base, s in zip(params.bases, bases, strict=True)
     )
 
@@ -170,7 +170,7 @@ def test_step_1_is_model_4s_sru_solutions_for_the_depots_workshop():
     params = small()
 
     pd.testing.assert_frame_equal(sru_solutions(params), model_4_sru_solutions(workshop_input(params)))
-    assert workshop_input(params).mean_repair_time == 1.0
+    assert workshop_input(params).repair_turnaround_time_sru_in_stock == 1.0
 
 
 def test_step_2_is_the_depots_backorders_over_every_depot_stock_of_every_sru_solution():
@@ -249,26 +249,26 @@ def test_efficient_flag_is_the_boundary_of_the_computed_points():
 
 
 def test_points_repeated_on_two_curves_do_not_keep_later_points_efficient():
-    """With no repair or transport time to the depot and an SRU costing what
+    """With no repair or transit time to the depot and an SRU costing what
     the LRU costs, a spare of either at the depot lowers the backorders
     alike, so many points occur on two of Step 2's curves; a point is
     efficient exactly when it lies on the boundary of all the points."""
     params = DepotMultiBaseSingleLRUMultiSRUInput(
         depot_unit_price=1.0,
-        mean_repair_time=0.0,
-        transport_time_base_to_depot=0.0,
-        transport_time_depot_to_base=0.4,
+        repair_turnaround_time_sru_in_stock=0.0,
+        transit_time_base_to_depot=0.0,
+        transit_time_depot_to_base=0.4,
         bases=[
-            Base(base_name="b0", arrival_rate=1.0, unit_price=1.0),
-            *(Base(base_name=f"b{i}", arrival_rate=0.3, unit_price=1.0) for i in (1, 2, 3)),
+            Base(base_name="b0", demand_rate=1.0, unit_price=1.0),
+            *(Base(base_name=f"b{i}", demand_rate=0.3, unit_price=1.0) for i in (1, 2, 3)),
         ],
-        srus=[SRU(sru_name="s0", arrival_rate=0.7, mean_repair_time=0.5, unit_price=1.0)],
+        srus=[SRU(sru_name="s0", demand_rate=0.7, repair_turnaround_time=0.5, unit_price=1.0)],
         cost_cap=10.0,
     )
     for table in [depot_solutions(params), analytic_efficient_curve(params)]:
         points = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
         reference = pd.Series([on_southwest_boundary(points, x, y) for x, y in points], index=table.index)
-        # Step 2's curves flatten onto the bases' transport backorders, 0.76, within rounding;
+        # Step 2's curves flatten onto the bases' transit backorders, 0.76, within rounding;
         # above that the reference's absolute tolerance of 1e-12 cannot blur two points at one cost
         resolved = table["expected_backorders"] > 0.76 + 1e-9
         assert table.loc[resolved, "efficient"].tolist() == reference[resolved].tolist()
@@ -308,7 +308,7 @@ def test_step_3_buys_where_the_backorders_drop_most_per_price_until_the_cap():
         curve = base_curve(params, solution)
         srus, depot, _ = stock_of(curve.iloc[0], params)
         depot_ebo = direct_depot_ebo(params, srus, depot)
-        means = {base.base_name: base.arrival_rate * (0.5 + depot_ebo / 1.5) for base in params.bases}
+        means = {base.base_name: base.demand_rate * (0.5 + depot_ebo / 1.5) for base in params.bases}
         prices = {base.base_name: base.unit_price for base in params.bases}
         stock = {"n": 0, "s": 0}
         for _, row in curve.iterrows():
@@ -413,8 +413,8 @@ def direct_systems_down(params: DepotMultiBaseSingleLRUMultiSRUInput, stock: Sto
     over every combination of the bases' pipelines up to `terms`."""
     srus, depot, bases = stock
     depot_ebo = direct_depot_ebo(params, srus, depot)
-    lam_00 = sum(base.arrival_rate for base in params.bases)
-    means = [base.arrival_rate * (params.transport_time_depot_to_base + depot_ebo / lam_00) for base in params.bases]
+    lam_00 = sum(base.demand_rate for base in params.bases)
+    means = [base.demand_rate * (params.transit_time_depot_to_base + depot_ebo / lam_00) for base in params.bases]
     total = 0.0
     for xs in itertools.product(range(terms), repeat=len(means)):
         backorders = sum(max(x - s, 0) for x, s in zip(xs, bases, strict=True))
@@ -528,14 +528,14 @@ def test_precompute_records_the_prices_and_the_cost_cap_taken_by_default():
 
 
 def test_precompute_warns_when_the_srus_do_not_add_up_to_the_bases():
-    given = raw(srus=[SRURawInput(sru_name="blade", unit_price=10.0, mean_repair_time=10.0, arrival_rate=1.0)])
+    given = raw(srus=[SRURawInput(sru_name="blade", unit_price=10.0, repair_turnaround_time=10.0, demand_rate=1.0)])
 
     checks = precompute(given, resolve(given))
 
     warning = next(check for check in checks if check.level == "warning")
     assert warning.item == "engine"
     assert warning.finding.startswith(
-        "The SRUs' arrival rates add up to 1 per day, more than 1% away from the bases' added up, 1.5;"
+        "The SRUs' demand rates add up to 1 per day, more than 1% away from the bases' added up, 1.5;"
     )
 
 
@@ -543,12 +543,12 @@ def test_a_large_pipeline_is_computed_in_doubles():
     params = small(cost_cap=4.0).model_copy(
         update={
             "bases": [
-                Base(base_name="n", arrival_rate=400.0, unit_price=1.0),
-                Base(base_name="s", arrival_rate=200.0, unit_price=1.0),
+                Base(base_name="n", demand_rate=400.0, unit_price=1.0),
+                Base(base_name="s", demand_rate=200.0, unit_price=1.0),
             ],
             "srus": [
-                SRU(sru_name="a", arrival_rate=300.0, mean_repair_time=0.004, unit_price=1.0),
-                SRU(sru_name="b", arrival_rate=300.0, mean_repair_time=0.002, unit_price=2.0),
+                SRU(sru_name="a", demand_rate=300.0, repair_turnaround_time=0.004, unit_price=1.0),
+                SRU(sru_name="b", demand_rate=300.0, repair_turnaround_time=0.002, unit_price=2.0),
             ],
         }
     )
@@ -567,11 +567,11 @@ def test_step_1_runs_in_the_arithmetic_the_precompute_records(monkeypatch):
     # the SRUs' rates add up to 20 a day, far above the base's 0.1: the workshop's own pipeline mean is 2,000
     params = small(cost_cap=4.0).model_copy(
         update={
-            "bases": [Base(base_name="n", arrival_rate=0.1, unit_price=1.0)],
+            "bases": [Base(base_name="n", demand_rate=0.1, unit_price=1.0)],
             "srus": [
-                SRU(sru_name=name, arrival_rate=10.0, mean_repair_time=0.01, unit_price=1.0) for name in ("a", "b")
+                SRU(sru_name=name, demand_rate=10.0, repair_turnaround_time=0.01, unit_price=1.0) for name in ("a", "b")
             ],
-            "mean_repair_time": 100.0,
+            "repair_turnaround_time_sru_in_stock": 100.0,
         }
     )
     arithmetic = []
@@ -595,9 +595,9 @@ def test_step_1_runs_in_the_arithmetic_the_precompute_records(monkeypatch):
 @pytest.mark.parametrize(("where", "name"), [("srus", "depot"), ("bases", "n")])
 def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision(monkeypatch, function, where, name):
     if where == "srus":
-        update = {"srus": [SRU(sru_name="a", arrival_rate=1e50, mean_repair_time=4.0, unit_price=1.0)]}
+        update = {"srus": [SRU(sru_name="a", demand_rate=1e50, repair_turnaround_time=4.0, unit_price=1.0)]}
     else:
-        update = {"transport_time_depot_to_base": 1e50}
+        update = {"transit_time_depot_to_base": 1e50}
     params = small(cost_cap=2.0).model_copy(update=update)
     function(params)
 
@@ -614,10 +614,10 @@ def test_a_base_whose_mean_is_beyond_a_double_is_refused_by_name_where_only_its_
     params = small()
     solution = depot_solutions(params).iloc[0]
     params = params.model_copy(
-        update={"bases": [params.bases[0], params.bases[1].model_copy(update={"arrival_rate": 5.0})], "transport_time_depot_to_base": 1e308}
+        update={"bases": [params.bases[0], params.bases[1].model_copy(update={"demand_rate": 5.0})], "transit_time_depot_to_base": 1e308}
     )
 
-    with pytest.raises(ValueError, match="^s: arrival_rate \\* mean_repair_time = inf is not a finite number"):
+    with pytest.raises(ValueError, match="^s: demand_rate \\* repair_turnaround_time = inf is not a finite number"):
         base_curve(params, solution)
 
 
@@ -719,14 +719,14 @@ def test_the_least_means_work_counts_with_hold_at_every_solution(cost_cap, to_ba
 
 def test_rates_whose_sum_is_beyond_a_double_are_refused_by_name():
     params = small(cost_cap=4.0).model_copy(
-        update={"bases": [Base(base_name=name, arrival_rate=1.7e308, unit_price=1.0) for name in ("n", "s")]}
+        update={"bases": [Base(base_name=name, demand_rate=1.7e308, unit_price=1.0) for name in ("n", "s")]}
     )
 
     with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, inf"):
         precompute(None, params)
 
 
-def test_with_no_transport_or_repair_time_the_pipelines_hold_only_backorders():
+def test_with_no_transit_or_repair_time_the_pipelines_hold_only_backorders():
     params = small(repair_time=0.0, to_depot=0.0, to_base=0.0)
 
     table = analytic_efficient_curve(params)
@@ -755,13 +755,13 @@ def test_table_rows_bounds_the_table_at_the_precision_it_is_computed_in(raised_p
     in doubles too; from their definitions the two agree."""
     params = DepotMultiBaseSingleLRUMultiSRUInput(
         depot_unit_price=1.0,
-        mean_repair_time=0.3,
-        transport_time_base_to_depot=0.2,
-        transport_time_depot_to_base=0.1,
-        bases=[Base(base_name="b0", arrival_rate=0.6, unit_price=0.7)],
+        repair_turnaround_time_sru_in_stock=0.3,
+        transit_time_base_to_depot=0.2,
+        transit_time_depot_to_base=0.1,
+        bases=[Base(base_name="b0", demand_rate=0.6, unit_price=0.7)],
         srus=[
-            SRU(sru_name="s0", arrival_rate=1.0, mean_repair_time=0.7, unit_price=1.0),
-            SRU(sru_name="s1", arrival_rate=0.9, mean_repair_time=1.0, unit_price=1.0),
+            SRU(sru_name="s0", demand_rate=1.0, repair_turnaround_time=0.7, unit_price=1.0),
+            SRU(sru_name="s1", demand_rate=0.9, repair_turnaround_time=1.0, unit_price=1.0),
         ],
         cost_cap=18.0,
     )
@@ -807,22 +807,22 @@ def test_restricted_curves_hold_only_sru_solutions_step_2_found_efficient():
 
 def raw(srus: list[SRURawInput] | None = None, **settings) -> DepotMultiBaseSingleLRUMultiSRURawInput:
     return DepotMultiBaseSingleLRUMultiSRURawInput(
-        items=[ItemRawInput(item_name="engine", unit_price=100.0, mean_repair_time=24.0, mean_repair_time_unit="hour")],
+        items=[ItemRawInput(item_name="engine", unit_price=100.0, repair_turnaround_time_sru_in_stock=24.0, repair_turnaround_time_sru_in_stock_unit="hour")],
         bases=[
-            BaseRawInput(base_name="north", arrival_rate=7.0, arrival_rate_time_unit="week", number_of_systems=8),
+            BaseRawInput(base_name="north", demand_rate=7.0, demand_rate_time_unit="week", number_of_systems=8),
             BaseRawInput(base_name="south", number_of_systems=4, operating_hours_per_system=6.0, mtbr_hours=48.0),
         ],
         srus=srus
         or [
-            SRURawInput(sru_name="blade", unit_price=10.0, mean_repair_time=10.0, share_of_lru_failures=0.25),
+            SRURawInput(sru_name="blade", unit_price=10.0, repair_turnaround_time=10.0, share_of_lru_removals=0.25),
             SRURawInput(
-                sru_name="pump", unit_price=20.0, mean_repair_time=1.0, mean_repair_time_unit="week", arrival_rate=7.875,
-                arrival_rate_time_unit="week",
+                sru_name="pump", unit_price=20.0, repair_turnaround_time=1.0, repair_turnaround_time_unit="week", demand_rate=7.875,
+                demand_rate_time_unit="week",
             ),
         ],
-        transport_time_base_to_depot=12.0,
-        transport_time_base_to_depot_unit="hour",
-        transport_time_depot_to_base=2.0,
+        transit_time_base_to_depot=12.0,
+        transit_time_base_to_depot_unit="hour",
+        transit_time_depot_to_base=2.0,
         **settings,
     )
 
@@ -830,13 +830,13 @@ def raw(srus: list[SRURawInput] | None = None, **settings) -> DepotMultiBaseSing
 def test_resolve_converts_every_time_to_days_and_derives_the_defaults():
     params = resolve(raw())
 
-    assert [base.arrival_rate for base in params.bases] == pytest.approx([1.0, 0.5])
+    assert [base.demand_rate for base in params.bases] == pytest.approx([1.0, 0.5])
     # a share is of the bases' rates added up
-    assert [sru.arrival_rate for sru in params.srus] == pytest.approx([0.375, 1.125])
-    assert [sru.mean_repair_time for sru in params.srus] == pytest.approx([10.0, 7.0])
-    assert (params.mean_repair_time, params.transport_time_base_to_depot) == pytest.approx((1.0, 0.5))
-    assert params.transport_time_depot_to_base == 2.0
-    # every LRU in transport or repair, 1.5 a day for 3.5 days, and the SRUs' 3.75 + 7.875
+    assert [sru.demand_rate for sru in params.srus] == pytest.approx([0.375, 1.125])
+    assert [sru.repair_turnaround_time for sru in params.srus] == pytest.approx([10.0, 7.0])
+    assert (params.repair_turnaround_time_sru_in_stock, params.transit_time_base_to_depot) == pytest.approx((1.0, 0.5))
+    assert params.transit_time_depot_to_base == 2.0
+    # every LRU in transit or repair, 1.5 a day for 3.5 days, and the SRUs' 3.75 + 7.875
     pipeline = 1.5 * 3.5 + 3.75 + 7.875
     assert params.cost_cap == pytest.approx(100.0 * math.ceil(pipeline + 10 * math.sqrt(pipeline) + 10))
     assert params.number_of_systems == 12
@@ -856,11 +856,11 @@ def test_resolve_converts_every_time_to_days_and_derives_the_defaults():
 def test_names_must_differ_and_not_be_the_depots(bases, srus, kind):
     with pytest.raises(ValidationError) as caught:
         DepotMultiBaseSingleLRUMultiSRURawInput(
-            items=[ItemRawInput(unit_price=1.0, mean_repair_time=1.0)],
-            bases=[BaseRawInput(base_name=name, arrival_rate=1.0) for name in bases],
-            srus=[SRURawInput(sru_name=name, unit_price=1.0, mean_repair_time=1.0, arrival_rate=1.0) for name in srus],
-            transport_time_base_to_depot=1.0,
-            transport_time_depot_to_base=1.0,
+            items=[ItemRawInput(unit_price=1.0, repair_turnaround_time_sru_in_stock=1.0)],
+            bases=[BaseRawInput(base_name=name, demand_rate=1.0) for name in bases],
+            srus=[SRURawInput(sru_name=name, unit_price=1.0, repair_turnaround_time=1.0, demand_rate=1.0) for name in srus],
+            transit_time_base_to_depot=1.0,
+            transit_time_depot_to_base=1.0,
         )
 
     assert [error["type"] for error in caught.value.errors()] == [kind]
@@ -869,11 +869,11 @@ def test_names_must_differ_and_not_be_the_depots(bases, srus, kind):
 @pytest.mark.parametrize(
     "update",
     [
-        {"srus": [SRU(sru_name="n", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0)]},
-        {"srus": [SRU(sru_name="depot", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0)]},
-        {"bases": [Base(base_name="depot", arrival_rate=1.0, unit_price=1.0)]},
+        {"srus": [SRU(sru_name="n", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0)]},
+        {"srus": [SRU(sru_name="depot", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0)]},
+        {"bases": [Base(base_name="depot", demand_rate=1.0, unit_price=1.0)]},
         {"cost_cap": 1e308, "depot_unit_price": 1e-10},
-        {"cost_cap": 1e308, "bases": [Base(base_name="n", arrival_rate=1.0, unit_price=1e-10)]},
+        {"cost_cap": 1e308, "bases": [Base(base_name="n", demand_rate=1.0, unit_price=1e-10)]},
     ],
 )
 def test_the_final_input_refuses_what_would_break_the_result(update):
@@ -927,7 +927,7 @@ def bought_above(stock: Stock, least: Stock) -> Stock:
 @pytest.mark.parametrize("least", [((0, 2), 1, (2, 0)), ((3, 0), 4, (0, 0)), ((0, 0), 0, (1, 3))])
 def test_from_least_stocks_every_row_is_at_least_them_and_pays_for_what_is_above(least, raised_precision):
     params = small(cost_cap=6.0)
-    params = params.model_copy(update={"bases": [base.model_copy(update={"arrival_rate": 0.75}) for base in params.bases]})
+    params = params.model_copy(update={"bases": [base.model_copy(update={"demand_rate": 0.75}) for base in params.bases]})
     (a, b), depot, (n, s) = least
     stocks = {"depot": depot, "n": n, "s": s, "a": a, "b": b}
 
@@ -951,11 +951,11 @@ def test_from_least_stocks_every_row_is_at_least_them_and_pays_for_what_is_above
 def test_least_stocks_can_make_more_rows_than_none_and_table_rows_counts_them():
     params = DepotMultiBaseSingleLRUMultiSRUInput(
         depot_unit_price=1.0,
-        mean_repair_time=1.0,
-        transport_time_base_to_depot=1.0,
-        transport_time_depot_to_base=1.0,
-        bases=[Base(base_name="n", arrival_rate=1.0, unit_price=1.3)],
-        srus=[SRU(sru_name="a", arrival_rate=0.8, mean_repair_time=2.0, unit_price=0.3)],
+        repair_turnaround_time_sru_in_stock=1.0,
+        transit_time_base_to_depot=1.0,
+        transit_time_depot_to_base=1.0,
+        bases=[Base(base_name="n", demand_rate=1.0, unit_price=1.3)],
+        srus=[SRU(sru_name="a", demand_rate=0.8, repair_turnaround_time=2.0, unit_price=0.3)],
         cost_cap=8.0,
     )
     least = {"depot": 2, "n": 2}
@@ -1042,7 +1042,7 @@ def counted(monkeypatch, name: str) -> list[int]:
     return calls
 
 
-KINDS = ["one price", "several prices", "no transport", "far below the means", "least stocks", "from the means", "a few spares"]
+KINDS = ["one price", "several prices", "no transit", "far below the means", "least stocks", "from the means", "a few spares"]
 
 
 def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUMultiSRUInput, dict[str, int] | None]:
@@ -1053,7 +1053,7 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUM
     bases = [
         Base(
             base_name=f"b{j}",
-            arrival_rate=scale * rng.choice([0.05, 0.3, 1.0, 10 ** rng.uniform(-2, 0.5)]),
+            demand_rate=scale * rng.choice([0.05, 0.3, 1.0, 10 ** rng.uniform(-2, 0.5)]),
             unit_price=price * rng.choice([0.4, 1.7, 3.0]) if kind == "several prices" else price,
         )
         for j in range(rng.randint(1, 5))
@@ -1061,8 +1061,8 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUM
     srus = [
         SRU(
             sru_name=f"s{i}",
-            arrival_rate=scale * 10 ** rng.uniform(-1.5, 0),
-            mean_repair_time=rng.uniform(0.5, 10),
+            demand_rate=scale * 10 ** rng.uniform(-1.5, 0),
+            repair_turnaround_time=rng.uniform(0.5, 10),
             unit_price=price * rng.choice([0.2, 0.5, 1.0, rng.uniform(0.1, 2)]),
         )
         for i in range(rng.randint(1, 3))
@@ -1070,9 +1070,9 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUM
     params = DepotMultiBaseSingleLRUMultiSRUInput(
         item_name="engine",
         depot_unit_price=price,
-        mean_repair_time=rng.uniform(0, 5),
-        transport_time_base_to_depot=rng.choice([0.0, 2.0]),
-        transport_time_depot_to_base=0.0 if kind == "no transport" else rng.choice([0.01, 1.0, rng.uniform(0.1, 8)]),
+        repair_turnaround_time_sru_in_stock=rng.uniform(0, 5),
+        transit_time_base_to_depot=rng.choice([0.0, 2.0]),
+        transit_time_depot_to_base=0.0 if kind == "no transit" else rng.choice([0.01, 1.0, rng.uniform(0.1, 8)]),
         bases=bases,
         srus=srus,
         cost_cap=price * (rng.randint(1, 4) if kind == "a few spares" else rng.randint(15, 50)),

@@ -23,8 +23,8 @@ All times in days. Every number is finite.
 | Field | Type / allowed values | Meaning |
 |---|---|---|
 | `item_name` | text | Label of the item. |
-| `arrival_rate` | float, above 0 | Removals per day over the whole fleet. |
-| `mean_repair_time` | float, above 0 | Expected repair time per unit. |
+| `demand_rate` | float, above 0 | Removals per day over the whole fleet. |
+| `repair_turnaround_time` | float, above 0 | Mean time from the removal of a unit to its return to the shelf, every wait in between included: the model adds none. |
 | `unit_price` | float, above 0 | Price of one spare. |
 | `max_stock_level` | int, at least 0 | How far its table goes. |
 | `existing_quantity` | int, at least 0, default 0, at most `max_stock_level` | The spares already owned, where the shopping list starts. |
@@ -70,14 +70,14 @@ four sheets: `items`, `product_variants`, `applications` (may be empty) and
 | Sheet | Column | Meaning | Unit |
 |---|---|---|---|
 | `items` | `item_name` | Label of the item (required). | — |
-| `items` | `arrival_rate` | Defect arrivals over the fleet, if known. | per `arrival_rate_time_unit` |
-| `items` | `arrival_rate_time_unit` | Time unit of `arrival_rate`. | time unit |
-| `items` | `mtbr_hours` | Operating hours between removals of one installed unit. | operating hours |
-| `items` | `mtbr_calendar_time` | Calendar time between removals of one installed unit. | `mtbr_calendar_time_unit` |
+| `items` | `demand_rate` | Removals over the fleet, if known. | per `demand_rate_time_unit` |
+| `items` | `demand_rate_time_unit` | Time unit of `demand_rate`. | time unit |
+| `items` | `mtbr_hours` | Mean time between removals (MTBR) of one installed unit, in operating hours. | operating hours |
+| `items` | `mtbr_calendar_time` | Mean time between removals (MTBR) of one installed unit, in calendar time. | `mtbr_calendar_time_unit` |
 | `items` | `mtbr_calendar_time_unit` | Time unit of `mtbr_calendar_time`. | time unit |
 | `items` | `removals_per_1000_hours` | Removals per 1,000 operating hours of one installed unit: `1000 / mtbr_hours`. | per 1,000 operating hours |
-| `items` | `mean_repair_time` | Expected repair time per unit (required). | `mean_repair_time_unit` |
-| `items` | `mean_repair_time_unit` | Time unit of `mean_repair_time`. | time unit |
+| `items` | `repair_turnaround_time` | Mean time from the removal of a unit to its return to the shelf, every wait in between included: the model adds none (required). | `repair_turnaround_time_unit` |
+| `items` | `repair_turnaround_time_unit` | Time unit of `repair_turnaround_time`. | time unit |
 | `items` | `unit_price` | Price of one spare (required). | price |
 | `items` | `max_stock_level` | Tabulation horizon; Model 1's horizon (at least `existing_quantity`) when blank. | stock level |
 | `items` | `existing_quantity` | Spares already owned; the shopping list starts from them; 0 when blank. | units |
@@ -92,22 +92,25 @@ four sheets: `items`, `product_variants`, `applications` (may be empty) and
 | `applications` | `application_share` | Share of the product variant's aircraft that carry the item; 1 when blank. | fraction |
 | `settings` | `cost_cap` | Stop the shopping list at this cumulative cost; when blank, see below. | cost |
 
-`items` (`ItemRawInput`) gives the arrival rate in one of four ways
+`items` (`ItemRawInput`) gives the demand rate in one of four ways
 (`INPUT_PATHS`, the first complete one used):
 
-| Target field | Path | Columns | Arrival rate |
+| Target field | Path | Columns | Demand rate |
 |---|---|---|---|
-| `arrival_rate` | `direct` | `arrival_rate` | directly |
-| `arrival_rate` | `derived` | `mtbr_hours`, `product_variants.operating_hours_per_system` | the hours its installed units operate (the sum over its product variants of `quantity_per_system * application_share * number_of_systems * operating_hours_per_system`) over `mtbr_hours` |
-| `arrival_rate` | `calendar` | `mtbr_calendar_time` | the number of installed units over `mtbr_calendar_time` of one installed unit |
-| `arrival_rate` | `removal_rate` | `removals_per_1000_hours`, `product_variants.operating_hours_per_system` | `removals_per_1000_hours` of one installed unit, on the same hours |
+| `demand_rate` | `direct` | `demand_rate` | directly |
+| `demand_rate` | `derived` | `mtbr_hours`, `product_variants.operating_hours_per_system` | the hours its installed units operate (the sum over its product variants of `quantity_per_system * application_share * number_of_systems * operating_hours_per_system`) over `mtbr_hours` |
+| `demand_rate` | `calendar` | `mtbr_calendar_time` | the number of installed units over `mtbr_calendar_time` of one installed unit |
+| `demand_rate` | `removal_rate` | `removals_per_1000_hours`, `product_variants.operating_hours_per_system` | `removals_per_1000_hours` of one installed unit, on the same hours |
 
-The rates are per installed unit, so with `quantity_per_system` 1 per system:
-with one product variant, `quantity_per_system` 1 and share 1 these are Model
-1's columns of the same names. Models 1 to 7, 10 and 11 read these columns per
-system, all installed units together, whatever their `quantity_per_system`, so
-at a `quantity_per_system` above 1 the same value means a different rate there.
-A path field written `product_variants.operating_hours_per_system` is a column
+Every removal that sends a unit to the workshop counts, scheduled ones
+included, since each needs a spare; a mean time between failures (MTBF) is
+another figure. The rates are per installed unit, so with
+`quantity_per_system` 1 per system: with one product variant,
+`quantity_per_system` 1 and share 1 these are Model 1's columns of the same
+names. Models 1 to 7, 10 and 11 read these columns per system, all installed
+units together, whatever their `quantity_per_system`, so at a
+`quantity_per_system` above 1 the same value means a different rate there. A
+path field written `product_variants.operating_hours_per_system` is a column
 of another sheet (`logistics_optim.input_paths`): the path is complete when
 every row of `product_variants` gives it. `max_stock_level` defaults to Model
 1's horizon (at least `existing_quantity`), `existing_quantity` to 0.
@@ -139,7 +142,7 @@ every row of `product_variants` gives it. `max_stock_level` defaults to Model
 `resolve()` sets `demand_per_operating_hour` when any complete path for the
 item is per operating hour (`mtbr_hours` or `removals_per_1000_hours`,
 `per_operating_hour()`), whichever path gives the rate: the data then says
-its demand follows operating hours. An item given only `arrival_rate` or
+its demand follows operating hours. An item given only `demand_rate` or
 `mtbr_calendar_time` is taken as not driven by operating hours, and its use
 factors are 1.
 
@@ -269,7 +272,7 @@ list buys by availability per dollar, so this is the cheapest of its steps.
 ## Range, precision and checks
 
 With `start_at_pipeline_mean` on, an item starts at the mean number of its
-units in repair, its arrival rate times its repair time, rounded down. An item
+units in repair, its demand rate times its repair time, rounded down. An item
 starts from its existing quantity at a place where that is more, and the items
 with the option off start there.
 
@@ -417,7 +420,7 @@ Re-exported from Model 2.
 The rest:
 
 - `example.py` — `EXAMPLE`: two product variants with different operating
-  hours, four items given their arrival rates in each of the four ways,
+  hours, four items given their demand rates in each of the four ways,
   installed once, twice, or on half of one product variant's aircraft; it is in
   `examples/single_base_multi_lru_aircraft_availability.xlsx` and is
   `SPEC.example`.

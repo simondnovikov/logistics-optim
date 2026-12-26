@@ -91,12 +91,12 @@ def log_relative_utilizations(params: FiniteFleetRepairChannelsInput) -> dict[st
     1 / mu_D is used instead, as the source's x_B = 1 is an arbitrary
     normalization of a solution that the probabilities (3) do not depend on."""
     if params.share_to_base_repair == 0:
-        return {"U": -math.log(params.failure_rate), "B": -math.inf, "D": math.log(params.depot_mean_repair_time)}
+        return {"U": -math.log(params.demand_rate_per_system), "B": -math.inf, "D": math.log(params.depot_mean_repair_time)}
     log_alpha = math.log(params.share_to_base_repair)
     log_base_time = math.log(params.base_mean_repair_time)
     to_depot = 1 - params.share_to_base_repair + params.share_to_base_repair * params.share_base_repair_to_depot
     return {
-        "U": -math.log(params.failure_rate) - log_alpha - log_base_time,
+        "U": -math.log(params.demand_rate_per_system) - log_alpha - log_base_time,
         "B": 0.0,
         "D": (math.log(to_depot) + math.log(params.depot_mean_repair_time) - log_alpha - log_base_time)
         if to_depot > 0
@@ -225,10 +225,10 @@ def _decimal_sums(
         alpha, beta = Decimal(params.share_to_base_repair), Decimal(params.share_base_repair_to_depot)
         base_time, depot_time = Decimal(params.base_mean_repair_time), Decimal(params.depot_mean_repair_time)
         if alpha:
-            x_up, x_base = 1 / (Decimal(params.failure_rate) * alpha * base_time), Decimal(1)
+            x_up, x_base = 1 / (Decimal(params.demand_rate_per_system) * alpha * base_time), Decimal(1)
             x_depot = (1 - alpha + alpha * beta) * depot_time / (alpha * base_time)
         else:
-            x_up, x_base, x_depot = 1 / Decimal(params.failure_rate), Decimal(0), depot_time
+            x_up, x_base, x_depot = 1 / Decimal(params.demand_rate_per_system), Decimal(0), depot_time
         log_integers = decimal_log_integers(n_max + 1)
 
         def factors(x: Decimal, channels: int) -> list[Decimal]:
@@ -571,7 +571,7 @@ def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_pr
             Check(
                 "precompute",
                 params.item_name,
-                "No failed LRU goes to the base (share_to_base_repair 0), so the traffic equations (6) give x_B = 0 "
+                "No removed LRU goes to the base (share_to_base_repair 0), so the traffic equations (6) give x_B = 0 "
                 f"and the source's normalization x_B = 1 cannot be taken. Another solution of (6) is: {values}.",
                 "The probabilities (3) do not depend on which solution weighs the states. The base's channels "
                 "change nothing, so every efficient design has one.",
@@ -608,7 +608,7 @@ def precompute(raw: object, params: FiniteFleetRepairChannelsInput, *, raised_pr
             Check(
                 "precompute",
                 params.item_name,
-                "Every failed LRU is repaired at the base (share_to_base_repair 1, share_base_repair_to_depot 0): "
+                "Every removed LRU is repaired at the base (share_to_base_repair 1, share_base_repair_to_depot 0): "
                 "none reaches the depot.",
                 "The depot's channels change nothing, so every efficient design has one.",
                 "info",

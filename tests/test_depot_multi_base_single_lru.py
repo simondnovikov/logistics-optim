@@ -76,10 +76,10 @@ def tail_moments(pmf, s: int, terms: int = 400) -> tuple[float, float, float]:
 def small(approximation: str = "vari-metric", cost_cap: float = 7.0) -> DepotMultiBaseSingleLRUInput:
     return DepotMultiBaseSingleLRUInput(
         unit_price=1.0,
-        mean_repair_time=3.0,
-        transport_time_base_to_depot=1.0,
-        transport_time_depot_to_base=1.0,
-        bases=[Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=0.3)],
+        repair_turnaround_time=3.0,
+        transit_time_base_to_depot=1.0,
+        transit_time_depot_to_base=1.0,
+        bases=[Base(base_name="a", demand_rate=0.5), Base(base_name="b", demand_rate=0.3)],
         cost_cap=cost_cap,
         approximation=approximation,
     )
@@ -89,11 +89,11 @@ def direct_base_pmf(params: DepotMultiBaseSingleLRUInput, depot_stock: int, base
     """The base's pipeline distribution from the source's definitions, by
     direct summation: the depot's backorders, the binomial split of them to
     the base (3.3)-(3.6), and the distribution the approximation takes."""
-    lam_0 = sum(b.arrival_rate for b in params.bases)
-    depot_mean = lam_0 * (params.transport_time_base_to_depot + params.mean_repair_time)
+    lam_0 = sum(b.demand_rate for b in params.bases)
+    depot_mean = lam_0 * (params.transit_time_base_to_depot + params.repair_turnaround_time)
     _, ebo_0, vbo_0 = tail_moments(lambda k: poisson_pmf(depot_mean, k), depot_stock)
-    share = base.arrival_rate / lam_0
-    in_transit = base.arrival_rate * params.transport_time_depot_to_base
+    share = base.demand_rate / lam_0
+    in_transit = base.demand_rate * params.transit_time_depot_to_base
     mean = in_transit + share * ebo_0
     variance = in_transit + share * (1 - share) * ebo_0 + share**2 * vbo_0
     if params.approximation == "metric" or depot_stock == 0:
@@ -138,14 +138,14 @@ def test_pipeline_moments_match_the_binomial_split_of_depot_backorders(depot_sto
 
     _, ebo_0, vbo_0 = tail_moments(lambda k: poisson_pmf(3.2, k), depot_stock)
     for base in params.bases:
-        share = base.arrival_rate / 0.8
-        mean = base.arrival_rate * 1.0 + share * ebo_0
-        variance = base.arrival_rate * 1.0 + share * (1 - share) * ebo_0 + share**2 * vbo_0
+        share = base.demand_rate / 0.8
+        mean = base.demand_rate * 1.0 + share * ebo_0
+        variance = base.demand_rate * 1.0 + share * (1 - share) * ebo_0 + share**2 * vbo_0
         assert moments.loc[base.base_name, "mean"] == pytest.approx(mean, rel=1e-12)
         assert moments.loc[base.base_name, "variance"] == pytest.approx(variance, rel=1e-9)
     if depot_stock == 0:
         # (3.13): with no stock at the depot, variance and mean are both lambda_j (T_db + T_bd + T_rep)
-        expected = [base.arrival_rate * 5.0 for base in params.bases]
+        expected = [base.demand_rate * 5.0 for base in params.bases]
         assert moments["mean"].tolist() == pytest.approx(expected)
         assert moments["variance"].tolist() == pytest.approx(expected)
     else:
@@ -168,7 +168,7 @@ def test_negative_binomial_table_matches_its_pmf_summed_directly(mean, ratio):
 
 def test_negative_binomial_table_tends_to_poisson_as_the_ratio_tends_to_one():
     poisson = backorder_table(
-        SingleBaseSingleLRUInput(arrival_rate=4.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=20)
+        SingleBaseSingleLRUInput(demand_rate=4.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=20)
     )
     near = negative_binomial_table("x", 4.0, 1e-9, 1.0, 20)
 
@@ -192,8 +192,8 @@ def test_a_depot_variance_not_above_its_mean_takes_the_poisson_limit():
     for base in params.bases:
         poisson = backorder_table(
             SingleBaseSingleLRUInput(
-                arrival_rate=base.arrival_rate,
-                mean_repair_time=1.0 + 0.4 / 0.8,
+                demand_rate=base.demand_rate,
+                repair_turnaround_time=1.0 + 0.4 / 0.8,
                 unit_price=1.0,
                 max_stock_level=5,
                 item_name=base.base_name,
@@ -494,7 +494,7 @@ def test_a_large_pipeline_is_computed_in_doubles_as_at_raised_precision():
     # exp(-mean) is below the range of a double here: depot 750.3 * 4, base a 750 * 5 with no stock at the depot
     params = small(cost_cap=40.0).model_copy(
         update={
-            "bases": [Base(base_name="a", arrival_rate=750.0), Base(base_name="b", arrival_rate=0.3)],
+            "bases": [Base(base_name="a", demand_rate=750.0), Base(base_name="b", demand_rate=0.3)],
             "number_of_systems": 5,
         }
     )
@@ -513,7 +513,7 @@ def test_a_large_pipeline_is_computed_in_doubles_as_at_raised_precision():
 @pytest.mark.parametrize("function", [analytic_efficient_curve, partial(precompute, None)])
 def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precision(monkeypatch, function):
     params = small(cost_cap=2.0).model_copy(
-        update={"bases": [Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=1e50)]}
+        update={"bases": [Base(base_name="a", demand_rate=0.5), Base(base_name="b", demand_rate=1e50)]}
     )
     function(params)
 
@@ -523,16 +523,16 @@ def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precis
     monkeypatch.setattr(compute, "backorder_columns", computed)
     with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, .* compute it without raised"):
         function(params, raised_precision=True)
-    infinite = params.model_copy(update={"mean_repair_time": 1e300})
+    infinite = params.model_copy(update={"repair_turnaround_time": 1e300})
     with pytest.raises(ValueError, match="depot: the mean number of units in its pipeline, inf, is not a finite number"):
         function(infinite)
 
 
 def test_a_base_whose_mean_is_beyond_a_double_is_refused_by_name_where_only_its_table_shows_it():
     params = small("metric").model_copy(
-        update={"bases": [Base(base_name="a", arrival_rate=0.5), Base(base_name="b", arrival_rate=5.0)], "transport_time_depot_to_base": 1e308}
+        update={"bases": [Base(base_name="a", demand_rate=0.5), Base(base_name="b", demand_rate=5.0)], "transit_time_depot_to_base": 1e308}
     )
-    refusal = "^b: arrival_rate \\* mean_repair_time = inf is not a finite number"
+    refusal = "^b: demand_rate \\* repair_turnaround_time = inf is not a finite number"
 
     with pytest.raises(ValueError, match=refusal):
         base_tables(params, 0, 1.0, 1.0)
@@ -540,9 +540,9 @@ def test_a_base_whose_mean_is_beyond_a_double_is_refused_by_name_where_only_its_
         list(compute._base_backorders(params, (np.ones(8), np.ones(8)), [0], raised_precision=False))
 
 
-def test_bases_with_the_same_arrival_rate_share_a_table_computed_once(monkeypatch):
+def test_bases_with_the_same_demand_rate_share_a_table_computed_once(monkeypatch):
     params = small().model_copy(
-        update={"bases": [Base(base_name=name, arrival_rate=rate) for name, rate in [("a", 0.5), ("b", 0.3), ("c", 0.5)]]}
+        update={"bases": [Base(base_name=name, demand_rate=rate) for name, rate in [("a", 0.5), ("b", 0.3), ("c", 0.5)]]}
     )
     depot = depot_table(params).loc[2]
     computed = []
@@ -624,8 +624,8 @@ def test_the_bounds_work_counts_with_hold_for_every_base_at_every_depot_stock(to
     for rate in (0.01, 0.8, 30.0, 400.0):
         params = small(cost_cap=3000.0).model_copy(
             update={
-                "bases": [Base(base_name="a", arrival_rate=rate), Base(base_name="b", arrival_rate=rate / 4)],
-                "transport_time_depot_to_base": to_base,
+                "bases": [Base(base_name="a", demand_rate=rate), Base(base_name="b", demand_rate=rate / 4)],
+                "transit_time_depot_to_base": to_base,
             }
         )
         depot, bounds = depot_table(params), compute.base_pipeline_bounds(params)
@@ -634,7 +634,7 @@ def test_the_bounds_work_counts_with_hold_for_every_base_at_every_depot_stock(to
                 break
             moments = pipeline_moments(params, *depot.loc[depot_stock, ["expected_backorders", "backorder_variance"]])
             for base in params.bases:
-                least, largest, ratio = bounds[base.arrival_rate]
+                least, largest, ratio = bounds[base.demand_rate]
                 assert least * (1 - 1e-12) <= moments.loc[base.base_name, "mean"] <= largest * (1 + 1e-12)
                 assert 1 + moments.loc[base.base_name, "excess"] <= ratio
 
@@ -698,8 +698,8 @@ def test_max_total_stock_of_a_huge_cost_cap_is_computed_at_once():
     assert abs(table_rows(params) - 1e30) <= 2
 
 
-def test_with_no_transport_time_from_the_depot_a_base_holds_only_depot_backorders():
-    params = small(cost_cap=12.0).model_copy(update={"transport_time_depot_to_base": 0.0})
+def test_with_no_transit_time_from_the_depot_a_base_holds_only_depot_backorders():
+    params = small(cost_cap=12.0).model_copy(update={"transit_time_depot_to_base": 0.0})
 
     table = analytic_efficient_curve(params)
 
@@ -711,7 +711,7 @@ def test_with_no_transport_time_from_the_depot_a_base_holds_only_depot_backorder
 
 
 def test_a_base_pipeline_with_no_depot_backorders_is_empty():
-    params = small().model_copy(update={"transport_time_depot_to_base": 0.0})
+    params = small().model_copy(update={"transit_time_depot_to_base": 0.0})
 
     tables = base_tables(params, 3, 0.0, 0.0)
 
@@ -721,7 +721,7 @@ def test_a_base_pipeline_with_no_depot_backorders_is_empty():
 
 
 def test_postcheck_records_pipelines_below_the_smallest_double_and_flags_those_the_decimals_lost():
-    params = small().model_copy(update={"transport_time_depot_to_base": 0.0})
+    params = small().model_copy(update={"transit_time_depot_to_base": 0.0})
     table = analytic_efficient_curve(params)
     table.loc[6, "depot_expected_backorders"] = 0.0
 
@@ -740,10 +740,10 @@ def test_a_depot_stock_far_past_its_pipeline_leaves_no_warning():
     # the depot's backorders fall below the smallest double; with numpy's warnings as errors
     params = small(cost_cap=170.0).model_copy(
         update={
-            "bases": [Base(base_name="a", arrival_rate=0.1), Base(base_name="b", arrival_rate=0.05)],
-            "mean_repair_time": 1.0,
-            "transport_time_base_to_depot": 0.0,
-            "transport_time_depot_to_base": 0.0,
+            "bases": [Base(base_name="a", demand_rate=0.1), Base(base_name="b", demand_rate=0.05)],
+            "repair_turnaround_time": 1.0,
+            "transit_time_base_to_depot": 0.0,
+            "transit_time_depot_to_base": 0.0,
         }
     )
 
@@ -759,10 +759,10 @@ def test_a_small_pipeline_keeps_its_relative_precision_where_the_ratio_is_next_t
     # V - 1 recovered from V = variance / mean had lost its digits: 2e-10 of the last row
     params = small(cost_cap=13.0).model_copy(
         update={
-            "bases": [Base(base_name=f"b{i}", arrival_rate=rate) for i, rate in enumerate([0.336, 0.0151, 0.0764])],
-            "mean_repair_time": 0.2587,
-            "transport_time_base_to_depot": 0.0,
-            "transport_time_depot_to_base": 6.2e-6,
+            "bases": [Base(base_name=f"b{i}", demand_rate=rate) for i, rate in enumerate([0.336, 0.0151, 0.0764])],
+            "repair_turnaround_time": 0.2587,
+            "transit_time_base_to_depot": 0.0,
+            "transit_time_depot_to_base": 6.2e-6,
         }
     )
 
@@ -776,10 +776,10 @@ def test_raised_precision_agrees_with_doubles_at_a_deep_depot_stock():
     # V - 1 falls to about 1e-60 there, where 1 + (V - 1) holds none of it
     params = small(cost_cap=50.0).model_copy(
         update={
-            "bases": [Base(base_name="a", arrival_rate=1.0)],
-            "mean_repair_time": 1.0,
-            "transport_time_base_to_depot": 0.0,
-            "transport_time_depot_to_base": 2.0,
+            "bases": [Base(base_name="a", demand_rate=1.0)],
+            "repair_turnaround_time": 1.0,
+            "transit_time_base_to_depot": 0.0,
+            "transit_time_depot_to_base": 2.0,
         }
     )
 
@@ -792,7 +792,7 @@ def test_raised_precision_agrees_with_doubles_at_a_deep_depot_stock():
 
 def test_rates_whose_sum_is_beyond_a_double_are_refused_by_name_and_never_run():
     params = small(cost_cap=4.0).model_copy(
-        update={"bases": [Base(base_name=name, arrival_rate=1.7e308) for name in ("a", "b")], "mean_repair_time": 1e-300}
+        update={"bases": [Base(base_name=name, demand_rate=1.7e308) for name in ("a", "b")], "repair_turnaround_time": 1e-300}
     )
 
     assert table_rows(params) == 5 and work(params) == math.inf
@@ -801,27 +801,27 @@ def test_rates_whose_sum_is_beyond_a_double_are_refused_by_name_and_never_run():
     # one base's own mean still finite
     rates = [1.7e308, 8.5e307, 5.67e307]
     mixed = small(cost_cap=4.0).model_copy(
-        update={"bases": [Base(base_name=f"b{i}", arrival_rate=rate) for i, rate in enumerate(rates)], "number_of_systems": 5}
+        update={"bases": [Base(base_name=f"b{i}", demand_rate=rate) for i, rate in enumerate(rates)], "number_of_systems": 5}
     )
     assert work(mixed) == math.inf
 
 
 def test_work_of_a_few_spares_far_below_a_large_pipeline_is_the_tables_rows():
     # no row reads the right tail there: counted, it was 200 to 10,000 times the run
-    params = small(cost_cap=3.0).model_copy(update={"bases": [Base(base_name="a", arrival_rate=1.0)], "number_of_systems": 10})
+    params = small(cost_cap=3.0).model_copy(update={"bases": [Base(base_name="a", demand_rate=1.0)], "number_of_systems": 10})
 
-    assert work(params.model_copy(update={"mean_repair_time": 1e8})) < 1.5 * work(params)
+    assert work(params.model_copy(update={"repair_turnaround_time": 1e8})) < 1.5 * work(params)
 
 
 def raw(**settings) -> DepotMultiBaseSingleLRURawInput:
     return DepotMultiBaseSingleLRURawInput(
-        items=[ItemRawInput(item_name="pump", unit_price=100.0, mean_repair_time=240.0, mean_repair_time_unit="hour")],
+        items=[ItemRawInput(item_name="pump", unit_price=100.0, repair_turnaround_time=240.0, repair_turnaround_time_unit="hour")],
         bases=[
-            BaseRawInput(base_name="north", arrival_rate=7.0, arrival_rate_time_unit="week"),
+            BaseRawInput(base_name="north", demand_rate=7.0, demand_rate_time_unit="week"),
             BaseRawInput(base_name="south", number_of_systems=10, operating_hours_per_system=6.0, mtbr_hours=120.0),
         ],
-        **{"transport_time_base_to_depot": 1.0, "transport_time_depot_to_base": 36.0}
-        | {"transport_time_depot_to_base_unit": "hour"}
+        **{"transit_time_base_to_depot": 1.0, "transit_time_depot_to_base": 36.0}
+        | {"transit_time_depot_to_base_unit": "hour"}
         | settings,
     )
 
@@ -829,12 +829,12 @@ def raw(**settings) -> DepotMultiBaseSingleLRURawInput:
 def test_resolve_converts_every_time_to_days_and_derives_the_defaults():
     params = resolve(raw())
 
-    assert [base.arrival_rate for base in params.bases] == pytest.approx([1.0, 0.5])
-    assert params.mean_repair_time == pytest.approx(10.0)
-    assert params.transport_time_base_to_depot == 1.0
-    assert params.transport_time_depot_to_base == pytest.approx(1.5)
+    assert [base.demand_rate for base in params.bases] == pytest.approx([1.0, 0.5])
+    assert params.repair_turnaround_time == pytest.approx(10.0)
+    assert params.transit_time_base_to_depot == 1.0
+    assert params.transit_time_depot_to_base == pytest.approx(1.5)
     assert params.approximation == "vari-metric"
-    # 1.5 units a day over 12.5 days of transport and repair
+    # 1.5 units a day over 12.5 days of transit and repair
     assert params.cost_cap == pytest.approx(100.0 * math.ceil(18.75 + 10 * math.sqrt(18.75) + 10))
     # north gives no fleet size
     assert params.number_of_systems is None
@@ -860,9 +860,9 @@ def test_base_names_must_differ_and_not_be_the_depots(names, kind):
     with pytest.raises(ValidationError) as caught:
         DepotMultiBaseSingleLRURawInput(
             items=raw().items,
-            bases=[BaseRawInput(base_name=name, arrival_rate=1.0) for name in names],
-            transport_time_base_to_depot=1.0,
-            transport_time_depot_to_base=1.0,
+            bases=[BaseRawInput(base_name=name, demand_rate=1.0) for name in names],
+            transit_time_base_to_depot=1.0,
+            transit_time_depot_to_base=1.0,
         )
 
     assert [error["type"] for error in caught.value.errors()] == [kind]
@@ -878,7 +878,7 @@ def test_a_base_rate_that_rounds_to_zero_is_refused_at_the_base():
         resolve(given)
 
     (error,) = caught.value.errors()
-    assert error["loc"] == ("bases", 1, "arrival_rate")
+    assert error["loc"] == ("bases", 1, "demand_rate")
 
 
 def test_the_items_sheet_holds_exactly_one_item():
@@ -901,7 +901,7 @@ LEAST = {"depot": 2, "a": 3, "c": 1}
 
 def three_bases(approximation: str = "vari-metric", **update) -> DepotMultiBaseSingleLRUInput:
     params = small(approximation, cost_cap=5.0)
-    return params.model_copy(update={"unit_price": 2.0, "cost_cap": 10.0, "bases": [*params.bases, Base(base_name="c", arrival_rate=0.5)]} | update)
+    return params.model_copy(update={"unit_price": 2.0, "cost_cap": 10.0, "bases": [*params.bases, Base(base_name="c", demand_rate=0.5)]} | update)
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
@@ -1003,7 +1003,7 @@ def counted(monkeypatch, name: str) -> list[int]:
     return calls
 
 
-KINDS = ["metric", "vari-metric", "no transport", "far below the mean", "least stocks", "from the means", "a few spares"]
+KINDS = ["metric", "vari-metric", "no transit", "far below the mean", "least stocks", "from the means", "a few spares"]
 
 
 def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUInput, dict[str, int] | None]:
@@ -1016,10 +1016,10 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiBaseSingleLRUI
     params = DepotMultiBaseSingleLRUInput(
         item_name="pump",
         unit_price=rng.choice([0.1, 7.0, 8500.0]),
-        mean_repair_time=rng.uniform(0.5, 10),
-        transport_time_base_to_depot=rng.choice([0.0, 2.0]),
-        transport_time_depot_to_base=0.0 if kind == "no transport" else rng.choice([0.01, 1.0, rng.uniform(0.1, 8)]),
-        bases=[Base(base_name=f"b{j}", arrival_rate=rate) for j, rate in enumerate(rates)],
+        repair_turnaround_time=rng.uniform(0.5, 10),
+        transit_time_base_to_depot=rng.choice([0.0, 2.0]),
+        transit_time_depot_to_base=0.0 if kind == "no transit" else rng.choice([0.01, 1.0, rng.uniform(0.1, 8)]),
+        bases=[Base(base_name=f"b{j}", demand_rate=rate) for j, rate in enumerate(rates)],
         cost_cap=1.0,
         approximation=kind if kind == "metric" else "vari-metric",
         start_at_pipeline_mean=kind == "from the means",
@@ -1044,16 +1044,16 @@ def test_the_depot_stocks_left_out_change_nothing(monkeypatch, kind):
 
         pd.testing.assert_frame_equal(table, every_curves_table(params, least), check_exact=True)
         left_out += curves[0] - made
-    # with no transport time from the depot the most stock there is the best, up to the last spare
+    # with no transit time from the depot the most stock there is the best, up to the last spare
     if kind != "a few spares":
-        assert (left_out > 0) == (kind not in ("no transport", "far below the mean"))
+        assert (left_out > 0) == (kind not in ("no transit", "far below the mean"))
 
 
 def test_the_loop_over_depot_stocks_stops_early_on_the_example_and_never_far_below_the_mean(monkeypatch):
     example = resolve(EXAMPLE).model_copy(update={"number_of_systems": None})
     short = example.model_copy(
         update={
-            "bases": [base.model_copy(update={"arrival_rate": 100 * base.arrival_rate}) for base in example.bases],
+            "bases": [base.model_copy(update={"demand_rate": 100 * base.demand_rate}) for base in example.bases],
             "cost_cap": 40 * example.unit_price,
         }
     )
@@ -1111,7 +1111,7 @@ def test_plots_return_figures():
 @pytest.mark.parametrize("approximation", ["vari-metric", "metric"])
 def test_from_the_pipelines_means_the_curve_is_the_best_split_with_no_less_anywhere(approximation, raised_precision):
     # 3.2 units on their way to the depot or in repair, 2 and 1.2 on their way to the bases
-    params = small(approximation, cost_cap=11.0).model_copy(update={"transport_time_depot_to_base": 4.0})
+    params = small(approximation, cost_cap=11.0).model_copy(update={"transit_time_depot_to_base": 4.0})
     ebo = {
         (depot, base.base_name, s): direct_base_ebo(params, depot, base, s)
         for depot in range(3, 9)

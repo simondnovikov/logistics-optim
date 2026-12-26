@@ -1,6 +1,10 @@
+import re
+from typing import get_args
+
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import BaseModel
 from raw_examples import RAW_EXAMPLES
 
 from logistics_optim.eligibility import check_eligibility, read_frames
@@ -9,6 +13,7 @@ from logistics_optim.registry import get_model, list_models
 from logistics_optim.tabular import (
     RETIRED_COLUMNS,
     RETIRED_SHEETS,
+    RETIRED_WITH_SRUS,
     TabularInputError,
 )
 
@@ -78,17 +83,17 @@ def test_filled_template_converts_with_spreadsheet_quirks():
     template = MODEL_2.template_frames()
     rows = [
         # whole numbers arrive as floats, blanks as NaN or empty strings
-        {"item_name": "pump", "arrival_rate": 2.0, "mean_repair_time": 10.0, "unit_price": 8500.0},
+        {"item_name": "pump", "demand_rate": 2.0, "repair_turnaround_time": 10.0, "unit_price": 8500.0},
         {},
         {
             "item_name": "module",
             "operating_hours_per_system": 6.0,
             "mtbr_hours": 240.0,
             "number_of_systems": np.float64(40.0),
-            "mean_repair_time": 120.0,
-            "mean_repair_time_unit": "hour",
+            "repair_turnaround_time": 120.0,
+            "repair_turnaround_time_unit": "hour",
             "unit_price": 3000.0,
-            "arrival_rate_time_unit": "  ",
+            "demand_rate_time_unit": "  ",
         },
     ]
     items = pd.DataFrame(rows, columns=template["items"].columns)
@@ -96,20 +101,20 @@ def test_filled_template_converts_with_spreadsheet_quirks():
     raw = MODEL_2.from_frames({"items": items, "notes": pd.DataFrame({"anything": [1]})})
 
     assert [item.item_name for item in raw.items] == ["pump", "module"]
-    assert raw.items[0].arrival_rate_time_unit == "day"
+    assert raw.items[0].demand_rate_time_unit == "day"
     assert raw.items[1].number_of_systems == 40
-    assert raw.items[1].arrival_rate_time_unit == "day"
+    assert raw.items[1].demand_rate_time_unit == "day"
     assert raw.cost_cap is None and raw.number_of_systems is None
 
 
 def test_field_errors_name_sheet_row_and_column():
     frames = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])
     frames["items"].loc[1, "unit_price"] = -5.0
-    frames["items"].loc[2, "mean_repair_time_unit"] = "fortnight"
+    frames["items"].loc[2, "repair_turnaround_time_unit"] = "fortnight"
     frames["settings"].loc[0, "cost_cap"] = 0.0
     assert problems(MODEL_2, frames) == [
         ("items", 1, "unit_price"),
-        ("items", 2, "mean_repair_time_unit"),
+        ("items", 2, "repair_turnaround_time_unit"),
         ("settings", 0, "cost_cap"),
     ]
 
@@ -126,11 +131,11 @@ def test_input_path_errors_name_the_row_and_keep_its_position_past_blank_rows():
     (problem,) = error.value.problems
     assert (problem.sheet, problem.row, problem.column) == ("items", 2, None)
     assert problem.message == (
-        "give arrival_rate, or operating_hours_per_system + mtbr_hours + number_of_systems, "
+        "give demand_rate, or operating_hours_per_system + mtbr_hours + number_of_systems, "
         "or mtbr_calendar_time + number_of_systems, "
         "or operating_hours_per_system + removals_per_1000_hours + number_of_systems"
     )
-    assert str(problem).startswith("items, row 3: give arrival_rate")
+    assert str(problem).startswith("items, row 3: give demand_rate")
 
 
 def test_wrong_row_count_is_reported_instead_of_validating():
@@ -179,7 +184,7 @@ def test_item_name_typed_as_a_number_is_read_as_text(cell, name):
 
 
 @pytest.mark.parametrize("cell", [float("inf"), "Infinity", "inf", "-inf", "nan"])
-@pytest.mark.parametrize("column", ["arrival_rate", "unit_price", "mean_repair_time"])
+@pytest.mark.parametrize("column", ["demand_rate", "unit_price", "repair_turnaround_time"])
 def test_non_finite_numbers_are_rejected(cell, column):
     frame = MODEL_2.to_frames(RAW_EXAMPLES["single_base_multi_lru"])["items"].astype({column: object})
     frame.loc[2, column] = cell
@@ -272,14 +277,14 @@ def test_non_finite_number_is_rejected_on_the_single_row_sheet():
 
 
 PATH_VALUES = {
-    "arrival_rate": 2.0,
+    "demand_rate": 2.0,
     "operating_hours_per_system": 6.0,
     "mtbr_hours": 120.0,
     "number_of_systems": 40,
     "mtbr_calendar_time": 20.0,
     "removals_per_1000_hours": 8.0,
 }
-ARRIVAL_PATHS = SingleBaseSingleLRURawInput.INPUT_PATHS["arrival_rate"].values()
+DEMAND_RATE_PATHS = SingleBaseSingleLRURawInput.INPUT_PATHS["demand_rate"].values()
 
 
 @pytest.mark.parametrize(
@@ -288,9 +293,9 @@ ARRIVAL_PATHS = SingleBaseSingleLRURawInput.INPUT_PATHS["arrival_rate"].values()
     ids=lambda given: "+".join(given) or "nothing",
 )
 def test_every_alternative_missing_inputs_offers_is_accepted_once_added(given):
-    row = {"mean_repair_time": 10.0, "unit_price": 8500.0} | {c: PATH_VALUES[c] for c in given}
+    row = {"repair_turnaround_time": 10.0, "unit_price": 8500.0} | {c: PATH_VALUES[c] for c in given}
     frames = {"items": pd.DataFrame([row])}
-    complete = [path for path in ARRIVAL_PATHS if set(path) <= set(given)]
+    complete = [path for path in DEMAND_RATE_PATHS if set(path) <= set(given)]
 
     missing = MODEL_1.missing_inputs(frames)
 
@@ -311,13 +316,13 @@ def test_every_alternative_missing_inputs_offers_is_accepted_once_added(given):
 
 
 def test_a_column_completing_two_paths_is_offered_once():
-    row = {"mean_repair_time": 10.0, "unit_price": 8500.0, "mtbr_hours": 120.0, "removals_per_1000_hours": 8.0}
+    row = {"repair_turnaround_time": 10.0, "unit_price": 8500.0, "mtbr_hours": 120.0, "removals_per_1000_hours": 8.0}
     frames = {"items": pd.DataFrame([row | {"number_of_systems": 40}])}
 
     (missing,) = MODEL_1.missing_inputs(frames)
 
     # the operating hours complete the derived and the removal-rate path at once
-    assert missing.alternatives == (("arrival_rate",), ("operating_hours_per_system",), ("mtbr_calendar_time",))
+    assert missing.alternatives == (("demand_rate",), ("operating_hours_per_system",), ("mtbr_calendar_time",))
 
 
 @pytest.mark.parametrize("spec", list_models(), ids=lambda spec: spec.name)
@@ -342,19 +347,59 @@ def test_column_docs_cover_every_template_column(spec):
             continue
         if spec.name == "depot_single_base_multi_lru_flying_program":
             assert path_of == {
-                "mtbr_hours": "failures_per_operating_hour: mtbr",
-                "removals_per_1000_hours": "failures_per_operating_hour: removal_rate",
+                "mtbr_hours": "removals_per_operating_hour: mtbr",
+                "removals_per_1000_hours": "removals_per_operating_hour: removal_rate",
             }
             continue
         assert set(path_of) == set(PATH_VALUES)
-        assert path_of["number_of_systems"] == "arrival_rate: derived, calendar, removal_rate"
-        assert path_of["operating_hours_per_system"] == "arrival_rate: derived, removal_rate"
-        assert path_of["mtbr_hours"] == "arrival_rate: derived"
+        assert path_of["number_of_systems"] == "demand_rate: derived, calendar, removal_rate"
+        assert path_of["operating_hours_per_system"] == "demand_rate: derived, removal_rate"
+        assert path_of["mtbr_hours"] == "demand_rate: derived"
 
 
-# every sheet and column that version 0.31.0 renamed, as a model's workbook had it: (sheet, old,
-# new)
+DEMAND_FIGURES = [
+    "demand_rate",
+    "demand_rate_per_system",
+    "mtbr_hours",
+    "mtbr_calendar_time",
+    "removals_per_1000_hours",
+    "removals_per_operating_hour",
+]
+
+
+def descriptions(model: type[BaseModel]) -> dict[str, str]:
+    """Every field's description, by class and field, those of the rows in its lists too."""
+    found = {}
+    for name, field in model.model_fields.items():
+        for row in get_args(field.annotation):
+            if isinstance(row, type) and issubclass(row, BaseModel):
+                found |= descriptions(row)
+        if field.description:
+            found[f"{model.__name__}.{name}"] = field.description
+    return found
+
+
+@pytest.mark.parametrize("spec", list_models(), ids=lambda spec: spec.name)
+def test_descriptions_say_removal_and_demand_and_what_a_demand_figure_counts(spec):
+    documented = spec.tabular.column_docs().set_index(["sheet", "column"])["description"]
+    raw, final = descriptions(spec.raw_input), descriptions(spec.final_input)
+    assert set(documented) == set(raw.values()) and final
+    for where, text in (raw | final).items():
+        # the warning about another figure, and a source's own symbol
+        plain = text.replace("mean time between failures (MTBF)", "").replace("(NRTS in the source)", "")
+        assert not re.search("defect|fail|arrival rate|transport|repair shop|NRTS", plain, re.IGNORECASE), where
+        field = where.split(".")[1]
+        if field in DEMAND_FIGURES:
+            assert "every removal that sends a unit to the workshop counts, scheduled ones included" in text.lower(), where
+        if field in ("mtbr_hours", "mtbr_calendar_time"):
+            assert text.startswith("Mean time between removals (MTBR)"), where
+            assert "A mean time between failures (MTBF) is another figure" in text, where
+
+
+# every column that versions 0.31.0 and 0.32.0 renamed: (sheet, old, new), a renamed sheet under its new
+# name
 RENAMED = [
+    # version 0.31.0
     ("items", "unit_cost", "unit_price"),
     ("items", "utilization_per_system", "operating_hours_per_system"),
     ("items", "utilization_time_unit", "operating_hours_time_unit"),
@@ -373,10 +418,41 @@ RENAMED = [
     ("applications", "subtype_name", "product_variant_name"),
     ("applications", "qpa", "quantity_per_system"),
     ("operating_program", "flying_hours_per_day", "operating_hours_per_day"),
+    # version 0.32.0; an LRU's repair time has another name in the models with SRUs
+    ("items", "mean_repair_time", "repair_turnaround_time"),
+    ("items", "mean_repair_time_unit", "repair_turnaround_time_unit"),
+    ("items", "mean_repair_time", "repair_turnaround_time_sru_in_stock"),
+    ("items", "mean_repair_time_unit", "repair_turnaround_time_sru_in_stock_unit"),
+    ("srus", "mean_repair_time", "repair_turnaround_time"),
+    ("srus", "mean_repair_time_unit", "repair_turnaround_time_unit"),
+    ("items", "base_repair_time", "base_repair_turnaround_time"),
+    ("items", "base_repair_time_unit", "base_repair_turnaround_time_unit"),
+    ("items", "depot_repair_time", "depot_repair_and_transit_time"),
+    ("items", "depot_repair_time_unit", "depot_repair_and_transit_time_unit"),
+    ("items", "order_and_ship_time", "order_and_shipping_time"),
+    ("items", "order_and_ship_time_unit", "order_and_shipping_time_unit"),
+    ("settings", "transport_time_base_to_depot", "transit_time_base_to_depot"),
+    ("settings", "transport_time_base_to_depot_unit", "transit_time_base_to_depot_unit"),
+    ("settings", "transport_time_depot_to_base", "transit_time_depot_to_base"),
+    ("settings", "transport_time_depot_to_base_unit", "transit_time_depot_to_base_unit"),
+    ("settings", "lateral_supply_time", "lateral_transit_time"),
+    ("settings", "lateral_supply_time_unit", "lateral_transit_time_unit"),
+    ("items", "arrival_rate", "demand_rate"),
+    ("items", "arrival_rate_time_unit", "demand_rate_time_unit"),
+    ("bases", "arrival_rate", "demand_rate"),
+    ("bases", "arrival_rate_time_unit", "demand_rate_time_unit"),
+    ("srus", "arrival_rate", "demand_rate"),
+    ("srus", "arrival_rate_time_unit", "demand_rate_time_unit"),
+    ("demand_rates", "arrival_rate", "demand_rate"),
+    ("demand_rates", "arrival_rate_time_unit", "demand_rate_time_unit"),
+    ("srus", "share_of_lru_failures", "share_of_lru_removals"),
+    ("items", "nrts_share", "depot_repair_share"),
 ]
 RENAMED_SHEETS = [
     ("single_base_multi_lru_aircraft_availability", "subtypes", "product_variants"),
     ("depot_single_base_multi_lru_flying_program", "flying_program", "operating_program"),
+    ("depot_multi_base_multi_lru", "arrivals", "demand_rates"),
+    ("depot_multi_base_multi_lru_multi_sru", "arrivals", "demand_rates"),
 ]
 # each with every model that reads the new name on that sheet
 RETIRED_ON = [
@@ -411,8 +487,22 @@ def test_the_retired_names_are_those_renamed_and_every_one_has_a_model():
     assert {(sheet, old) for _, sheet, old, _ in RETIRED_ON} == {(sheet, old) for sheet, old, _ in RENAMED}
     old_sheet = {new: old for _, old, new in RENAMED_SHEETS}
     assert RETIRED_SHEETS == {old: new for _, old, new in RENAMED_SHEETS}
-    assert {(sheet, old, new) for sheet, columns in RETIRED_COLUMNS.items() for old, new in columns.items()} == {
-        (name, old, new) for sheet, old, new in RENAMED for name in (sheet, old_sheet.get(sheet, sheet))
+    recorded = {(sheet, old, new) for sheet, columns in RETIRED_COLUMNS.items() for old, new in columns.items()}
+    recorded |= {("items", old, new) for old, new in RETIRED_WITH_SRUS.items()}
+    assert recorded == {(name, old, new) for sheet, old, new in RENAMED for name in (sheet, old_sheet.get(sheet, sheet))}
+
+
+def test_every_model_with_a_repair_time_on_its_items_is_told_its_own_name_for_it():
+    told = {name: new for name, sheet, old, new in RETIRED_ON if (sheet, old) == ("items", "mean_repair_time")}
+    with_srus = {
+        "single_base_single_lru_multi_sru",
+        "depot_multi_base_single_lru_multi_sru",
+        "depot_multi_base_multi_lru_multi_sru",
+    }
+    assert told == {
+        spec.name: "repair_turnaround_time_sru_in_stock" if spec.name in with_srus else "repair_turnaround_time"
+        for spec in list_models()
+        if spec.name not in READ_NEITHER_REPAIR_TIME
     }
 
 
@@ -431,6 +521,27 @@ def test_a_retired_column_is_refused_with_its_new_name(name, sheet, old, new, wr
     assert retired.message == f"unknown column: {old} is now named {new}"
     (result,) = [r for r in check_eligibility(frames) if r.model.name == name]
     assert not result.can_run and retired in result.problems
+
+
+READ_NEITHER_REPAIR_TIME = ["finite_fleet_repair_channels", "depot_single_base_multi_lru_flying_program"]
+
+
+@pytest.mark.parametrize("unit", ["", "_unit"])
+@pytest.mark.parametrize("name", READ_NEITHER_REPAIR_TIME)
+def test_a_model_that_reads_neither_new_repair_time_is_told_both(name, unit):
+    frames = filled_frames(name)
+    old = f"mean_repair_time{unit}"
+    frames["items"][old] = "day" if unit else 10.0
+
+    (problem,) = read_both_ways(name, frames)
+
+    assert (problem.sheet, problem.column, problem.kind) == ("items", old, "unknown_column")
+    assert problem.message == (
+        f"unknown column: {old} is now named repair_turnaround_time{unit}, "
+        f"or repair_turnaround_time_sru_in_stock{unit} for an LRU with SRUs"
+    )
+    (result,) = [r for r in check_eligibility(frames) if r.model.name == name]
+    assert not result.can_run and result.problems == (problem,)
 
 
 def test_a_column_that_never_was_one_is_given_no_new_name():
@@ -464,7 +575,22 @@ def test_a_retired_sheet_is_refused_with_its_retired_columns(name, old, new, wri
     assert both == (len(problems) == len(expected))
     for result in check_eligibility(frames):
         named = [p for p in result.problems if p.sheet == old]
-        assert named == ([p for p in problems if p.sheet == old] if result.model.name == name else [])
+        reads_it = new in result.model.tabular.template_frames()
+        assert named == ([p for p in problems if p.sheet == old] if reads_it else [])
+
+
+@pytest.mark.parametrize("name", ["depot_multi_base_multi_lru", "depot_multi_base_multi_lru_multi_sru"])
+def test_the_retired_sheet_of_demand_rates_is_refused_though_no_lru_needs_it(name):
+    frames = filled_frames(name)
+    frames["items"]["mtbr_hours"] = 100.0
+    retired = frames.pop("demand_rates")
+    assert get_model(name).tabular.from_frames(frames)
+    frames["arrivals"] = retired
+
+    (problem,) = read_both_ways(name, frames)
+
+    assert str(problem) == "arrivals: unknown sheet: arrivals is now named demand_rates"
+    assert problem.kind == "retired_sheet"
 
 
 @pytest.mark.parametrize(("name", "old", "new"), RENAMED_SHEETS)

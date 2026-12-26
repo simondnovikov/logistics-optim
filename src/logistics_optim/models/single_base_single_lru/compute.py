@@ -66,24 +66,24 @@ def log_probabilities(lam_t: Any, s_max: int) -> Any:
 
 
 def check_finite_product(name: str, lam_t: float) -> None:
-    """`ValueError`, naming the item, if its arrival_rate * mean_repair_time is not a finite double."""
+    """`ValueError`, naming the item, if its demand_rate * repair_turnaround_time is not a finite double."""
     if not math.isfinite(lam_t):
-        raise ValueError(f"{name}: arrival_rate * mean_repair_time = {lam_t!r} is not a finite number")
+        raise ValueError(f"{name}: demand_rate * repair_turnaround_time = {lam_t!r} is not a finite number")
 
 
 def check_computable(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) -> None:
     """`ValueError` if no table can be computed for this input: a product
-    arrival_rate * mean_repair_time that is not a finite double, or, with
+    demand_rate * repair_turnaround_time that is not a finite double, or, with
     `raised_precision`, one above `DECIMALS_RESOLVE_UP_TO`, where
     `DECIMAL_DIGITS`-digit arithmetic no longer resolves the recursions'
     subtractions. In doubles every row is summed from the definitions, so
     any finite product is computed."""
-    lam_t = params.arrival_rate * params.mean_repair_time
+    lam_t = params.demand_rate * params.repair_turnaround_time
     check_finite_product(params.item_name, lam_t)
     if raised_precision and lam_t > DECIMALS_RESOLVE_UP_TO:
         raise ValueError(
             # every digit a double has, so that a product just above the limit does not print as it
-            f"{params.item_name}: arrival_rate * mean_repair_time = {lam_t!r} is above "
+            f"{params.item_name}: demand_rate * repair_turnaround_time = {lam_t!r} is above "
             f"{DECIMALS_RESOLVE_UP_TO:g}, where {DECIMAL_DIGITS}-digit arithmetic cannot subtract a backorder "
             "probability of 1 from expected backorders of that size; compute it without raised precision"
         )
@@ -96,7 +96,7 @@ def _start(params: SingleBaseSingleLRUInput) -> PipelineStart:
             ItemStart(
                 name,
                 on=params.start_at_pipeline_mean,
-                means={name: params.arrival_rate * params.mean_repair_time},
+                means={name: params.demand_rate * params.repair_turnaround_time},
                 unit_prices={name: params.unit_price},
                 max_stock_level=params.max_stock_level,
             )
@@ -142,7 +142,7 @@ def _precision_checks(
     params: SingleBaseSingleLRUInput, *, raised_precision: bool, decimal_values: bool
 ) -> list[Check]:
     kept = "kept in it." if decimal_values else "rounded to doubles."
-    lam_t = params.arrival_rate * params.mean_repair_time
+    lam_t = params.demand_rate * params.repair_turnaround_time
     if raised_precision:
         return [
             Check(
@@ -157,7 +157,7 @@ def _precision_checks(
         Check(
             "precompute",
             params.item_name,
-            f"arrival_rate * mean_repair_time is {lam_t:g}; every row's backorder probability, expected backorders "
+            f"demand_rate * repair_turnaround_time is {lam_t:g}; every row's backorder probability, expected backorders "
             "and variance are computed from their definitions, which double precision resolves at any product.",
             "The table is computed in double precision.",
             "info",
@@ -182,7 +182,7 @@ def postcheck(
         findings += availability_findings(table, params.number_of_systems)
     if not findings:
         return [in_range_check(table, params.item_name)]
-    lam_t = params.arrival_rate * params.mean_repair_time
+    lam_t = params.demand_rate * params.repair_turnaround_time
     beyond = f"read entries beyond stock level {default_max_stock_level(lam_t)} as zero"
     if not _start(params).on:
         beyond += ", or lower max_stock_level"
@@ -276,7 +276,7 @@ def work(params: SingleBaseSingleLRUInput, *, raised_precision: bool = False) ->
     start = as_work(first_stock_level(params))
     rows = as_work(params.max_stock_level + 1)
     fleet = params.number_of_systems
-    lam_t = params.arrival_rate * params.mean_repair_time
+    lam_t = params.demand_rate * params.repair_turnaround_time
     table = table_work(rows, lam_t, in_decimal=in_decimal, first=start)
     if not fleet or table == math.inf:
         return finite_or_inf(table)
@@ -349,7 +349,7 @@ def backorder_columns(
     """`backorder_table`'s computation: its columns as arrays, of `Decimal`s
     with `decimal_values`."""
     check_computable(params, raised_precision=raised_precision)
-    lam_t = params.arrival_rate * params.mean_repair_time
+    lam_t = params.demand_rate * params.repair_turnaround_time
     fleet = params.number_of_systems
     first, s_max = first_stock_level(params), params.max_stock_level
 
@@ -382,7 +382,7 @@ def pipeline_key(params: SingleBaseSingleLRUInput) -> tuple:
     """What a backorder table's numbers depend on: two inputs with the same
     key have the same table but for `item`, `unit_price` and
     `cumulative_cost` (`backorder_tables`)."""
-    mean = params.arrival_rate * params.mean_repair_time
+    mean = params.demand_rate * params.repair_turnaround_time
     return (mean, first_stock_level(params), params.max_stock_level, params.number_of_systems)
 
 

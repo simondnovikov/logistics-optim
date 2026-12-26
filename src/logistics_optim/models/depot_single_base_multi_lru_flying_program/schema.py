@@ -9,8 +9,23 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ...names import check_unique
 from ...pipeline_start import START_DESCRIPTION
 from ..depot_multi_base_single_lru.schema import DEPOT
+from ..single_base_single_lru.schema import REMOVALS_COUNTED
 
 Approximation = Literal["vari-metric", "metric"]
+
+# the three resupply times
+BASE_TURNAROUND_DESCRIPTION = (
+    "Time from the removal of a unit that the base repairs to its return to the base's shelf. Every wait in between is in "
+    "it: the model adds none."
+)
+ORDER_AND_SHIPPING_DESCRIPTION = (
+    "Time from the base's order, placed when a unit is removed, to the arrival of a unit that the depot has in stock. "
+    "Leave out the wait while the depot has none: the model adds it."
+)
+DEPOT_REPAIR_AND_TRANSIT_DESCRIPTION = (
+    "Time from the removal of a unit that the depot repairs to the depot's shelf, its way to the depot included. The way "
+    "back is order_and_shipping_time, and the model adds the base's wait while the depot has none."
+)
 
 
 class LRUItem(BaseModel):
@@ -20,19 +35,19 @@ class LRUItem(BaseModel):
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
     unit_price: float = Field(gt=0, description="Price of one spare, the same at the depot and the base.")
-    failures_per_operating_hour: float = Field(
+    removals_per_operating_hour: float = Field(
         gt=0,
-        description="Expected failures of one installed unit (not of one system) per operating hour (FF); a "
-        "system's are quantity_per_system times as many.",
+        description="Expected removals of one installed unit (not of one system) per operating hour (FF); a "
+        f"system's are quantity_per_system times as many. {REMOVALS_COUNTED}",
     )
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
-    nrts_share: float = Field(
-        ge=0, le=1, description="Share of failures not reparable at the base, sent to the depot (NRTS)."
+    depot_repair_share: float = Field(
+        ge=0, le=1, description="Share of removed units that the base cannot repair and sends to the depot (NRTS in the source)."
     )
-    base_repair_time: int = Field(ge=0, description="Base repair time in days (BRT).")
-    order_and_ship_time: int = Field(ge=0, description="Order and ship time from the depot to the base in days (OST).")
-    depot_repair_time: int = Field(
-        ge=0, description="Depot repair time in days, including the transport of the defect unit there (DRT)."
+    base_repair_turnaround_time: int = Field(ge=0, description=f"{BASE_TURNAROUND_DESCRIPTION} In days (BRT).")
+    order_and_shipping_time: int = Field(ge=0, description=f"{ORDER_AND_SHIPPING_DESCRIPTION} In days (OST).")
+    depot_repair_and_transit_time: int = Field(
+        ge=0, description=f"{DEPOT_REPAIR_AND_TRANSIT_DESCRIPTION} In days (DRT)."
     )
     max_stock_level: int = Field(ge=0, description="Highest total stock (depot and base) to tabulate this item up to.")
     start_at_pipeline_mean: bool = Field(default=False, description=START_DESCRIPTION)
@@ -92,8 +107,8 @@ class DepotSingleBaseMultiLRUFlyingProgramInput(BaseModel):
     def _finite_demand(self) -> DepotSingleBaseMultiLRUFlyingProgramInput:
         hours = max(period.operating_hours_per_day for period in self.operating_program)
         for item in self.items:
-            if not math.isfinite(hours * item.failures_per_operating_hour * item.quantity_per_system):
-                raise ValueError(f"{item.item_name}: its failures per day are not a finite number")
+            if not math.isfinite(hours * item.removals_per_operating_hour * item.quantity_per_system):
+                raise ValueError(f"{item.item_name}: its removals per day are not a finite number")
         return self
 
 

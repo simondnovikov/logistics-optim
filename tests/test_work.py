@@ -61,8 +61,8 @@ Variant = tuple[str, BaseModel, bool]
 # went on buying the cheap one at quotients of rounding residue, one solution
 # per spare; from the definitions its quotients stay positive and tiny
 RESIDUE_SRUS = [
-    SRU(sru_name="cheap", arrival_rate=0.1, mean_repair_time=1.0, unit_price=0.025),
-    SRU(sru_name="dear", arrival_rate=1.0, mean_repair_time=10.0, unit_price=1.0),
+    SRU(sru_name="cheap", demand_rate=0.1, repair_turnaround_time=1.0, unit_price=0.025),
+    SRU(sru_name="dear", demand_rate=1.0, repair_turnaround_time=10.0, unit_price=1.0),
 ]
 
 
@@ -90,35 +90,35 @@ def model_1(p: BaseModel) -> list[Variant]:
         ("example", p, False),
         ("100k rows", p.model_copy(update={"max_stock_level": 100_000}), False),
         # in doubles at any pipeline mean, every row summed from the tail probabilities
-        ("pipeline mean 600", p.model_copy(update={"max_stock_level": 30_000, "arrival_rate": 60.0}), False),
-        ("pipeline mean 100k", p.model_copy(update={"max_stock_level": 110_000, "arrival_rate": 10_000.0}), False),
-        ("pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "arrival_rate": 1e16}), False),
+        ("pipeline mean 600", p.model_copy(update={"max_stock_level": 30_000, "demand_rate": 60.0}), False),
+        ("pipeline mean 100k", p.model_copy(update={"max_stock_level": 110_000, "demand_rate": 10_000.0}), False),
+        ("pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "demand_rate": 1e16}), False),
         # rows up to the mean, summed from the left tail, from about 39 standard deviations below it
         (
             "pipeline mean 1e6, rows to the mean",
-            p.model_copy(update={"max_stock_level": 1_000_000, "arrival_rate": 1e5, "number_of_systems": None}),
+            p.model_copy(update={"max_stock_level": 1_000_000, "demand_rate": 1e5, "number_of_systems": None}),
             False,
         ),
         # a short table whose fleet reaches the mean: the left sums over 39 standard deviations for 11 rows
         (
             "pipeline mean 1e10, fleet at the mean",
-            p.model_copy(update={"max_stock_level": 10, "arrival_rate": 1e9, "number_of_systems": 10**10}),
+            p.model_copy(update={"max_stock_level": 10, "demand_rate": 1e9, "number_of_systems": 10**10}),
             False,
         ),
         ("raised precision", p.model_copy(update={"max_stock_level": 30_000}), True),
-        ("raised precision, pipeline mean 3,000", p.model_copy(update={"max_stock_level": 4_000, "arrival_rate": 300.0}), True),
+        ("raised precision, pipeline mean 3,000", p.model_copy(update={"max_stock_level": 4_000, "demand_rate": 300.0}), True),
         # each exp of a logarithm near -1e17 takes about twice as long
-        ("raised precision, pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "arrival_rate": 1e16}), True),
+        ("raised precision, pipeline mean 1e17", p.model_copy(update={"max_stock_level": 20_000, "demand_rate": 1e16}), True),
         (
             "raised precision, pipeline mean 1e17, fleet of 20k",
-            p.model_copy(update={"max_stock_level": 30, "arrival_rate": 1e16, "number_of_systems": 20_000}),
+            p.model_copy(update={"max_stock_level": 30, "demand_rate": 1e16, "number_of_systems": 20_000}),
             True,
         ),
         # in doubles the levels N above the rows; in decimals the recursion run N stock levels further
         ("fleet of 100k", p.model_copy(update={"number_of_systems": 100_000}), False),
         (
             "pipeline mean 1e5, fleet of 100k",
-            p.model_copy(update={"max_stock_level": 120_000, "arrival_rate": 1e4, "number_of_systems": 100_000}),
+            p.model_copy(update={"max_stock_level": 120_000, "demand_rate": 1e4, "number_of_systems": 100_000}),
             False,
         ),
         ("raised precision, fleet of 20k", p.model_copy(update={"number_of_systems": 20_000}), True),
@@ -139,14 +139,14 @@ def model_2(p: BaseModel) -> list[Variant]:
 
     # many cheap items run out of backorder probability long before the cap
     cheap = [
-        LRUItem(item_name=f"c{i}", arrival_rate=0.01, mean_repair_time=1.0, unit_price=0.001, max_stock_level=60)
+        LRUItem(item_name=f"c{i}", demand_rate=0.01, repair_turnaround_time=1.0, unit_price=0.001, max_stock_level=60)
         for i in range(30)
     ]
-    dear = LRUItem(item_name="dear", arrival_rate=40.0, mean_repair_time=10.0, unit_price=1000.0, max_stock_level=10)
+    dear = LRUItem(item_name="dear", demand_rate=40.0, repair_turnaround_time=10.0, unit_price=1000.0, max_stock_level=10)
     # one cheap item with a long pipeline bought first, among many dear ones
-    long = LRUItem(item_name="long", arrival_rate=1.0, mean_repair_time=300.0, unit_price=1.0, max_stock_level=450)
+    long = LRUItem(item_name="long", demand_rate=1.0, repair_turnaround_time=300.0, unit_price=1.0, max_stock_level=450)
     dears = [
-        LRUItem(item_name=f"d{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1e6, max_stock_level=5)
+        LRUItem(item_name=f"d{i}", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1e6, max_stock_level=5)
         for i in range(60)
     ]
     return [
@@ -171,9 +171,9 @@ def model_2(p: BaseModel) -> list[Variant]:
 
 def model_3(p: BaseModel) -> list[Variant]:
     def bases(count: int) -> list[Base]:
-        return [Base(base_name=f"b{i}", arrival_rate=p.bases[i % 3].arrival_rate) for i in range(count)]
+        return [Base(base_name=f"b{i}", demand_rate=p.bases[i % 3].demand_rate) for i in range(count)]
 
-    apart = [Base(base_name=f"b{i}", arrival_rate=p.bases[0].arrival_rate * share) for i, share in enumerate([5.0, 0.1, 0.005])]
+    apart = [Base(base_name=f"b{i}", demand_rate=p.bases[0].demand_rate * share) for i, share in enumerate([5.0, 0.1, 0.005])]
     return [
         ("example", p, False),
         # its loop over the depot stocks runs to the end, as at 30 bases, where the example's stops early
@@ -209,11 +209,11 @@ def model_5(p: BaseModel) -> list[Variant]:
     def variant(cost_cap: float, bases: int, srus: int, lru_cost: float) -> BaseModel:
         return p.model_copy(
             update={
-                # the fleet's arrival rate kept as it is
+                # the fleet's demand rate kept as it is
                 "bases": [
                     Model5Base(
                         base_name=f"b{i}",
-                        arrival_rate=p.bases[i % 3].arrival_rate * 3 / bases,
+                        demand_rate=p.bases[i % 3].demand_rate * 3 / bases,
                         unit_price=p.bases[i % 3].unit_price * lru_cost,
                     )
                     for i in range(bases)
@@ -229,7 +229,7 @@ def model_5(p: BaseModel) -> list[Variant]:
             "srus": RESIDUE_SRUS,
             "cost_cap": 48.0,
             "depot_unit_price": 1e3,
-            "bases": [Model5Base(base_name="b0", arrival_rate=1.1, unit_price=1e3)],
+            "bases": [Model5Base(base_name="b0", demand_rate=1.1, unit_price=1e3)],
         }
     )
     return [
@@ -252,7 +252,7 @@ def model_5(p: BaseModel) -> list[Variant]:
             ),
             False,
         ),
-        ("no repair or transport time to the depot", p.model_copy(update={"mean_repair_time": 0.0, "transport_time_base_to_depot": 0.0, "cost_cap": p.cost_cap / 2}), False),
+        ("no repair or transit time to the depot", p.model_copy(update={"repair_turnaround_time_sru_in_stock": 0.0, "transit_time_base_to_depot": 0.0, "cost_cap": p.cost_cap / 2}), False),
         ("30 bases", variant(p.cost_cap, 30, 3, 1.0), False),
         (
             "unequal base prices",
@@ -276,7 +276,7 @@ def model_5(p: BaseModel) -> list[Variant]:
             p.model_copy(
                 update={
                     "bases": [
-                        base.model_copy(update={"arrival_rate": p.bases[0].arrival_rate * share})
+                        base.model_copy(update={"demand_rate": p.bases[0].demand_rate * share})
                         for base, share in zip(p.bases, [2.0, 0.05, 0.002], strict=True)
                     ]
                 }
@@ -298,8 +298,8 @@ def model_8(p: BaseModel) -> list[Variant]:
         items = [
             Item(
                 item_name=f"i{i}",
-                arrival_rate=p.items[i % 4].arrival_rate * rate,
-                mean_repair_time=p.items[i % 4].mean_repair_time,
+                demand_rate=p.items[i % 4].demand_rate * rate,
+                repair_turnaround_time=p.items[i % 4].repair_turnaround_time,
                 unit_price=p.items[i % 4].unit_price,
                 max_stock_level=p.items[i % 4].max_stock_level * scale,
             )
@@ -314,8 +314,8 @@ def model_8(p: BaseModel) -> list[Variant]:
         return p.model_copy(update={"items": items, "product_variants": kinds, "applications": applications})
 
     # many cheap items whose availability is lost in rounding long before the cap
-    cheap = [Item(item_name=f"c{i}", arrival_rate=0.01, mean_repair_time=1.0, unit_price=0.001, max_stock_level=60) for i in range(30)]
-    dear = Item(item_name="dear", arrival_rate=3.0, mean_repair_time=10.0, unit_price=1000.0, max_stock_level=10)
+    cheap = [Item(item_name=f"c{i}", demand_rate=0.01, repair_turnaround_time=1.0, unit_price=0.001, max_stock_level=60) for i in range(30)]
+    dear = Item(item_name="dear", demand_rate=3.0, repair_turnaround_time=10.0, unit_price=1000.0, max_stock_level=10)
     residue_product_variant = ProductVariant(product_variant_name="s", number_of_systems=40)
     residue = p.model_copy(
         update={
@@ -326,7 +326,7 @@ def model_8(p: BaseModel) -> list[Variant]:
         }
     )
     stocked = [
-        Item(item_name=f"h{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=5, existing_quantity=5)
+        Item(item_name=f"h{i}", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=5, existing_quantity=5)
         for i in range(200)
     ]
     held = p.model_copy(
@@ -338,7 +338,7 @@ def model_8(p: BaseModel) -> list[Variant]:
     )
     def hourly(count: int, product_variants: int, max_stock_level: int, share: float = 1.0) -> BaseModel:
         items = [
-            Item(item_name=f"f{i}", arrival_rate=0.001, mean_repair_time=1.0, unit_price=1.0, max_stock_level=max_stock_level, demand_per_operating_hour=True)
+            Item(item_name=f"f{i}", demand_rate=0.001, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=max_stock_level, demand_per_operating_hour=True)
             for i in range(count)
         ]
         kinds = [ProductVariant(product_variant_name=f"s{k}", number_of_systems=1, operating_hours_per_system=1.0 + k) for k in range(product_variants)]
@@ -350,7 +350,7 @@ def model_8(p: BaseModel) -> list[Variant]:
         return p.model_copy(update={"items": items, "product_variants": kinds, "applications": applications, "cost_cap": 1e9})
 
     def unused(count: int, product_variants: int, cost_cap: float) -> BaseModel:
-        items = [Item(item_name=f"u{i}", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=3) for i in range(count)]
+        items = [Item(item_name=f"u{i}", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=3) for i in range(count)]
         kinds = [ProductVariant(product_variant_name=f"s{k}", number_of_systems=2) for k in range(product_variants)]
         applications = [Application(item_name=item.item_name, product_variant_name="s0", quantity_per_system=1, application_share=1.0) for item in items]
         return p.model_copy(update={"items": items, "product_variants": kinds, "applications": applications, "cost_cap": cost_cap})
@@ -359,7 +359,7 @@ def model_8(p: BaseModel) -> list[Variant]:
         # one aircraft per product variant, every item once on each, a share `empty` of its slots
         # empty at stock 0
         items = [
-            Item(item_name=f"q{i}", arrival_rate=empty * share * product_variants / 10.0, mean_repair_time=10.0, unit_price=1.0, max_stock_level=max_stock_level)
+            Item(item_name=f"q{i}", demand_rate=empty * share * product_variants / 10.0, repair_turnaround_time=10.0, unit_price=1.0, max_stock_level=max_stock_level)
             for i in range(count)
         ]
         kinds = [ProductVariant(product_variant_name=f"s{k}", number_of_systems=1) for k in range(product_variants)]
@@ -490,7 +490,7 @@ def model_9(p: BaseModel) -> list[Variant]:
 
 def model_6(p: BaseModel) -> list[Variant]:
     def bases(count: int) -> list[Base]:
-        return [Base(base_name=f"b{i}", arrival_rate=p.bases[i % 3].arrival_rate) for i in range(count)]
+        return [Base(base_name=f"b{i}", demand_rate=p.bases[i % 3].demand_rate) for i in range(count)]
 
     return [
         ("example", p, False),
@@ -498,7 +498,7 @@ def model_6(p: BaseModel) -> list[Variant]:
         ("30 bases", p.model_copy(update={"bases": bases(30), "cost_cap": p.cost_cap * 2}), False),
         ("raised precision", p, True),
         # the pooled system's pipeline above 500 where Model 3's are not
-        ("pooled above 500", p.model_copy(update={"transport_time_depot_to_base": 800.0}), False),
+        ("pooled above 500", p.model_copy(update={"transit_time_depot_to_base": 800.0}), False),
     ]
 
 
@@ -507,7 +507,7 @@ def model_7(p: BaseModel) -> list[Variant]:
     symmetric = p.model_copy(
         update={
             "number_of_systems": 30,
-            "failure_rate": 1.0,
+            "demand_rate_per_system": 1.0,
             "share_to_base_repair": 0.5,
             "share_base_repair_to_depot": 0.5,
             "base_mean_repair_time": 0.2,
@@ -548,7 +548,7 @@ def model_10(p: BaseModel) -> list[Variant]:
                     "item_name": f"i{i}",
                     "max_stock_level": depth,
                     "bases": [
-                        Base(base_name=f"b{j}", arrival_rate=p.items[i % 3].bases[j % 3].arrival_rate * (1 + j / 1000))
+                        Base(base_name=f"b{j}", demand_rate=p.items[i % 3].bases[j % 3].demand_rate * (1 + j / 1000))
                         for j in range(bases)
                     ],
                 }
@@ -611,11 +611,11 @@ def model_11(p: BaseModel) -> list[Variant]:
                         "item_name": f"i{i}",
                         "max_item_cost": cap,
                         "bases": [
-                            Base(base_name=f"b{j}", arrival_rate=item.bases[j % 3].arrival_rate * 3 / bases * (1 + (i + j) / 1000))
+                            Base(base_name=f"b{j}", demand_rate=item.bases[j % 3].demand_rate * 3 / bases * (1 + (i + j) / 1000))
                             for j in range(bases)
                         ],
                         "srus": [
-                            item.srus[k % len(item.srus)].model_copy(update={"sru_name": f"i{i}s{k}", "arrival_rate": item.srus[k % len(item.srus)].arrival_rate * (1 + i / 1000) * len(item.srus) / (srus or len(item.srus))})
+                            item.srus[k % len(item.srus)].model_copy(update={"sru_name": f"i{i}s{k}", "demand_rate": item.srus[k % len(item.srus)].demand_rate * (1 + i / 1000) * len(item.srus) / (srus or len(item.srus))})
                             for k in range(srus or len(item.srus))
                         ],
                     }
@@ -708,14 +708,14 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
 
     if name == "single_base_single_lru":
         return p.model_copy(
-            update={"arrival_rate": spread(-2, 2), "mean_repair_time": spread(-1, 2), "max_stock_level": rng.randint(1, 10_000)}
+            update={"demand_rate": spread(-2, 2), "repair_turnaround_time": spread(-1, 2), "max_stock_level": rng.randint(1, 10_000)}
         )
     if name == "single_base_multi_lru":
         items = [
             LRUItem(
                 item_name=f"i{j}",
-                arrival_rate=spread(-2, 1),
-                mean_repair_time=spread(-1, 2.5),
+                demand_rate=spread(-2, 1),
+                repair_turnaround_time=spread(-1, 2.5),
                 unit_price=spread(0, 4),
                 max_stock_level=(level := rng.randint(1, 2000)),
                 existing_quantity=some_stock(min(level, 30)),
@@ -731,8 +731,8 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
         items = [
             Item(
                 item_name=f"i{j}",
-                arrival_rate=spread(-2, 1),
-                mean_repair_time=spread(-1, 2),
+                demand_rate=spread(-2, 1),
+                repair_turnaround_time=spread(-1, 2),
                 unit_price=spread(0, 4),
                 max_stock_level=(level := rng.randint(1, 2000)),
                 existing_quantity=some_stock(min(level, 30)),
@@ -747,15 +747,15 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
         ]
         return p.model_copy(update={"items": items, "product_variants": product_variants, "applications": applications, "cost_cap": spread(1, 6)})
     if name == "depot_multi_base_single_lru":
-        bases = [Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7)) for j in range(rng.randint(1, 12))]
+        bases = [Base(base_name=f"b{j}", demand_rate=spread(-2, 0.7)) for j in range(rng.randint(1, 12))]
         return p.model_copy(
             update={
                 "bases": bases,
                 "unit_price": spread(0, 3),
                 "cost_cap": spread(1, 4),
-                "mean_repair_time": spread(-1, 1.5),
-                "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+                "repair_turnaround_time": spread(-1, 1.5),
+                "transit_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+                "transit_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
                 "approximation": rng.choice(["metric", "vari-metric"]),
             }
         )
@@ -766,8 +766,8 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 Model10Item(
                     item_name=f"i{i}",
                     unit_price=spread(0, 3),
-                    mean_repair_time=spread(-1, 1.5),
-                    bases=[Base(base_name=base, arrival_rate=spread(-2, 0.7)) for base in bases],
+                    repair_turnaround_time=spread(-1, 1.5),
+                    bases=[Base(base_name=base, demand_rate=spread(-2, 0.7)) for base in bases],
                     max_stock_level=rng.randint(0, 40),
                 ),
                 some_stock(),
@@ -779,8 +779,8 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             update={
                 "items": items,
                 "cost_cap": spread(1, 4),
-                "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+                "transit_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+                "transit_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
                 "approximation": rng.choice(["metric", "vari-metric"]),
             }
         )
@@ -790,10 +790,10 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             Model11Item(
                 item_name=f"i{i}",
                 unit_price=spread(0, 3),
-                mean_repair_time=rng.choice([0.0, spread(-1, 1.5)]),
-                bases=[Base(base_name=base, arrival_rate=spread(-2, 0.7)) for base in bases],
+                repair_turnaround_time_sru_in_stock=rng.choice([0.0, spread(-1, 1.5)]),
+                bases=[Base(base_name=base, demand_rate=spread(-2, 0.7)) for base in bases],
                 srus=[
-                    SRU(sru_name=f"i{i}s{k}", arrival_rate=spread(-2, 0.5), mean_repair_time=spread(-1, 2), unit_price=spread(-1, 3))
+                    SRU(sru_name=f"i{i}s{k}", demand_rate=spread(-2, 0.5), repair_turnaround_time=spread(-1, 2), unit_price=spread(-1, 3))
                     for k in range(rng.randint(1, 4))
                 ],
                 max_item_cost=spread(1, 4.5),
@@ -808,8 +808,8 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             update={
                 "items": items,
                 "cost_cap": spread(1, 4.5),
-                "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+                "transit_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+                "transit_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
             }
         )
     if name == "depot_single_base_multi_lru_flying_program":
@@ -818,12 +818,12 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
                 update={
                     "item_name": f"i{j}",
                     "unit_price": spread(0, 4),
-                    "failures_per_operating_hour": spread(-4, -1),
+                    "removals_per_operating_hour": spread(-4, -1),
                     "quantity_per_system": rng.choice([1, 1, 2, 4]),
-                    "nrts_share": rng.random(),
-                    "base_repair_time": rng.randint(0, 10),
-                    "order_and_ship_time": rng.randint(0, 15),
-                    "depot_repair_time": rng.randint(0, 60),
+                    "depot_repair_share": rng.random(),
+                    "base_repair_turnaround_time": rng.randint(0, 10),
+                    "order_and_shipping_time": rng.randint(0, 15),
+                    "depot_repair_and_transit_time": rng.randint(0, 60),
                     "max_stock_level": rng.randint(0, 60),
                 }
             )
@@ -842,23 +842,23 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             }
         )
     if name == "depot_multi_base_single_lru_lateral":
-        bases = [Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7)) for j in range(rng.randint(2, 12))]
+        bases = [Base(base_name=f"b{j}", demand_rate=spread(-2, 0.7)) for j in range(rng.randint(2, 12))]
         return p.model_copy(
             update={
                 "bases": bases,
                 "unit_price": spread(0, 3),
                 "cost_cap": spread(1, 4),
-                "mean_repair_time": spread(-1, 1.5),
-                "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transport_time_depot_to_base": spread(-1, 1.5),
-                "lateral_supply_time": rng.choice([0.0, spread(-1, 1)]),
+                "repair_turnaround_time": spread(-1, 1.5),
+                "transit_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+                "transit_time_depot_to_base": spread(-1, 1.5),
+                "lateral_transit_time": rng.choice([0.0, spread(-1, 1)]),
             }
         )
     if name == "finite_fleet_repair_channels":
         return p.model_copy(
             update={
                 "number_of_systems": rng.randint(1, 300),
-                "failure_rate": spread(-3, 0),
+                "demand_rate_per_system": spread(-3, 0),
                 "share_to_base_repair": rng.choice([1.0, rng.uniform(0.01, 1)]),
                 "share_base_repair_to_depot": rng.choice([0.0, 1.0, rng.uniform(0, 1)]),
                 "base_mean_repair_time": spread(-1, 1.5),
@@ -872,7 +872,7 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             }
         )
     srus = [
-        SRU(sru_name=f"s{j}", arrival_rate=spread(-2, 0.5), mean_repair_time=spread(-1, 2.5), unit_price=spread(-1, 4))
+        SRU(sru_name=f"s{j}", demand_rate=spread(-2, 0.5), repair_turnaround_time=spread(-1, 2.5), unit_price=spread(-1, 4))
         for j in range(rng.randint(1, 6))
     ]
     if name == "single_base_single_lru_multi_sru":
@@ -880,13 +880,13 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             update={
                 "srus": srus,
                 "unit_price": spread(0, 4),
-                "mean_repair_time": spread(-1, 1.5),
+                "repair_turnaround_time_sru_in_stock": spread(-1, 1.5),
                 "cost_cap": spread(1, 5),
                 "approximation": rng.choice(["metric", "vari-metric"]),
             }
         )
     bases = [
-        Model5Base(base_name=f"b{j}", arrival_rate=spread(-2, 0.7), unit_price=spread(0, 4))
+        Model5Base(base_name=f"b{j}", demand_rate=spread(-2, 0.7), unit_price=spread(0, 4))
         for j in range(rng.randint(1, 6))
     ]
     return p.model_copy(
@@ -894,9 +894,9 @@ def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
             "srus": srus,
             "bases": bases,
             "depot_unit_price": spread(0, 4),
-            "mean_repair_time": rng.choice([0.0, spread(-1, 1.5)]),
-            "transport_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
-            "transport_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
+            "repair_turnaround_time_sru_in_stock": rng.choice([0.0, spread(-1, 1.5)]),
+            "transit_time_base_to_depot": rng.choice([0.0, spread(-1, 1)]),
+            "transit_time_depot_to_base": rng.choice([0.0, spread(-1, 1)]),
             "cost_cap": spread(1, 5),
         }
     )
@@ -1202,11 +1202,11 @@ def test_work_of_model_5_with_many_bases_is_estimated_at_once():
     params = spec.resolve(spec.example).model_copy(
         update={
             "depot_unit_price": 1.0,
-            "mean_repair_time": 4.0,
-            "transport_time_base_to_depot": 1.0,
-            "transport_time_depot_to_base": 1.0,
-            "bases": [Model5Base(base_name=f"b{j}", arrival_rate=0.08, unit_price=1e3 * (1 + j % 7)) for j in range(10_000)],
-            "srus": [SRU(sru_name="s", arrival_rate=1.0, mean_repair_time=1.0, unit_price=1e12)],
+            "repair_turnaround_time_sru_in_stock": 4.0,
+            "transit_time_base_to_depot": 1.0,
+            "transit_time_depot_to_base": 1.0,
+            "bases": [Model5Base(base_name=f"b{j}", demand_rate=0.08, unit_price=1e3 * (1 + j % 7)) for j in range(10_000)],
+            "srus": [SRU(sru_name="s", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=1e12)],
             "cost_cap": 380.0,
         }
     )
@@ -1299,7 +1299,7 @@ def test_work_of_a_huge_existing_quantity_is_infinite_at_once(name, place, cost_
 
 TINY = 1e-300
 ABSURD = {
-    "single_base_single_lru": [{"arrival_rate": 1e200, "mean_repair_time": 1e200}, {"max_stock_level": 10**400}],
+    "single_base_single_lru": [{"demand_rate": 1e200, "repair_turnaround_time": 1e200}, {"max_stock_level": 10**400}],
     "single_base_multi_lru": [{"cost_cap": 1.7e308}, {"items": TINY}, {"items": 10**400}],
     "depot_single_base_multi_lru_flying_program": [
         {"cost_cap": 1.7e308},
@@ -1317,7 +1317,7 @@ ABSURD = {
         {"cost_cap": 1.7e308},
         {"depot_unit_price": TINY},
         {"srus": TINY},
-        {"mean_repair_time": 1e300},
+        {"repair_turnaround_time_sru_in_stock": 1e300},
         {"srus": 1e200},
     ],
     "finite_fleet_repair_channels": [
@@ -1338,7 +1338,7 @@ def absurd(params: BaseModel, update: dict) -> BaseModel:
             if value == 10**400:
                 change = {"max_stock_level": value}
             elif value == 1e200:
-                change = {"arrival_rate": value, "mean_repair_time": value}
+                change = {"demand_rate": value, "repair_turnaround_time": value}
             else:
                 change = {"unit_price": value}
             rows[sheet] = [row.model_copy(update=change) for row in getattr(params, sheet)]
@@ -1361,7 +1361,7 @@ def test_work_is_never_nan_and_raises_only_where_table_rows_does(name, update):
 
 def test_work_of_a_depot_with_no_time_does_not_raise():
     spec = get_model("depot_multi_base_single_lru_multi_sru")
-    params = spec.resolve(spec.example).model_copy(update={"mean_repair_time": 0.0, "transport_time_base_to_depot": 0.0})
+    params = spec.resolve(spec.example).model_copy(update={"repair_turnaround_time_sru_in_stock": 0.0, "transit_time_base_to_depot": 0.0})
 
     assert 0 < spec.work(params) < math.inf
 

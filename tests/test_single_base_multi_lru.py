@@ -55,9 +55,9 @@ from logistics_optim.tabular import TabularInputError
 def params() -> SingleBaseMultiLRUInput:
     return SingleBaseMultiLRUInput(
         items=[
-            LRUItem(item_name="engine", arrival_rate=2.0, mean_repair_time=1.5, unit_price=100.0, max_stock_level=20),
-            LRUItem(item_name="pump", arrival_rate=0.5, mean_repair_time=3.0, unit_price=250.0, max_stock_level=15),
-            LRUItem(item_name="sensor", arrival_rate=4.0, mean_repair_time=0.5, unit_price=20.0, max_stock_level=20),
+            LRUItem(item_name="engine", demand_rate=2.0, repair_turnaround_time=1.5, unit_price=100.0, max_stock_level=20),
+            LRUItem(item_name="pump", demand_rate=0.5, repair_turnaround_time=3.0, unit_price=250.0, max_stock_level=15),
+            LRUItem(item_name="sensor", demand_rate=4.0, repair_turnaround_time=0.5, unit_price=20.0, max_stock_level=20),
         ],
         cost_cap=2000.0,
     )
@@ -69,8 +69,8 @@ def test_item_tables_match_model_1_directly(params):
     for item in params.items:
         expected = backorder_table(
             SingleBaseSingleLRUInput(
-                arrival_rate=item.arrival_rate,
-                mean_repair_time=item.mean_repair_time,
+                demand_rate=item.demand_rate,
+                repair_turnaround_time=item.repair_turnaround_time,
                 unit_price=item.unit_price,
                 max_stock_level=item.max_stock_level,
                 item_name=item.item_name,
@@ -151,8 +151,8 @@ def test_total_ebo_equals_sum_of_item_ebo_at_each_step(params):
 def test_the_total_keeps_its_relative_precision_far_down_the_list():
     # a running total kept the rounding of its first values, about 1e-15, all the way down
     items = [
-        LRUItem(item_name="a", arrival_rate=6.0, mean_repair_time=10.0, unit_price=1.0, max_stock_level=148),
-        LRUItem(item_name="b", arrival_rate=5.0, mean_repair_time=1.0, unit_price=1.0, max_stock_level=38),
+        LRUItem(item_name="a", demand_rate=6.0, repair_turnaround_time=10.0, unit_price=1.0, max_stock_level=148),
+        LRUItem(item_name="b", demand_rate=5.0, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=38),
     ]
     params = SingleBaseMultiLRUInput(items=items, cost_cap=1e6)
 
@@ -166,7 +166,7 @@ def test_the_total_keeps_its_relative_precision_far_down_the_list():
 
 def test_a_total_beyond_a_double_is_infinite():
     items = [
-        LRUItem(item_name=name, arrival_rate=1e308, mean_repair_time=1.0, unit_price=1.0, max_stock_level=2)
+        LRUItem(item_name=name, demand_rate=1e308, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=2)
         for name in ("a", "b")
     ]
 
@@ -243,7 +243,7 @@ def systems_up_by_enumeration(params: SingleBaseMultiLRUInput, stock: dict[str, 
     of every item enumerated, the items' backorders independent."""
     systems = params.number_of_systems
     per_item = [
-        holes_distribution(item.arrival_rate * item.mean_repair_time, stock[item.item_name], systems)
+        holes_distribution(item.demand_rate * item.repair_turnaround_time, stock[item.item_name], systems)
         for item in params.items
     ]
     up = 0.0
@@ -260,9 +260,9 @@ def systems_up_by_enumeration(params: SingleBaseMultiLRUInput, stock: dict[str, 
 def test_availability_is_the_expected_share_of_systems_missing_no_item():
     params = SingleBaseMultiLRUInput(
         items=[
-            LRUItem(item_name="engine", arrival_rate=1.0, mean_repair_time=1.0, unit_price=100.0, max_stock_level=5),
-            LRUItem(item_name="pump", arrival_rate=0.3, mean_repair_time=2.0, unit_price=60.0, max_stock_level=5),
-            LRUItem(item_name="sensor", arrival_rate=2.0, mean_repair_time=0.2, unit_price=20.0, max_stock_level=5),
+            LRUItem(item_name="engine", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=100.0, max_stock_level=5),
+            LRUItem(item_name="pump", demand_rate=0.3, repair_turnaround_time=2.0, unit_price=60.0, max_stock_level=5),
+            LRUItem(item_name="sensor", demand_rate=2.0, repair_turnaround_time=0.2, unit_price=20.0, max_stock_level=5),
         ],
         cost_cap=1000.0,
         number_of_systems=3,
@@ -276,7 +276,7 @@ def test_availability_is_the_expected_share_of_systems_missing_no_item():
         # the formula counts B / N empty slots of an item also where B > N; the enumeration cannot,
         # so it is above the formula by at most each item's E[(B - N)+] / N
         beyond = sum(
-            poisson_ebo(item.arrival_rate * item.mean_repair_time, stock[item.item_name] + 3) / 3
+            poisson_ebo(item.demand_rate * item.repair_turnaround_time, stock[item.item_name] + 3) / 3
             for item in params.items
         )
         assert -1e-12 <= enumerated - row["availability"] <= beyond + 1e-12, step
@@ -327,9 +327,9 @@ def test_availability_is_blank_where_an_item_has_more_expected_backorders_than_s
 def test_the_lookup_follows_the_allocation_not_the_cheapest_stock_reaching_the_target():
     params = SingleBaseMultiLRUInput(
         items=[
-            LRUItem(item_name="a", arrival_rate=1.0, mean_repair_time=3.0, unit_price=1.0, max_stock_level=12),
-            LRUItem(item_name="b", arrival_rate=1.0, mean_repair_time=1.0, unit_price=5.0, max_stock_level=12),
-            LRUItem(item_name="c", arrival_rate=1.0, mean_repair_time=0.5, unit_price=2.0, max_stock_level=12),
+            LRUItem(item_name="a", demand_rate=1.0, repair_turnaround_time=3.0, unit_price=1.0, max_stock_level=12),
+            LRUItem(item_name="b", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=5.0, max_stock_level=12),
+            LRUItem(item_name="c", demand_rate=1.0, repair_turnaround_time=0.5, unit_price=2.0, max_stock_level=12),
         ],
         cost_cap=200.0,
         number_of_systems=4,
@@ -377,8 +377,8 @@ def test_rejects_duplicate_item_names():
     with pytest.raises(ValidationError):
         SingleBaseMultiLRUInput(
             items=[
-                LRUItem(item_name="engine", arrival_rate=1.0, mean_repair_time=1.0, unit_price=10.0, max_stock_level=10),
-                LRUItem(item_name="engine", arrival_rate=2.0, mean_repair_time=1.0, unit_price=20.0, max_stock_level=10),
+                LRUItem(item_name="engine", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=10.0, max_stock_level=10),
+                LRUItem(item_name="engine", demand_rate=2.0, repair_turnaround_time=1.0, unit_price=20.0, max_stock_level=10),
             ],
             cost_cap=100.0,
         )
@@ -387,7 +387,7 @@ def test_rejects_duplicate_item_names():
 def test_rejects_single_item():
     with pytest.raises(ValidationError):
         SingleBaseMultiLRUInput(
-            items=[LRUItem(item_name="engine", arrival_rate=1.0, mean_repair_time=1.0, unit_price=10.0, max_stock_level=10)],
+            items=[LRUItem(item_name="engine", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=10.0, max_stock_level=10)],
             cost_cap=100.0,
         )
 
@@ -468,10 +468,10 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
     raw = SingleBaseMultiLRURawInput(
         items=[
             ItemRawInput(
-                arrival_rate=7.0,
-                arrival_rate_time_unit="week",
-                mean_repair_time=240.0,
-                mean_repair_time_unit="hour",
+                demand_rate=7.0,
+                demand_rate_time_unit="week",
+                repair_turnaround_time=240.0,
+                repair_turnaround_time_unit="hour",
                 unit_price=8500.0,
                 max_stock_level=15,
                 item_name="hydraulic_pump",
@@ -481,8 +481,8 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
                 operating_hours_per_system=6.0,
                 operating_hours_time_unit="day",
                 mtbr_hours=1200.0,
-                mean_repair_time=10.0,
-                mean_repair_time_unit="day",
+                repair_turnaround_time=10.0,
+                repair_turnaround_time_unit="day",
                 unit_price=3000.0,
                 item_name="avionics_module",
             ),
@@ -491,8 +491,8 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
     resolved = resolve(raw)
     assert {item.item_name for item in resolved.items} == {"hydraulic_pump", "avionics_module"}
     pump = next(item for item in resolved.items if item.item_name == "hydraulic_pump")
-    assert pump.arrival_rate == pytest.approx(1.0)  # 7/week == 1/day
-    assert pump.mean_repair_time == pytest.approx(10.0)  # 240h == 10 days
+    assert pump.demand_rate == pytest.approx(1.0)  # 7/week == 1/day
+    assert pump.repair_turnaround_time == pytest.approx(10.0)  # 240h == 10 days
     assert pump.max_stock_level == 15
     expected_cost_cap = sum(item.max_stock_level * item.unit_price for item in resolved.items)
     assert resolved.cost_cap == pytest.approx(expected_cost_cap)
@@ -500,14 +500,14 @@ def test_resolve_reuses_model_1_per_item_and_auto_computes_cost_cap():
 
 def test_a_refusal_while_resolving_an_item_names_the_item():
     pump = ItemRawInput(
-        arrival_rate=1.0, mean_repair_time=10.0, unit_price=10.0, max_stock_level=5, item_name="pump"
+        demand_rate=1.0, repair_turnaround_time=10.0, unit_price=10.0, max_stock_level=5, item_name="pump"
     )
-    # the derived arrival rate underflows to 0, which the final input refuses
+    # the derived demand rate underflows to 0, which the final input refuses
     valve = ItemRawInput(
         number_of_systems=40,
         operating_hours_per_system=1e-300,
         mtbr_hours=1e308,
-        mean_repair_time=10.0,
+        repair_turnaround_time=10.0,
         unit_price=10.0,
         max_stock_level=5,
         item_name="valve",
@@ -517,7 +517,7 @@ def test_a_refusal_while_resolving_an_item_names_the_item():
         resolve(SingleBaseMultiLRURawInput(items=[pump, valve]))
 
     (error,) = caught.value.errors()
-    assert error["loc"] == ("items", 1, "arrival_rate")
+    assert error["loc"] == ("items", 1, "demand_rate")
     assert (error["type"], error["msg"], error["ctx"]) == ("greater_than", "Input should be greater than 0", {"gt": 0.0})
 
 
@@ -533,7 +533,7 @@ def test_a_custom_refusal_while_resolving_an_item_names_the_item(monkeypatch, ki
 
     monkeypatch.setattr(raw_schema, "resolve_item", refuse)
     items = [
-        ItemRawInput(arrival_rate=1.0, mean_repair_time=10.0, unit_price=10.0, item_name=name)
+        ItemRawInput(demand_rate=1.0, repair_turnaround_time=10.0, unit_price=10.0, item_name=name)
         for name in ("pump", "valve")
     ]
 
@@ -545,11 +545,11 @@ def test_a_custom_refusal_while_resolving_an_item_names_the_item(monkeypatch, ki
     assert caught.value.title == "SingleBaseMultiLRURawInput"
 
 
-def with_rotor(arrival_rate: float, max_stock_level: int) -> SingleBaseMultiLRUInput:
+def with_rotor(demand_rate: float, max_stock_level: int) -> SingleBaseMultiLRUInput:
     items = [
-        LRUItem(item_name="pump", arrival_rate=2.0, mean_repair_time=1.0, unit_price=10.0, max_stock_level=5),
+        LRUItem(item_name="pump", demand_rate=2.0, repair_turnaround_time=1.0, unit_price=10.0, max_stock_level=5),
         LRUItem(
-            item_name="rotor", arrival_rate=arrival_rate, mean_repair_time=1.0, unit_price=10.0,
+            item_name="rotor", demand_rate=demand_rate, repair_turnaround_time=1.0, unit_price=10.0,
             max_stock_level=max_stock_level,
         ),
     ]
@@ -563,7 +563,7 @@ def test_item_beyond_the_old_double_range_is_computed_in_doubles():
     (rotor,) = [check for check in precompute(None, params) if check.item == "rotor"]
 
     assert rotor.level == "info"
-    assert rotor.finding.startswith("arrival_rate * mean_repair_time is 1000; every row's ")
+    assert rotor.finding.startswith("demand_rate * repair_turnaround_time is 1000; every row's ")
     assert rotor.decision == "The table is computed in double precision."
     assert table["expected_backorders"].iloc[0] == pytest.approx(1002.0)
     bought_out = sum(item["expected_backorders"].iloc[-1] for item in item_tables(params).values())
@@ -616,7 +616,7 @@ def test_postcheck_flags_a_negative_running_total_and_suggests_raised_precision(
 def test_items_bought_to_their_horizon_leave_no_negative_quotients_in_doubles():
     # with Model 1's tables as the recursions in doubles, these gave negative quotients near the horizons
     items = [
-        LRUItem(item_name=name, arrival_rate=rate, mean_repair_time=1.0, unit_price=cost, max_stock_level=default_max_stock_level(rate))
+        LRUItem(item_name=name, demand_rate=rate, repair_turnaround_time=1.0, unit_price=cost, max_stock_level=default_max_stock_level(rate))
         for name, rate, cost in [("pump", 20.0, 8500.0), ("module", 10.0, 3000.0), ("pod", 48.0, 500.0)]
     ]
     params = SingleBaseMultiLRUInput(items=items, cost_cap=1e12)
@@ -670,12 +670,12 @@ def test_item_beyond_raised_precision_is_refused_by_name_before_any_table_is_com
         function(with_rotor(1e50, 5))
 
 
-@pytest.mark.parametrize("arrival_rate", [1e16, 1e50])
-def test_item_beyond_2_to_the_53_is_computed_in_doubles(arrival_rate):
-    params = with_rotor(arrival_rate, 5)
+@pytest.mark.parametrize("demand_rate", [1e16, 1e50])
+def test_item_beyond_2_to_the_53_is_computed_in_doubles(demand_rate):
+    params = with_rotor(demand_rate, 5)
 
     assert all(check.level == "info" for check in precompute(None, params))
-    assert analytic_efficient_solutions(params)["expected_backorders"].iloc[0] == pytest.approx(arrival_rate + 2.0)
+    assert analytic_efficient_solutions(params)["expected_backorders"].iloc[0] == pytest.approx(demand_rate + 2.0)
 
 
 def test_table_rows_bounds_the_table_without_computing_it(params):
@@ -686,7 +686,7 @@ def test_table_rows_bounds_the_table_without_computing_it(params):
 
 def test_table_rows_counts_what_the_cost_cap_buys():
     items = [
-        LRUItem(item_name=f"part{k}", arrival_rate=1.0, mean_repair_time=1.0, unit_price=100.0, max_stock_level=50)
+        LRUItem(item_name=f"part{k}", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=100.0, max_stock_level=50)
         for k in range(300)
     ]
     params = SingleBaseMultiLRUInput(items=items, cost_cap=1000.0)
@@ -699,7 +699,7 @@ def test_table_rows_counts_what_the_cost_cap_buys():
 )
 def test_table_rows_and_work_take_extreme_prices_and_caps(price, cap, most):
     items = [
-        LRUItem(item_name=f"part{k}", arrival_rate=1.0, mean_repair_time=1.0, unit_price=price, max_stock_level=12)
+        LRUItem(item_name=f"part{k}", demand_rate=1.0, repair_turnaround_time=1.0, unit_price=price, max_stock_level=12)
         for k in range(2)
     ]
     params = SingleBaseMultiLRUInput(items=items, cost_cap=cap)
@@ -713,8 +713,8 @@ def test_table_rows_bounds_random_tables_at_both_precisions():
         items = [
             LRUItem(
                 item_name=f"i{j}",
-                arrival_rate=10 ** rng.uniform(-2, 1),
-                mean_repair_time=10 ** rng.uniform(-1, 1.5),
+                demand_rate=10 ** rng.uniform(-2, 1),
+                repair_turnaround_time=10 ** rng.uniform(-1, 1.5),
                 unit_price=rng.choice([0.1, 0.3, 1.0, 2.0, 7.0, 1000.0]),
                 max_stock_level=rng.randint(0, 40),
             )
@@ -726,9 +726,9 @@ def test_table_rows_bounds_random_tables_at_both_precisions():
             assert rows <= table_rows(params, raised_precision=raised)
 
 
-@pytest.mark.parametrize("field", ["arrival_rate", "mean_repair_time", "unit_price"])
+@pytest.mark.parametrize("field", ["demand_rate", "repair_turnaround_time", "unit_price"])
 def test_final_input_rejects_non_finite_numbers(field):
-    values = {"item_name": "pump", "arrival_rate": 2.0, "mean_repair_time": 1.0, "unit_price": 10.0, "max_stock_level": 5}
+    values = {"item_name": "pump", "demand_rate": 2.0, "repair_turnaround_time": 1.0, "unit_price": 10.0, "max_stock_level": 5}
 
     with pytest.raises(ValidationError, match="finite"):
         LRUItem(**values | {field: float("inf")})
@@ -742,7 +742,7 @@ def test_final_input_rejects_non_finite_numbers(field):
         ({0: {"max_stock_level": 10**400}}, "hydraulic_pump"),
         ({0: {"max_stock_level": 10**300, "unit_price": 1e10}}, "hydraulic_pump"),
         ({i: {"max_stock_level": 10**300, "unit_price": 1.5e8} for i in (0, 1)}, "every item"),
-        ({0: {"arrival_rate": 1e300, "mtbr_hours": None, "mean_repair_time": 1e6, "unit_price": 1e3}}, "hydraulic_pump"),
+        ({0: {"demand_rate": 1e300, "mtbr_hours": None, "repair_turnaround_time": 1e6, "unit_price": 1e3}}, "hydraulic_pump"),
     ],
     ids=["horizon_beyond_doubles", "item_cost_beyond_doubles", "total_beyond_doubles", "default_horizon"],
 )
@@ -868,7 +868,7 @@ def test_random_purchases_are_those_of_buying_one_by_one(way):
 
 def test_the_total_never_rises_with_items_many_orders_of_magnitude_apart(way):
     means = [1e12, 3e5, 40.0, 0.7, 1e-9]
-    tables = [backorder_table(SingleBaseSingleLRUInput(arrival_rate=mean, mean_repair_time=1.0, unit_price=1.0, max_stock_level=150)) for mean in means]
+    tables = [backorder_table(SingleBaseSingleLRUInput(demand_rate=mean, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=150)) for mean in means]
     unit_price = [1e3, 1e3, 1.0, 0.01, 1e-9]
     backorders = [table["expected_backorders"].to_numpy() for table in tables]
 
@@ -992,9 +992,9 @@ def test_starting_at_a_row_goes_on_as_the_list_from_no_stock_does(way, params, r
 
 def test_no_stocks_at_or_above_those_held_are_better_for_a_rows_cost():
     items = [
-        LRUItem(item_name="a", arrival_rate=1.0, mean_repair_time=2.0, unit_price=3.0, max_stock_level=8, existing_quantity=3),
-        LRUItem(item_name="b", arrival_rate=2.0, mean_repair_time=1.0, unit_price=5.0, max_stock_level=8),
-        LRUItem(item_name="c", arrival_rate=0.5, mean_repair_time=1.0, unit_price=2.0, max_stock_level=8, existing_quantity=1),
+        LRUItem(item_name="a", demand_rate=1.0, repair_turnaround_time=2.0, unit_price=3.0, max_stock_level=8, existing_quantity=3),
+        LRUItem(item_name="b", demand_rate=2.0, repair_turnaround_time=1.0, unit_price=5.0, max_stock_level=8),
+        LRUItem(item_name="c", demand_rate=0.5, repair_turnaround_time=1.0, unit_price=2.0, max_stock_level=8, existing_quantity=1),
     ]
     params = SingleBaseMultiLRUInput(items=items, cost_cap=1000.0)
     own = [table["expected_backorders"].tolist() for table in item_tables(params).values()]
@@ -1014,7 +1014,7 @@ def test_no_stocks_at_or_above_those_held_are_better_for_a_rows_cost():
 @pytest.mark.parametrize("cost_cap", [None, 1000.0])
 def test_items_all_at_their_horizon_give_step_0_alone(cost_cap):
     items = [
-        ItemRawInput(item_name=name, arrival_rate=1.0, mean_repair_time=2.0, unit_price=cost, max_stock_level=s, existing_quantity=s)
+        ItemRawInput(item_name=name, demand_rate=1.0, repair_turnaround_time=2.0, unit_price=cost, max_stock_level=s, existing_quantity=s)
         for name, cost, s in (("a", 7.0, 3), ("b", 5.0, 0))
     ]
 
@@ -1110,7 +1110,7 @@ def test_from_the_pipelines_means_the_list_is_that_of_the_same_existing_quantity
     # pipelines of 3.4, 1.5 and 2.0; more of the pump is already owned than its mean
     stocks = {"engine": 3, "pump": 4, "sensor": 2}
     engine, pump, sensor = params.items
-    items = [engine.model_copy(update={"mean_repair_time": 1.7}), pump.model_copy(update={"existing_quantity": 4}), sensor]
+    items = [engine.model_copy(update={"repair_turnaround_time": 1.7}), pump.model_copy(update={"existing_quantity": 4}), sensor]
     off = params.model_copy(update={"items": items, "number_of_systems": 30})
     on = off.model_copy(update={"items": [item.model_copy(update={"start_at_pipeline_mean": True}) for item in items]})
     cost = 3 * 100.0 + 2 * 20.0
@@ -1157,8 +1157,8 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
                 operating_hours_per_system=6.0,
                 operating_hours_time_unit="day",
                 mtbr_hours=120.0,  # low enough that the 80% target isn't met at s=0
-                mean_repair_time=10.0,
-                mean_repair_time_unit="day",
+                repair_turnaround_time=10.0,
+                repair_turnaround_time_unit="day",
                 unit_price=8500.0,
                 item_name="hydraulic_pump",
             ),
@@ -1167,8 +1167,8 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
                 operating_hours_per_system=6.0,
                 operating_hours_time_unit="day",
                 mtbr_hours=240.0,
-                mean_repair_time=5.0,
-                mean_repair_time_unit="day",
+                repair_turnaround_time=5.0,
+                repair_turnaround_time_unit="day",
                 unit_price=3000.0,
                 item_name="avionics_module",
             ),
@@ -1177,8 +1177,8 @@ def test_end_to_end_pipeline_generates_inspectable_outputs():
                 operating_hours_per_system=6.0,
                 operating_hours_time_unit="day",
                 mtbr_hours=80.0,
-                mean_repair_time=2.0,
-                mean_repair_time_unit="day",
+                repair_turnaround_time=2.0,
+                repair_turnaround_time_unit="day",
                 unit_price=500.0,
                 item_name="sensor_pod",
             ),

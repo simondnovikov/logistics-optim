@@ -101,14 +101,14 @@ DEPOT_STOCK = f"stock_level_{DEPOT}"
 STEP_2_ROWS_COMPUTED = 20_000
 
 
-def lru_arrival_rate(params: DepotMultiBaseSingleLRUMultiSRUInput) -> float:
-    """lambda_00: the bases' arrival rates added up, infinite beyond a double."""
-    return rounded_sum([base.arrival_rate for base in params.bases])
+def lru_demand_rate(params: DepotMultiBaseSingleLRUMultiSRUInput) -> float:
+    """lambda_00: the bases' demand rates added up, infinite beyond a double."""
+    return rounded_sum([base.demand_rate for base in params.bases])
 
 
 def depot_time(params: DepotMultiBaseSingleLRUMultiSRUInput) -> float:
-    """T_00: transport from a base to the depot, then repair."""
-    return params.transport_time_base_to_depot + params.mean_repair_time
+    """T_00: transit from a base to the depot, then repair."""
+    return params.transit_time_base_to_depot + params.repair_turnaround_time_sru_in_stock
 
 
 def _least_stocks(params: DepotMultiBaseSingleLRUMultiSRUInput, least_stocks: Mapping[str, int] | None) -> dict[str, int]:
@@ -125,10 +125,10 @@ def pipeline_start(
     the units on their way to it or being repaired, with no wait for an SRU,
     and a base's those on their way to it, with no wait at the depot."""
     held = _least_stocks(params, least_stocks)
-    time = params.transport_time_depot_to_base
-    means = {DEPOT: lru_arrival_rate(params) * depot_time(params)}
-    means |= {base.base_name: base.arrival_rate * time for base in params.bases}
-    means |= {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
+    time = params.transit_time_depot_to_base
+    means = {DEPOT: lru_demand_rate(params) * depot_time(params)}
+    means |= {base.base_name: base.demand_rate * time for base in params.bases}
+    means |= {sru.sru_name: sru.demand_rate * sru.repair_turnaround_time for sru in params.srus}
     prices = {DEPOT: params.depot_unit_price} | {base.base_name: base.unit_price for base in params.bases}
     prices |= {sru.sru_name: sru.unit_price for sru in params.srus}
     return starting_stocks(
@@ -148,7 +148,7 @@ def workshop_input(params: DepotMultiBaseSingleLRUMultiSRUInput) -> SingleBaseSi
     return SingleBaseSingleLRUMultiSRUInput(
         item_name=DEPOT,
         unit_price=params.depot_unit_price,
-        mean_repair_time=depot_time(params),
+        repair_turnaround_time_sru_in_stock=depot_time(params),
         srus=params.srus,
         cost_cap=params.cost_cap,
         approximation="metric",
@@ -238,15 +238,15 @@ def _least_means(
     least = _least_stocks(params, least_stocks)
     workshop = workshop_input(params)
     stocks = max_sru_stock(workshop)
-    rate = lru_arrival_rate(params)
+    rate = lru_demand_rate(params)
     srus = sum(
-        least_backorders(sru.arrival_rate * sru.mean_repair_time, as_work(least[sru.sru_name] + stocks[sru.sru_name]))
+        least_backorders(sru.demand_rate * sru.repair_turnaround_time, as_work(least[sru.sru_name] + stocks[sru.sru_name]))
         for sru in params.srus
     )
     depot = rate * depot_time(params) + srus
     at_the_depot = least_backorders(depot, as_work(least[DEPOT] + lru_spares_within(workshop, 0.0)))
-    waiting = params.transport_time_depot_to_base + at_the_depot / rate
-    return {DEPOT: depot} | {base.base_name: base.arrival_rate * waiting for base in params.bases}
+    waiting = params.transit_time_depot_to_base + at_the_depot / rate
+    return {DEPOT: depot} | {base.base_name: base.demand_rate * waiting for base in params.bases}
 
 
 def _depot_table_work(
@@ -447,11 +447,11 @@ def pipeline_means(params: DepotMultiBaseSingleLRUMultiSRUInput) -> dict[str, fl
     """The largest mean of each pipeline the computation tabulates: the
     LRU's at the depot with no SRU stock (5.2), each SRU's (5.1), and each
     base's with no stock at the depot either (5.3)."""
-    lam_00 = lru_arrival_rate(params)
-    srus = {sru.sru_name: sru.arrival_rate * sru.mean_repair_time for sru in params.srus}
+    lam_00 = lru_demand_rate(params)
+    srus = {sru.sru_name: sru.demand_rate * sru.repair_turnaround_time for sru in params.srus}
     depot = lam_00 * depot_time(params) + math.fsum(srus.values())
     bases = {
-        base.base_name: base.arrival_rate * (params.transport_time_depot_to_base + depot / lam_00)
+        base.base_name: base.demand_rate * (params.transit_time_depot_to_base + depot / lam_00)
         for base in params.bases
     }
     return {DEPOT: depot} | srus | bases
@@ -493,26 +493,26 @@ def precompute(
 
 
 def _path_checks(raw: object, params: DepotMultiBaseSingleLRUMultiSRUInput) -> list[Check]:
-    lam_00 = lru_arrival_rate(params)
+    lam_00 = lru_demand_rate(params)
     checks = [check for base in getattr(raw, "bases", []) for check in base.path_checks()]
     checks += [check for sru in getattr(raw, "srus", []) for check in sru.path_checks(lam_00)]
     return checks + sru_rate_checks(params)
 
 
 def sru_rate_checks(params: DepotMultiBaseSingleLRUMultiSRUInput) -> list[Check]:
-    """A `warning`, under the LRU's name, when the SRUs' arrival rates add
+    """A `warning`, under the LRU's name, when the SRUs' demand rates add
     up to more than `PATHS_AGREE_WITHIN` away from the bases'."""
-    lam_00 = lru_arrival_rate(params)
-    total = math.fsum(sru.arrival_rate for sru in params.srus)
+    lam_00 = lru_demand_rate(params)
+    total = math.fsum(sru.demand_rate for sru in params.srus)
     if abs(total - lam_00) <= PATHS_AGREE_WITHIN * lam_00:
         return []
     return [
         Check(
             "precompute",
             params.item_name,
-            f"The SRUs' arrival rates add up to {total:g} per day, more than {PATHS_AGREE_WITHIN:.0%} away from "
-            f"the bases' added up, {lam_00:g}; the model has every defect LRU with a defect in exactly one SRU.",
-            "The bases' sum is used as the LRU's arrival rate at the workshop, and each SRU's own rate for its "
+            f"The SRUs' demand rates add up to {total:g} per day, more than {PATHS_AGREE_WITHIN:.0%} away from "
+            f"the bases' added up, {lam_00:g}; the model has every removed LRU need exactly one of its SRUs replaced.",
+            "The bases' sum is used as the LRU's demand rate at the workshop, and each SRU's own rate for its "
             "pipeline; check the bases' and the SRUs' rates or shares.",
             "warning",
         )
@@ -631,14 +631,14 @@ def postcheck(
     if empty.any():
         empty_rows.append(
             f"The LRU's pipeline at the depot has no positive mean in {int(empty.sum())} of {len(table)} rows, the "
-            f"first at solution {empty.idxmax()}; with no transport time to the depot and no repair time it was "
+            f"first at solution {empty.idxmax()}; with no transit time to the depot and no repair time it was "
             "taken as empty there, although it holds a small positive number of units."
         )
     empty = table["base_distribution"] == "empty"
     if empty.any():
         empty_rows.append(
             f"The bases' pipelines have no positive mean in {int(empty.sum())} of {len(table)} rows, the first at "
-            f"solution {empty.idxmax()}; with no transport time from the depot they were taken as empty there, "
+            f"solution {empty.idxmax()}; with no transit time from the depot they were taken as empty there, "
             "although they hold a small positive number of units."
         )
     if params.number_of_systems:
@@ -719,13 +719,13 @@ def depot_lru_table(
     Poisson with mean (5.2): Model 1's `backorder_table` with lambda_00 and
     that mean divided by it as the time. Empty (`empty_pipeline_table`)
     where that time is not positive as a double, which only happens with
-    no transport time to the depot and no repair time."""
+    no transit time to the depot and no repair time."""
     columns, distribution = _depot_lru_columns(params, sru_ebo, max_stock_level, raised_precision=raised_precision)
     return columns_table(columns, DEPOT, params.depot_unit_price), distribution
 
 
 def _depot_pipeline_time(params: DepotMultiBaseSingleLRUMultiSRUInput, sru_ebo: float) -> float:
-    return depot_time(params) + sru_ebo / lru_arrival_rate(params)
+    return depot_time(params) + sru_ebo / lru_demand_rate(params)
 
 
 def _depot_lru_columns(
@@ -736,8 +736,8 @@ def _depot_lru_columns(
     if pipeline_time <= 0:
         return empty_pipeline_columns(0.0, max_stock_level), "empty"
     poisson = SingleBaseSingleLRUInput(
-        arrival_rate=lru_arrival_rate(params),
-        mean_repair_time=pipeline_time,
+        demand_rate=lru_demand_rate(params),
+        repair_turnaround_time=pipeline_time,
         unit_price=params.depot_unit_price,
         max_stock_level=max_stock_level,
         item_name=DEPOT,
@@ -745,10 +745,10 @@ def _depot_lru_columns(
     return backorder_columns(poisson, raised_precision=raised_precision), "poisson"
 
 
-def _poisson_pipeline(name: str, arrival_rate: float, pipeline_time: float, stop: int) -> tuple[float, float, int]:
+def _poisson_pipeline(name: str, demand_rate: float, pipeline_time: float, stop: int) -> tuple[float, float, int]:
     """A Poisson pipeline, or an empty one where its time is not positive,
     with a table of `stop` rows, as `logistics_optim.tails` takes it."""
-    mean = arrival_rate * pipeline_time if pipeline_time > 0 else 0.0
+    mean = demand_rate * pipeline_time if pipeline_time > 0 else 0.0
     check_finite_product(name, mean)
     return mean, 0.0, stop
 
@@ -777,7 +777,7 @@ def _depot_backorders(
             columns, _ = _depot_lru_columns(params, sru_ebo, top, raised_precision=True)
             yield columns["expected_backorders"][lowest:]
         return
-    lam_00 = lru_arrival_rate(params)
+    lam_00 = lru_demand_rate(params)
     pipelines = (
         [_poisson_pipeline(DEPOT, lam_00, _depot_pipeline_time(params, sru_ebo), top + 1)] for sru_ebo, top in arguments
     )
@@ -800,7 +800,7 @@ def _depot_curve(
         **_sru_stock(params, solution),
         "sru_step": step,
         "cumulative_cost": params.depot_unit_price * bought + sru_cost,
-        "expected_backorders": lru_arrival_rate(params) * params.transport_time_depot_to_base + depot_ebo,
+        "expected_backorders": lru_demand_rate(params) * params.transit_time_depot_to_base + depot_ebo,
         "depot_expected_backorders": depot_ebo,
         "sru_expected_backorders": sru_ebo,
         "depot_distribution": "poisson" if _depot_pipeline_time(params, sru_ebo) > 0 else "empty",
@@ -894,7 +894,7 @@ def base_tables(
     with mean (5.3), Model 1's `backorder_table` with lambda_0j and T_db +
     EBO_00 / lambda_00 as the time. Empty (`empty_pipeline_table`) where
     that time is not positive as a double, which only happens with no
-    transport time from the depot. Bases with the same arrival rate and
+    transit time from the depot. Bases with the same demand rate and
     stock levels share one computation, as in Model 1's
     `backorder_tables`. At raised
     precision the tables hold `Decimal` values."""
@@ -913,14 +913,14 @@ def _base_columns(
 ) -> dict[str, Columns]:
     """`base_tables`' computation: each base's columns as arrays, the same
     ones for bases with the same pipeline and stock levels."""
-    pipeline_time = params.transport_time_depot_to_base + depot_ebo / lru_arrival_rate(params)
+    pipeline_time = params.transit_time_depot_to_base + depot_ebo / lru_demand_rate(params)
     if pipeline_time <= 0:
         zero = Decimal(0) if raised_precision else 0.0
         return {base.base_name: empty_pipeline_columns(zero, max_stock_levels[base.base_name]) for base in params.bases}
     inputs = [
         SingleBaseSingleLRUInput(
-            arrival_rate=base.arrival_rate,
-            mean_repair_time=pipeline_time,
+            demand_rate=base.demand_rate,
+            repair_turnaround_time=pipeline_time,
             unit_price=base.unit_price,
             max_stock_level=max_stock_levels[base.base_name],
             item_name=base.base_name,
@@ -962,9 +962,9 @@ def _base_backorders(
                 for own, start in zip(columns.values(), starts, strict=True)
             ]
         return
-    lam_00 = lru_arrival_rate(params)
-    # bases with the same arrival rate, price and least stock have the same pipeline and stock levels
-    keys = [(base.arrival_rate, base.unit_price, start) for base, start in zip(params.bases, starts, strict=True)]
+    lam_00 = lru_demand_rate(params)
+    # bases with the same demand rate, price and least stock have the same pipeline and stock levels
+    keys = [(base.demand_rate, base.unit_price, start) for base, start in zip(params.bases, starts, strict=True)]
     distinct = dict(zip(keys, params.bases, strict=True))
     places = {key: place for place, key in enumerate(distinct)}
     order = [places[key] for key in keys]
@@ -972,8 +972,8 @@ def _base_backorders(
         [
             _poisson_pipeline(
                 base.base_name,
-                base.arrival_rate,
-                params.transport_time_depot_to_base + depot_ebo / lam_00,
+                base.demand_rate,
+                params.transit_time_depot_to_base + depot_ebo / lam_00,
                 levels[base.base_name] + 1,
             )
             for base in distinct.values()
@@ -994,8 +994,8 @@ def base_distribution(
     excess, 0 for a Poisson pipeline, in `number`s (`float` or `Decimal`), as
     `logistics_optim.availability` takes it: a mean of 0 where the
     pipeline is empty."""
-    pipeline_time = params.transport_time_depot_to_base + depot_ebo / lru_arrival_rate(params)
-    return number(base.arrival_rate * max(pipeline_time, 0.0)), number(0)
+    pipeline_time = params.transit_time_depot_to_base + depot_ebo / lru_demand_rate(params)
+    return number(base.demand_rate * max(pipeline_time, 0.0)), number(0)
 
 
 def base_curve(
@@ -1043,7 +1043,7 @@ def _base_curve(
     cost = lru_cost_above + _sru_cost(params, depot_solution, least)
     within = cost <= params.cost_cap + cost_cap_allowance(params)
     stock = allocation.stock[within]
-    empty = params.transport_time_depot_to_base + depot_ebo / lru_arrival_rate(params) <= 0
+    empty = params.transit_time_depot_to_base + depot_ebo / lru_demand_rate(params) <= 0
     return {
         DEPOT_STOCK: depot_stock,
         **{f"stock_level_{base.base_name}": least[base.base_name] + stock[:, j] for j, base in enumerate(params.bases)},
@@ -1119,8 +1119,8 @@ def _least_backorders(
     `efficient` solutions."""
     fewest = min(solution["depot_expected_backorders"] for solution in efficient)
     return least_base_backorders(
-        [base.arrival_rate for base in params.bases],
-        params.transport_time_depot_to_base + fewest / lru_arrival_rate(params),
+        [base.demand_rate for base in params.bases],
+        params.transit_time_depot_to_base + fewest / lru_demand_rate(params),
         [least[base.base_name] for base in params.bases],
         # one more than `base_spares_within` counts, whose rounding is not that of a curve's costs
         _most_base_spares(params, params.cost_cap) + 1,

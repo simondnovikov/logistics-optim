@@ -28,9 +28,9 @@ from .compute import (
 from .example import EXAMPLE
 from .plots import plot_efficient_curve, plot_stock_levels_by_family
 from .raw_schema import (
-    ArrivalRawInput,
     BaseRawInput,
     BaseStockRawInput,
+    DemandRateRawInput,
     DepotMultiBaseMultiLRUMultiSRURawInput,
     ItemRawInput,
     SRURawInput,
@@ -65,10 +65,10 @@ SPEC = ModelSpec(
 __all__ = [
     "EXAMPLE",
     "SPEC",
-    "ArrivalRawInput",
     "BaseRawInput",
     "BaseStock",
     "BaseStockRawInput",
+    "DemandRateRawInput",
     "DepotMultiBaseMultiLRUMultiSRUInput",
     "DepotMultiBaseMultiLRUMultiSRURawInput",
     "ItemRawInput",

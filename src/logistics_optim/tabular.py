@@ -9,6 +9,7 @@ single-row sheet.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, get_args, get_origin
 
@@ -22,8 +23,17 @@ _OPERATING_HOURS = {
 }
 _PRODUCT_VARIANTS = {"subtype_name": "product_variant_name", **_OPERATING_HOURS}
 _OPERATING_PROGRAM = {"flying_hours_per_day": "operating_hours_per_day"}
-# the names that version 0.31.0 replaced, read nowhere: only for the message that refuses one
-RETIRED_SHEETS = {"flying_program": "operating_program", "subtypes": "product_variants"}
+_DEMAND_RATE = {"arrival_rate": "demand_rate", "arrival_rate_time_unit": "demand_rate_time_unit"}
+_TURNAROUND_TIME = {
+    "mean_repair_time": "repair_turnaround_time",
+    "mean_repair_time_unit": "repair_turnaround_time_unit",
+}
+# the names that versions 0.31.0 and 0.32.0 replaced, read nowhere: only for the message that refuses one
+RETIRED_SHEETS = {
+    "flying_program": "operating_program",
+    "subtypes": "product_variants",
+    "arrivals": "demand_rates",
+}
 # by sheet, a renamed sheet under both of its names
 RETIRED_COLUMNS: dict[str, dict[str, str]] = {
     "items": {
@@ -31,16 +41,46 @@ RETIRED_COLUMNS: dict[str, dict[str, str]] = {
         **_OPERATING_HOURS,
         "stock_on_hand": "existing_quantity",
         "depot_stock_on_hand": "depot_existing_quantity",
+        **_DEMAND_RATE,
+        **_TURNAROUND_TIME,
+        "base_repair_time": "base_repair_turnaround_time",
+        "base_repair_time_unit": "base_repair_turnaround_time_unit",
+        "depot_repair_time": "depot_repair_and_transit_time",
+        "depot_repair_time_unit": "depot_repair_and_transit_time_unit",
+        "order_and_ship_time": "order_and_shipping_time",
+        "order_and_ship_time_unit": "order_and_shipping_time_unit",
+        "nrts_share": "depot_repair_share",
     },
-    "bases": {"unit_cost": "unit_price", **_OPERATING_HOURS},
-    "srus": {"unit_cost": "unit_price", "stock_on_hand": "existing_quantity"},
+    "bases": {"unit_cost": "unit_price", **_OPERATING_HOURS, **_DEMAND_RATE},
+    "srus": {
+        "unit_cost": "unit_price",
+        "stock_on_hand": "existing_quantity",
+        **_DEMAND_RATE,
+        **_TURNAROUND_TIME,
+        "share_of_lru_failures": "share_of_lru_removals",
+    },
     "base_stocks": {"stock_on_hand": "existing_quantity"},
-    "settings": {"depot_unit_cost": "depot_unit_price"},
+    "settings": {
+        "depot_unit_cost": "depot_unit_price",
+        "transport_time_base_to_depot": "transit_time_base_to_depot",
+        "transport_time_base_to_depot_unit": "transit_time_base_to_depot_unit",
+        "transport_time_depot_to_base": "transit_time_depot_to_base",
+        "transport_time_depot_to_base_unit": "transit_time_depot_to_base_unit",
+        "lateral_supply_time": "lateral_transit_time",
+        "lateral_supply_time_unit": "lateral_transit_time_unit",
+    },
     "applications": {"subtype_name": "product_variant_name", "qpa": "quantity_per_system"},
     "subtypes": _PRODUCT_VARIANTS,
     "product_variants": _PRODUCT_VARIANTS,
     "flying_program": _OPERATING_PROGRAM,
     "operating_program": _OPERATING_PROGRAM,
+    "arrivals": _DEMAND_RATE,
+    "demand_rates": _DEMAND_RATE,
+}
+# on `items`, what replaced an LRU's repair time in the models with SRUs instead
+RETIRED_WITH_SRUS = {
+    "mean_repair_time": "repair_turnaround_time_sru_in_stock",
+    "mean_repair_time_unit": "repair_turnaround_time_sru_in_stock_unit",
 }
 
 
@@ -127,8 +167,14 @@ def _normalised(frames: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame
     return normalised, [p for p in dict.fromkeys(problems) if p.column is None or p.sheet not in repeated_sheets]
 
 
-def _unknown_column(sheet: str, column: str) -> TabularProblem:
+def _unknown_column(sheet: str, column: str, read: Collection[str]) -> TabularProblem:
+    """`read` are the columns that the layout has on that sheet."""
     new = RETIRED_COLUMNS.get(sheet, {}).get(column)
+    with_srus = RETIRED_WITH_SRUS.get(column) if sheet == "items" else None
+    if with_srus in read:
+        new = with_srus
+    elif with_srus and new not in read:
+        new = f"{new}, or {with_srus} for an LRU with SRUs"
     message = f"unknown column: {column} is now named {new}" if new else "unknown column"
     return TabularProblem(sheet, None, column, message, "unknown_column")
 
@@ -242,7 +288,7 @@ class TabularLayout:
                 continue
             frame = frames.get(sheet, pd.DataFrame())
             problems += [
-                _unknown_column(sheet, column) for column in frame.columns if column not in columns
+                _unknown_column(sheet, column, columns) for column in frame.columns if column not in columns
             ]
             if sheet in ambiguous:
                 continue
@@ -271,12 +317,16 @@ class TabularLayout:
         """This layout's sheets given under a retired name, with the
         retired columns on them."""
         problems = []
+        sheets = self._sheet_models()
         for sheet, new in RETIRED_SHEETS.items():
-            if sheet in frames and new in self._sheet_models():
+            if sheet in frames and new in sheets:
                 problems.append(
                     TabularProblem(sheet, None, None, f"unknown sheet: {sheet} is now named {new}", "retired_sheet")
                 )
-                problems += [_unknown_column(sheet, c) for c in frames[sheet].columns if c in RETIRED_COLUMNS[sheet]]
+                _, read = sheets[new]
+                problems += [
+                    _unknown_column(sheet, c, read) for c in frames[sheet].columns if c in RETIRED_COLUMNS[sheet]
+                ]
         return problems
 
     def _ambiguities(self, duplicates: list[TabularProblem]) -> list[TabularProblem]:

@@ -39,11 +39,11 @@ from logistics_optim.registry import get_model
 
 
 def symmetric(systems: int, **update) -> FiniteFleetRepairChannelsInput:
-    """Half the failures to each workshop and half the base's on to the
-    depot, repairs five times as fast as failures, every bound 2M."""
+    """Half the removed LRUs to each workshop and half the base's on to the
+    depot, repairs five times as fast as removals, every bound 2M."""
     values = {
         "number_of_systems": systems,
-        "failure_rate": 1.0,
+        "demand_rate_per_system": 1.0,
         "share_to_base_repair": 0.5,
         "share_base_repair_to_depot": 0.5,
         "base_mean_repair_time": 0.2,
@@ -61,7 +61,7 @@ def symmetric(systems: int, **update) -> FiniteFleetRepairChannelsInput:
 def small(**update) -> FiniteFleetRepairChannelsInput:
     values = {
         "number_of_systems": 3,
-        "failure_rate": 0.7,
+        "demand_rate_per_system": 0.7,
         "share_to_base_repair": 0.6,
         "share_base_repair_to_depot": 0.25,
         "base_mean_repair_time": 0.8,
@@ -78,7 +78,7 @@ def small(**update) -> FiniteFleetRepairChannelsInput:
 
 def balance_equations(params: FiniteFleetRepairChannelsInput, stock: int, base: int, depot: int) -> dict:
     """The network's continuous-time Markov chain solved directly, without
-    the product form: states (n_U, n_B, n_D) summing to M + y, failures at
+    the product form: states (n_U, n_B, n_D) summing to M + y, removals at
     mu_U min(n_U, M) routed alpha to B and 1 - alpha to D, base repairs at
     mu_B min(n_B, c_B) routed 1 - beta to U and beta to D, depot repairs at
     mu_D min(n_D, c_D) back to U. Returns n_U's distribution."""
@@ -96,10 +96,10 @@ def balance_equations(params: FiniteFleetRepairChannelsInput, stock: int, base: 
             generator[index[state], index[state]] -= rate
 
     for u, b, d in states:
-        failures = params.failure_rate * min(u, systems)
+        removals = params.demand_rate_per_system * min(u, systems)
         if u:
-            move((u, b, d), (u - 1, b + 1, d), failures * alpha)
-            move((u, b, d), (u - 1, b, d + 1), failures * (1 - alpha))
+            move((u, b, d), (u - 1, b + 1, d), removals * alpha)
+            move((u, b, d), (u - 1, b, d + 1), removals * (1 - alpha))
         if b:
             move((u, b, d), (u + 1, b - 1, d), mu_b * min(b, base) * (1 - beta))
             move((u, b, d), (u, b - 1, d + 1), mu_b * min(b, base) * beta)
@@ -125,7 +125,7 @@ def balance_equations(params: FiniteFleetRepairChannelsInput, stock: int, base: 
     [
         small(),
         small(share_to_base_repair=1.0, share_base_repair_to_depot=0.0),
-        small(share_to_base_repair=0.15, share_base_repair_to_depot=1.0, failure_rate=3.0),
+        small(share_to_base_repair=0.15, share_base_repair_to_depot=1.0, demand_rate_per_system=3.0),
         small(number_of_systems=1, max_stock_level=2),
         small(share_to_base_repair=0.0),
         small(share_to_base_repair=0.0, share_base_repair_to_depot=1.0, max_stock_level=2),
@@ -145,7 +145,7 @@ def test_relative_utilizations_solve_the_traffic_equations():
     params = small()
     x = {node: math.exp(value) for node, value in log_relative_utilizations(params).items()}
     alpha, beta = params.share_to_base_repair, params.share_base_repair_to_depot
-    mu = {"U": params.failure_rate, "B": 1 / params.base_mean_repair_time, "D": 1 / params.depot_mean_repair_time}
+    mu = {"U": params.demand_rate_per_system, "B": 1 / params.base_mean_repair_time, "D": 1 / params.depot_mean_repair_time}
 
     # the traffic equations (6)
     assert mu["U"] * x["U"] == pytest.approx(mu["B"] * x["B"] * (1 - beta) + mu["D"] * x["D"])
@@ -190,7 +190,7 @@ def test_factors_kept_or_computed_again_give_the_same_designs(monkeypatch):
 def test_a_large_reliable_fleet_whose_factors_leave_the_range_of_a_double():
     example = resolve(EXAMPLE)
     update = {"number_of_systems": 1000, "max_stock_level": 1, "max_base_channels": 1, "max_depot_channels": 2}
-    params = example.model_copy(update=update | {"failure_rate": example.failure_rate / 50})
+    params = example.model_copy(update=update | {"demand_rate_per_system": example.demand_rate_per_system / 50})
 
     doubles, decimals = design_table(params), design_table(params, raised_precision=True)
 
@@ -201,7 +201,7 @@ def test_a_large_reliable_fleet_whose_factors_leave_the_range_of_a_double():
 def test_a_large_fleet_is_computed_without_overflow_and_agrees_with_decimals():
     params = small(
         number_of_systems=400,
-        failure_rate=0.2,
+        demand_rate_per_system=0.2,
         base_mean_repair_time=1.0,
         max_stock_level=2,
         max_base_channels=3,
@@ -401,7 +401,7 @@ def test_example_needs_spares_and_channels_for_the_lowest_target():
 
 
 @pytest.mark.parametrize("raised_precision", [False, True])
-def test_no_failures_sent_to_base_repair_is_the_limit_of_few(raised_precision):
+def test_no_removals_sent_to_base_repair_is_the_limit_of_few(raised_precision):
     none, few = small(share_to_base_repair=0.0), small(share_to_base_repair=1e-12)
 
     at_none = design_table(none, raised_precision=raised_precision)
@@ -537,11 +537,11 @@ print((resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) // 1024)
     assert int(result.stdout) < RAISED_RUN_GROWTH_MB
 
 
-def test_resolve_converts_every_time_to_days_and_derives_the_failure_rate():
+def test_resolve_converts_every_time_to_days_and_derives_the_demand_rate_per_system():
     raw = FiniteFleetRepairChannelsRawInput(
         number_of_systems=10,
-        arrival_rate=3.0,
-        arrival_rate_time_unit="week",
+        demand_rate=3.0,
+        demand_rate_time_unit="week",
         share_to_base_repair=0.4,
         share_base_repair_to_depot=0.1,
         base_mean_repair_time=36.0,
@@ -558,7 +558,7 @@ def test_resolve_converts_every_time_to_days_and_derives_the_failure_rate():
 
     params = resolve(raw)
 
-    assert params.failure_rate == pytest.approx(3.0 / 7 / 10)
+    assert params.demand_rate_per_system == pytest.approx(3.0 / 7 / 10)
     assert params.base_mean_repair_time == pytest.approx(1.5)
     assert params.depot_mean_repair_time == pytest.approx(14.0)
     assert (params.max_stock_level, params.max_base_channels, params.max_depot_channels) == (7, 4, 6)
@@ -583,7 +583,7 @@ def test_a_workshop_no_lru_reaches_defaults_to_one_channel():
     params = resolve(raw)
 
     assert params.max_depot_channels == 1 and params.max_base_channels > 1
-    assert any("no failed LRU reaches the depot" in check.decision for check in precompute(raw, params))
+    assert any("no removed LRU reaches the depot" in check.decision for check in precompute(raw, params))
 
 
 def test_a_channel_default_is_capped_at_the_most_lrus_in_repair():
@@ -595,12 +595,12 @@ def test_a_channel_default_is_capped_at_the_most_lrus_in_repair():
 
 
 def huge_load(**update) -> FiniteFleetRepairChannelsRawInput:
-    """Three systems whose base load, failure rate times repair time, is
+    """Three systems whose base load, demand rate times repair time, is
     1e200 * 1e200 / 2: infinite in doubles, though each input is finite."""
     values = {
         "item_name": "pump",
         "number_of_systems": 3,
-        "arrival_rate": 1e200,
+        "demand_rate": 1e200,
         "share_to_base_repair": 0.5,
         "share_base_repair_to_depot": 0.2,
         "base_mean_repair_time": 1e200,
@@ -648,7 +648,7 @@ def test_an_infinite_pipeline_cannot_set_the_stock_bound():
 )
 @pytest.mark.parametrize("bounds", [{}, {"max_stock_level": 2, "max_base_channels": 1, "max_depot_channels": 2}])
 def test_a_rate_or_time_out_of_range_in_days_is_refused_naming_it(update, name, bounds):
-    raw = huge_load(**({"arrival_rate": 1.0, "base_mean_repair_time": 1.0} | update | bounds))
+    raw = huge_load(**({"demand_rate": 1.0, "base_mean_repair_time": 1.0} | update | bounds))
 
     with pytest.raises(ValueError, match=f"pump: {name} is not a positive finite number once converted to days"):
         resolve(raw)
@@ -659,39 +659,39 @@ def test_a_rate_or_time_out_of_range_in_days_is_refused_naming_it(update, name, 
 @pytest.mark.parametrize(
     "update, columns",
     [
-        ({"arrival_rate": 1e308, "arrival_rate_time_unit": "hour"}, "arrival_rate \\(the direct path\\)"),
-        ({"arrival_rate": 5e-324}, "arrival_rate \\(the direct path\\)"),
+        ({"demand_rate": 1e308, "demand_rate_time_unit": "hour"}, "demand_rate \\(the direct path\\)"),
+        ({"demand_rate": 5e-324}, "demand_rate \\(the direct path\\)"),
         (
-            {"arrival_rate": None, "mtbr_calendar_time": 1e308, "mtbr_calendar_time_unit": "year"},
+            {"demand_rate": None, "mtbr_calendar_time": 1e308, "mtbr_calendar_time_unit": "year"},
             "mtbr_calendar_time, number_of_systems \\(the calendar path\\)",
         ),
         (
-            {"arrival_rate": None, "operating_hours_per_system": 1e308, "mtbr_hours": 1e-300},
+            {"demand_rate": None, "operating_hours_per_system": 1e308, "mtbr_hours": 1e-300},
             "operating_hours_per_system, mtbr_hours, number_of_systems \\(the derived path\\)",
         ),
     ],
 )
 @pytest.mark.parametrize("bounds", [{}, {"max_stock_level": 2, "max_base_channels": 1, "max_depot_channels": 2}])
-def test_a_failure_rate_out_of_range_is_refused_naming_its_columns(update, columns, bounds):
+def test_a_demand_rate_out_of_range_is_refused_naming_its_columns(update, columns, bounds):
     raw = huge_load(**({"base_mean_repair_time": 1.0} | update | bounds))
 
-    with pytest.raises(ValueError, match=f"pump: the failure rate of one system per day, from {columns}, is not a"):
+    with pytest.raises(ValueError, match=f"pump: the demand rate of one system per day, from {columns}, is not a"):
         resolve(raw)
 
 
 def test_a_load_that_underflows_is_not_taken_for_a_workshop_no_lru_reaches():
-    raw = huge_load(arrival_rate=1e-200, base_mean_repair_time=1e-200, depot_mean_repair_time=1e-200)
+    raw = huge_load(demand_rate=1e-200, base_mean_repair_time=1e-200, depot_mean_repair_time=1e-200)
 
     params = resolve(raw)
 
     # Model 1's horizon on a load of 0, not the 1 channel of a workshop no LRU is routed to
     assert params.max_base_channels == params.max_depot_channels == 10
     decisions = " ".join(check.decision for check in raw.precompute_checks())
-    assert "no failed LRU reaches" not in decisions
+    assert "no removed LRU reaches" not in decisions
     assert "base repair under the same assumptions (0)" in decisions and "the depot's load (0)" in decisions
 
 
-def test_no_failure_sent_to_base_repair_is_a_valid_raw_input():
+def test_no_removal_sent_to_base_repair_is_a_valid_raw_input():
     raw = EXAMPLE.model_copy(update={"share_to_base_repair": 0.0})
     field = FiniteFleetRepairChannelsRawInput.model_fields["share_to_base_repair"]
 
@@ -701,7 +701,7 @@ def test_no_failure_sent_to_base_repair_is_a_valid_raw_input():
 
 def test_a_box_no_array_can_hold_is_refused_naming_the_item():
     # a workshop load of about 1e300, finite, sets max_stock_level to about that
-    raw = huge_load(arrival_rate=1e150, base_mean_repair_time=1e150)
+    raw = huge_load(demand_rate=1e150, base_mean_repair_time=1e150)
     params = resolve(raw)
 
     assert params.max_stock_level > 10**299 and work(params) == math.inf
@@ -748,10 +748,10 @@ def test_required_columns_are_required(dropped):
         FiniteFleetRepairChannelsRawInput(**values)
 
 
-def test_a_failure_rate_needs_one_complete_path():
+def test_a_demand_rate_needs_one_complete_path():
     values = EXAMPLE.model_dump(exclude={"mtbr_hours"})
 
-    with pytest.raises(ValidationError, match="give arrival_rate"):
+    with pytest.raises(ValidationError, match="give demand_rate"):
         FiniteFleetRepairChannelsRawInput(**values)
 
 

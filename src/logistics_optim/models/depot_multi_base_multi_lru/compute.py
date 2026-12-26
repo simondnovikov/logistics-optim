@@ -57,12 +57,12 @@ def pipeline_start(params: DepotMultiBaseMultiLRUInput) -> PipelineStart:
     `depot` and base name: at the pipelines of Model 3's `pipeline_start`."""
     if not any(item.start_at_pipeline_mean for item in params.items):
         return no_start({item.item_name: item.existing_quantity for item in params.items})
-    depot_time = params.transport_time_base_to_depot
+    depot_time = params.transit_time_base_to_depot
     items = []
     for item in params.items:
         held = item.existing_quantity
-        means = {DEPOT: rounded_sum([base.arrival_rate for base in item.bases]) * (depot_time + item.mean_repair_time)}
-        means |= {base.base_name: base.arrival_rate * params.transport_time_depot_to_base for base in item.bases}
+        means = {DEPOT: rounded_sum([base.demand_rate for base in item.bases]) * (depot_time + item.repair_turnaround_time)}
+        means |= {base.base_name: base.demand_rate * params.transit_time_depot_to_base for base in item.bases}
         items.append(
             ItemStart(
                 item.item_name,
@@ -119,9 +119,9 @@ def as_model_3(params: DepotMultiBaseMultiLRUInput, item: LRUItem) -> DepotMulti
     return DepotMultiBaseSingleLRUInput(
         item_name=item.item_name,
         unit_price=item.unit_price,
-        mean_repair_time=item.mean_repair_time,
-        transport_time_base_to_depot=params.transport_time_base_to_depot,
-        transport_time_depot_to_base=params.transport_time_depot_to_base,
+        repair_turnaround_time=item.repair_turnaround_time,
+        transit_time_base_to_depot=params.transit_time_base_to_depot,
+        transit_time_depot_to_base=params.transit_time_depot_to_base,
         bases=item.bases,
         cost_cap=min(params.cost_cap, item.unit_price * spares),
         approximation=params.approximation,

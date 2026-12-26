@@ -132,7 +132,7 @@ def rounding_checks(
             "postcheck",
             "all",
             finding,
-            "That number of units, or the time it stands for at the arrival rate, is below the smallest positive "
+            "That number of units, or the time it stands for at the demand rate, is below the smallest positive "
             "double, so the pipeline and its backorders are taken as 0.",
             "info",
         )

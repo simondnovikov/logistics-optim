@@ -2,6 +2,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...pipeline_start import START_DESCRIPTION
 
+# what every demand figure counts, in every model
+REMOVALS_COUNTED = (
+    "Every removal that sends a unit to the workshop counts, scheduled ones included, since each needs a spare."
+)
+# the repair time where it is all that keeps a unit off the shelf (Models 1, 2 and 8)
+TURNAROUND_DESCRIPTION = (
+    "Mean time from the removal of a unit to its return to the shelf as a spare. Every wait in between is in it: the "
+    "model adds none."
+)
+
 
 class SingleBaseSingleLRUInput(BaseModel):
     """Inputs for Model 1: one base, one repairable line-replaceable unit.
@@ -12,13 +22,13 @@ class SingleBaseSingleLRUInput(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    arrival_rate: float = Field(
+    demand_rate: float = Field(
         gt=0,
-        description="Poisson intensity of defect arrivals (lambda), in units per time unit.",
+        description=f"Poisson intensity of removals (lambda), in units per time unit. {REMOVALS_COUNTED}",
     )
-    mean_repair_time: float = Field(
+    repair_turnaround_time: float = Field(
         gt=0,
-        description="Expected repair time per unit (T), in the same time unit as arrival_rate.",
+        description=f"{TURNAROUND_DESCRIPTION} In the same time unit as demand_rate (T).",
     )
     unit_price: float = Field(gt=0, description="Price of one spare (c).")
     max_stock_level: int = Field(

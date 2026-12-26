@@ -33,12 +33,12 @@ Every number is finite.
 |---|---|---|
 | `item_name` | text | Label of the item. |
 | `unit_price` | float, above 0 | The same at the depot and the base. |
-| `failures_per_operating_hour` | float, above 0 | Expected failures of one installed unit per operating hour, not of one system: a system's are `quantity_per_system` times as many. |
+| `removals_per_operating_hour` | float, above 0 | Expected removals of one installed unit per operating hour, not of one system: a system's are `quantity_per_system` times as many. |
 | `quantity_per_system` | int, at least 1, default 1 | Units installed on each system. |
-| `nrts_share` | float, 0 to 1 | Share of failures the base cannot repair and sends to the depot, from 0 to 1. |
-| `base_repair_time` | int, at least 0 | A whole number of days, 0 allowed. |
-| `order_and_ship_time` | int, at least 0 | From the base's order to the depot's unit arriving at the base; a whole number of days, 0 allowed. |
-| `depot_repair_time` | int, at least 0 | Including the transport of the defect unit to the depot; a whole number of days, 0 allowed. |
+| `depot_repair_share` | float, 0 to 1 | Share of removed units that the base cannot repair and sends to the depot, from 0 to 1. |
+| `base_repair_turnaround_time` | int, at least 0 | Time from the removal of a unit that the base repairs to its return to the base's shelf, every wait in between included: the model adds none; a whole number of days, 0 allowed. |
+| `order_and_shipping_time` | int, at least 0 | Time from the base's order, placed when a unit is removed, to the arrival of a unit that the depot has in stock; the model adds the wait while the depot has none; a whole number of days, 0 allowed. |
+| `depot_repair_and_transit_time` | int, at least 0 | Time from the removal of a unit that the depot repairs to the depot's shelf, its way to the depot included; the way back is `order_and_shipping_time`, and the model adds the base's wait while the depot has none; a whole number of days, 0 allowed. |
 | `max_stock_level` | int, at least 0 | The highest total stock, depot and base together, the item is tabulated up to. |
 | `start_at_pipeline_mean` | bool, default `False` | Whether this item starts at the mean of each of its pipelines, rounded down, instead of at no stock (see the range below). |
 
@@ -48,23 +48,24 @@ Every number is finite.
 it is three sheets:
 
 - `items` — one `ItemRawInput` row per item: `item_name`, `unit_price`,
-  `quantity_per_system`, `nrts_share`, the three times each with its own
-  `_unit` column (`day` by default), and optionally `max_stock_level`. The
-  failure rate per operating hour comes from either of two paths
-  (`INPUT_PATHS`, below), with column names Models 1 to 7, 10 and 11 also use.
-  Here both are per installed unit, not per system: an item installed
-  twice on each system fails twice as often per system operating hour.
-  Models 1 to 7, 10 and 11 read the same columns per system, all installed units
-  together, so at a `quantity_per_system` above 1 the same value means a
-  different rate there.
-  `path_checks()` records which was used and warns when the other is
-  complete and more than 1% away. A time that is not a whole number of
-  days once converted (36 hours) is refused, since the model counts days,
-  and the message asks for it rounded to whole days; so is a time too
-  large to convert to days (`too_many_days`). `days(name)` gives one of
-  the times in days. An item may not be named as another with `_depot` at
-  its end: its stock would have the column of the other's stock at the depot
-  (`shared_stock_column`; the final input refuses it too).
+  `quantity_per_system`, `depot_repair_share`, the three times each with its
+  own `_unit` column (`day` by default), and optionally `max_stock_level`. The
+  removals per operating hour come from either of two paths (`INPUT_PATHS`,
+  below), every removal that sends a unit to the workshop counted, scheduled
+  ones included, since each needs a spare (a mean time between failures, MTBF,
+  is another figure), with column names Models 1 to 7, 10 and 11 also use.
+  Here both are per installed unit, not per system: an item installed twice on
+  each system is removed twice as often per system operating hour. Models 1 to
+  7, 10 and 11 read the same columns per system, all installed units together,
+  so at a `quantity_per_system` above 1 the same value means a different rate
+  there. `path_checks()` records which was used and warns when the other is
+  complete and more than 1% away. A time that is not a whole number of days
+  once converted (36 hours) is refused, since the model counts days, and the
+  message asks for it rounded to whole days; so is a time too large to convert
+  to days (`too_many_days`). `days(name)` gives one of the times in days. An
+  item may not be named as another with `_depot` at its end: its stock would
+  have the column of the other's stock at the depot (`shared_stock_column`;
+  the final input refuses it too).
 - `operating_program` — one `OperatingPeriodRawInput` row per period:
   `from_day` and `operating_hours_per_day`. Rows may come in any order; one
   must start on day 0, and no two on the same day. One row per day is a
@@ -79,16 +80,16 @@ blank.
 |---|---|---|---|
 | `items` | `item_name` | Label of the item (required); must differ between rows (`repeated_item_name`). | — |
 | `items` | `unit_price` | Price of one spare, the same at the depot and the base (required). | price |
-| `items` | `mtbr_hours` | Mean operating hours between removals of one installed unit (not of one system). | operating hours |
+| `items` | `mtbr_hours` | Mean time between removals (MTBR) of one installed unit (not of one system), in operating hours. | operating hours |
 | `items` | `removals_per_1000_hours` | Removals of one installed unit per 1,000 operating hours: `1000 / mtbr_hours`. | per 1,000 operating hours |
 | `items` | `quantity_per_system` | Units installed on each system; 1 when blank. | units |
-| `items` | `nrts_share` | Share of failures not reparable at the base, sent to the depot, from 0 to 1 (required). | fraction |
-| `items` | `base_repair_time` | Repair time at the base (required). | `base_repair_time_unit` |
-| `items` | `base_repair_time_unit` | Its time unit. | time unit |
-| `items` | `order_and_ship_time` | Time from the base's order to the depot's unit arriving (required). | `order_and_ship_time_unit` |
-| `items` | `order_and_ship_time_unit` | Its time unit. | time unit |
-| `items` | `depot_repair_time` | Repair time at the depot, including the transport of the defect unit there (required). | `depot_repair_time_unit` |
-| `items` | `depot_repair_time_unit` | Its time unit. | time unit |
+| `items` | `depot_repair_share` | Share of removed units that the base cannot repair and sends to the depot, from 0 to 1 (required). | fraction |
+| `items` | `base_repair_turnaround_time` | Time from the removal of a unit that the base repairs to its return to the base's shelf, every wait in between included: the model adds none (required). | `base_repair_turnaround_time_unit` |
+| `items` | `base_repair_turnaround_time_unit` | Its time unit. | time unit |
+| `items` | `order_and_shipping_time` | Time from the base's order, placed when a unit is removed, to the arrival of a unit that the depot has in stock; the model adds the wait while the depot has none (required). | `order_and_shipping_time_unit` |
+| `items` | `order_and_shipping_time_unit` | Its time unit. | time unit |
+| `items` | `depot_repair_and_transit_time` | Time from the removal of a unit that the depot repairs to the depot's shelf, its way to the depot included; the way back is `order_and_shipping_time`, and the model adds the base's wait while the depot has none (required). | `depot_repair_and_transit_time_unit` |
+| `items` | `depot_repair_and_transit_time_unit` | Its time unit. | time unit |
 | `items` | `max_stock_level` | Highest total stock (depot and base) to tabulate; when blank, see `resolve()`. | stock level |
 | `items` | `start_at_pipeline_mean` | TRUE to start this item at the mean number of units in each of its pipelines, rounded down, and buy that stock; FALSE when blank (see the range). | — |
 | `operating_program` | `from_day` | First day of the period; the period from day 0 also covers every day before it (required). | day |
@@ -100,28 +101,28 @@ blank.
 
 `ItemRawInput.INPUT_PATHS`:
 
-| Target field | Path | Columns | Failures per operating hour |
+| Target field | Path | Columns | Removals per operating hour |
 |---|---|---|---|
-| `failures_per_operating_hour` | `mtbr` | `mtbr_hours` | operating hours between removals of one installed unit, the rate being its inverse |
-| `failures_per_operating_hour` | `removal_rate` | `removals_per_1000_hours` | divided by 1,000 |
+| `removals_per_operating_hour` | `mtbr` | `mtbr_hours` | operating hours between removals of one installed unit, the rate being its inverse |
+| `removals_per_operating_hour` | `removal_rate` | `removals_per_1000_hours` | divided by 1,000 |
 
 ### `resolve(raw)`
 
-`resolve()` takes the failure rate from the first complete path, the times
-in days and the periods in order of day. An item without
+`resolve()` takes the removals per operating hour from the first complete
+path, the times in days and the periods in order of day. An item without
 `max_stock_level` gets Model 1's `default_max_stock_level` of its largest
 pipeline mean on the evaluation day (`largest_pipeline_mean`); without
-`cost_cap`, the cap is every item's `max_stock_level` bought (the
-cheapest `unit_price` where that is 0), so the list runs until every item is
-bought out (`logistics_optim.names.default_cost_cap`). A default that is
-not a finite number, an item's own cost or their total, is refused with a
-`ValueError` naming the item, or saying that the total is not finite, and
-suggesting `cost_cap` or a lower `max_stock_level`.
+`cost_cap`, the cap is every item's `max_stock_level` bought (the cheapest
+`unit_price` where that is 0), so the list runs until every item is bought out
+(`logistics_optim.names.default_cost_cap`). A default that is not a finite
+number, an item's own cost or their total, is refused with a `ValueError`
+naming the item, or saying that the total is not finite, and suggesting
+`cost_cap` or a lower `max_stock_level`.
 
 ## Computation (`compute.py`)
 
 Pipelines on the evaluation day T, for one item, demand on day k being
-failures per operating hour x operating hours of day k x quantity per system:
+removals per operating hour x operating hours of day k x quantity per system:
 
 - `ProgramHours(program)` — the fleet's operating hours on any run of days
   of one program: called with `first` and `last`, the hours of those days,
@@ -138,13 +139,13 @@ Builds a `ProgramHours` for a single call.
 ### `pipeline_means(item, hours, day)`
 
 The mean (equal to the variance) number of units in base repair (the base's
-repairs of the last BRT days), in order and ship (the depot's demands of
-the last OST days), and in depot repair on day T - OST (the depot's demands
-of the DRT days ending there), from the program's `ProgramHours`. Each mean
-is formed exactly, from the exact hours and the inputs' exact values, and
-rounded once, so it is a double wherever its value is one, even where the
-hours alone are not (a tiny failure rate over a huge program); a pipeline
-no failure goes into (an `nrts_share` of 0 or 1) is 0.
+repairs of the last BRT days), in order and shipping (the depot's demands of
+the last OST days), and in depot repair on day T - OST (the depot's demands of
+the DRT days ending there), from the program's `ProgramHours`. Each mean is
+formed exactly, from the exact hours and the inputs' exact values, and rounded
+once, so it is a double wherever its value is one, even where the hours alone
+are not (a tiny removal rate over a huge program); a pipeline no removed unit
+goes into (a `depot_repair_share` of 0 or 1) is 0.
 
 ### `largest_pipeline_mean(item, hours, day)`
 
@@ -167,8 +168,8 @@ repair.
 ### `base_table(params, item, depot_stock, depot_ebo, depot_vbo, max_stock_level, *, raised_precision=False)`
 
 The base's backorder table at one depot stock: the base's pipeline has mean
-base repair + order and ship + the depot's expected backorders, and
-variance base repair + order and ship + the depot's backorder variance, and
+base repair + order and shipping + the depot's expected backorders, and
+variance base repair + order and shipping + the depot's backorder variance, and
 is taken:
 
 - as Poisson under `metric`, and under `vari-metric` when the depot
@@ -293,10 +294,10 @@ target.
 ## Range, precision and checks
 
 With `start_at_pipeline_mean` on, an item starts at the mean number of its
-units in base repair, in order and ship and in depot repair on the evaluation
-day, the three pipeline means of `precompute`'s record added up, rounded down.
-That is its total stock, which its table splits between the depot and the
-base. The items with the option off start at none.
+units in base repair, in order and shipping and in depot repair on the
+evaluation day, the three pipeline means of `precompute`'s record added up,
+rounded down. That is its total stock, which its table splits between the
+depot and the base. The items with the option off start at none.
 
 That stock is bought: `cumulative_cost` counts it in every row, and so do the
 limits on the cost. From there each step is the heuristic's, with the item
@@ -358,7 +359,7 @@ Raises the `ValueError` above, naming the item.
 
 ### `precompute(raw, params, *, raised_precision=False)`
 
-Records, per item, the failure-rate path checks (when `raw` has them), the
+Records, per item, the removal-rate path checks (when `raw` has them), the
 three pipeline means on the evaluation day, and an `info` check saying its
 tables are computed in doubles, with its largest mean, or, when asked, in
 decimal; then the checks of the start at the pipelines' means and an `info`
@@ -485,10 +486,10 @@ The rest:
   (`core_table` is `analytic_shopping_list`), with the `items`,
   `operating_program` and `settings` sheets above.
 
-Not covered here: resupply times that change between peace and war,
-suspended resupply, condemnations, SRUs, several bases, an application
-percentage below 1, items that are not cannibalized, demand driven by
-sorties rather than operating hours, several evaluation days at once, a
-factor on the operating hours or NRTS share that changes with the day, and choosing
-spares to reach a confidence of at most D systems down rather than an
-expected number (the source's Section 4.2.1).
+Not covered here: resupply times that change between peace and war, suspended
+resupply, condemnations, SRUs, several bases, an application percentage below
+1, items that are not cannibalized, demand driven by sorties rather than
+operating hours, several evaluation days at once, a factor on the operating
+hours or depot repair share that changes with the day, and choosing spares to
+reach a confidence of at most D systems down rather than an expected number
+(the source's Section 4.2.1).

@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ...names import check_unique, check_within_horizon
 from ...pipeline_start import START_DESCRIPTION
+from ..single_base_single_lru.schema import REMOVALS_COUNTED, TURNAROUND_DESCRIPTION
 
 
 class LRUItem(BaseModel):
@@ -12,13 +13,13 @@ class LRUItem(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     item_name: str = Field(description="Label for this LRU, used in output tables and plots.")
-    arrival_rate: float = Field(
+    demand_rate: float = Field(
         gt=0,
-        description="Poisson intensity of defect arrivals (lambda_j), in units per time unit.",
+        description=f"Poisson intensity of removals (lambda_j), in units per time unit. {REMOVALS_COUNTED}",
     )
-    mean_repair_time: float = Field(
+    repair_turnaround_time: float = Field(
         gt=0,
-        description="Expected repair time per unit (T_j), in the same time unit as arrival_rate.",
+        description=f"{TURNAROUND_DESCRIPTION} In the same time unit as demand_rate (T_j).",
     )
     unit_price: float = Field(gt=0, description="Price of one spare (c_j).")
     max_stock_level: int = Field(

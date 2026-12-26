@@ -1,8 +1,8 @@
 """Organization-facing input for Model 9, and its resolution into the
 model-ready `DepotSingleBaseMultiLRUFlyingProgramInput`.
 
-Three sheets: `items` (one row per LRU: price, failure rate per operating hour
-in either of two ways, quantity per system, NRTS share, the three resupply
+Three sheets: `items` (one row per LRU: price, removals per operating hour
+in either of two ways, quantity per system, depot repair share, the three resupply
 times each with its own unit), `operating_program` (one row per period of
 constant daily operating hours, from day 0) and `settings` (the evaluation
 day, fleet size, cost cap, approximation).
@@ -36,8 +36,13 @@ from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, convert_duration
 
 from ..single_base_single_lru.compute import default_max_stock_level
+from ..single_base_single_lru.raw_schema import NOT_MTBF
+from ..single_base_single_lru.schema import REMOVALS_COUNTED
 from .compute import ProgramHours, largest_pipeline_mean
 from .schema import (
+    BASE_TURNAROUND_DESCRIPTION,
+    DEPOT_REPAIR_AND_TRANSIT_DESCRIPTION,
+    ORDER_AND_SHIPPING_DESCRIPTION,
     Approximation,
     DepotSingleBaseMultiLRUFlyingProgramInput,
     LRUItem,
@@ -49,7 +54,7 @@ from .schema import (
 # a time within this many days of a whole number of days is that number
 WHOLE_DAY_TOLERANCE = 1e-9
 
-_TIMES = ("base_repair_time", "order_and_ship_time", "depot_repair_time")
+_TIMES = ("base_repair_turnaround_time", "order_and_shipping_time", "depot_repair_and_transit_time")
 
 
 def whole_days(value: float, unit: TimeUnit) -> int | None:
@@ -63,15 +68,15 @@ def whole_days(value: float, unit: TimeUnit) -> int | None:
 
 
 class ItemRawInput(BaseModel):
-    """One LRU, as a row of the `items` sheet. Its failure rate per operating
-    hour is given in either of two ways (`INPUT_PATHS`), with column names
+    """One LRU, as a row of the `items` sheet. Its removals per operating
+    hour are given in either of two ways (`INPUT_PATHS`), with column names
     Models 1 to 7, 10 and 11 also use: here per installed unit, there per system, all
     units together, so at a `quantity_per_system` above 1 they differ."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
     INPUT_PATHS: ClassVar[dict[str, dict[str, tuple[str, ...]]]] = {
-        "failures_per_operating_hour": {
+        "removals_per_operating_hour": {
             "mtbr": ("mtbr_hours",),
             "removal_rate": ("removals_per_1000_hours",),
         }
@@ -82,30 +87,35 @@ class ItemRawInput(BaseModel):
     mtbr_hours: float | None = Field(
         default=None,
         gt=0,
-        description="Mean operating hours between removals of one installed unit (not of one system): a system's "
-        "removals of the item are quantity_per_system times as many.",
+        description="Mean time between removals (MTBR) of one installed unit (not of one system), in operating hours: a "
+        f"system's removals of the item are quantity_per_system times as many. {REMOVALS_COUNTED} {NOT_MTBF}",
     )
     removals_per_1000_hours: float | None = Field(
         default=None,
         gt=0,
         description="Removals of one installed unit (not of one system) per 1,000 operating hours: 1000 / mtbr_hours; "
-        "a system's are quantity_per_system times as many.",
+        f"a system's are quantity_per_system times as many. {REMOVALS_COUNTED}",
     )
     quantity_per_system: int = Field(default=1, ge=1, description="Units installed on each system.")
-    nrts_share: float = Field(
-        ge=0, le=1, description="Share of failures not reparable at the base, sent to the depot (NRTS), from 0 to 1."
+    depot_repair_share: float = Field(
+        ge=0, le=1, description="Share of removed units that the base cannot repair and sends to the depot, from 0 to 1."
     )
-    base_repair_time: float = Field(ge=0, description="Repair time at the base, in base_repair_time_unit.")
-    base_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of base_repair_time.")
-    order_and_ship_time: float = Field(
-        ge=0, description="Time from the base's order to the depot's unit arriving, in order_and_ship_time_unit."
+    base_repair_turnaround_time: float = Field(
+        ge=0, description=f"{BASE_TURNAROUND_DESCRIPTION} In base_repair_turnaround_time_unit."
     )
-    order_and_ship_time_unit: TimeUnit = Field(default="day", description="Time unit of order_and_ship_time.")
-    depot_repair_time: float = Field(
-        ge=0,
-        description="Repair time at the depot, including the transport of the defect unit there, in its _unit.",
+    base_repair_turnaround_time_unit: TimeUnit = Field(
+        default="day", description="Time unit of base_repair_turnaround_time."
     )
-    depot_repair_time_unit: TimeUnit = Field(default="day", description="Time unit of depot_repair_time.")
+    order_and_shipping_time: float = Field(
+        ge=0, description=f"{ORDER_AND_SHIPPING_DESCRIPTION} In order_and_shipping_time_unit."
+    )
+    order_and_shipping_time_unit: TimeUnit = Field(default="day", description="Time unit of order_and_shipping_time.")
+    depot_repair_and_transit_time: float = Field(
+        ge=0, description=f"{DEPOT_REPAIR_AND_TRANSIT_DESCRIPTION} In depot_repair_and_transit_time_unit."
+    )
+    depot_repair_and_transit_time_unit: TimeUnit = Field(
+        default="day", description="Time unit of depot_repair_and_transit_time."
+    )
     max_stock_level: int | None = Field(
         default=None,
         ge=0,
@@ -141,27 +151,27 @@ class ItemRawInput(BaseModel):
         return whole_days(getattr(self, name), getattr(self, f"{name}_unit"))
 
     def path_checks(self) -> list[Check]:
-        """Which path gave the failure rate, and a warning for the other if
+        """Which path gave the removals per operating hour, and a warning for the other if
         it is complete and more than 1% away."""
-        used, *others = complete_paths(self, "failures_per_operating_hour")
-        rate = failures_from_path(self, used)
+        used, *others = complete_paths(self, "removals_per_operating_hour")
+        rate = removals_from_path(self, used)
         checks = [
             Check(
                 "precompute",
                 self.item_name,
-                f"The failures per operating hour can be computed from: {', '.join([used, *others])}.",
+                f"The removals per operating hour can be computed from: {', '.join([used, *others])}.",
                 f"They are taken from the {used} path: {rate:g} per operating hour.",
                 "info",
             )
         ]
         for other in others:
-            other_rate = failures_from_path(self, other)
+            other_rate = removals_from_path(self, other)
             if not math.isfinite(other_rate) or abs(other_rate - rate) > PATHS_AGREE_WITHIN * rate:
                 checks.append(
                     Check(
                         "precompute",
                         self.item_name,
-                        f"The {other} path gives {other_rate:g} failures per operating hour, more than "
+                        f"The {other} path gives {other_rate:g} removals per operating hour, more than "
                         f"{PATHS_AGREE_WITHIN:.0%} away from the {used} path's {rate:g}.",
                         f"The {used} path's value is used; check which of the two inputs is right.",
                         "warning",
@@ -170,8 +180,8 @@ class ItemRawInput(BaseModel):
         return checks
 
 
-def failures_from_path(raw: ItemRawInput, path: str) -> float:
-    """Failures of one installed unit per operating hour, from one complete path."""
+def removals_from_path(raw: ItemRawInput, path: str) -> float:
+    """Removals of one installed unit per operating hour, from one complete path."""
     if path == "mtbr":
         return 1 / raw.mtbr_hours
     return raw.removals_per_1000_hours / 1000
@@ -258,7 +268,7 @@ class DepotSingleBaseMultiLRUFlyingProgramRawInput(BaseModel):
 
 
 def resolve(raw: DepotSingleBaseMultiLRUFlyingProgramRawInput) -> DepotSingleBaseMultiLRUFlyingProgramInput:
-    """The model-ready input: failures per operating hour from the first
+    """The model-ready input: removals per operating hour from the first
     complete path, times in whole days, the periods in order of day. An
     item without `max_stock_level` gets Model 1's default horizon for its
     largest pipeline on the evaluation day, and without `cost_cap` the list
@@ -271,14 +281,14 @@ def resolve(raw: DepotSingleBaseMultiLRUFlyingProgramRawInput) -> DepotSingleBas
         item = LRUItem(
             item_name=raw_item.item_name,
             unit_price=raw_item.unit_price,
-            failures_per_operating_hour=failures_from_path(
-                raw_item, complete_path(raw_item, "failures_per_operating_hour")
+            removals_per_operating_hour=removals_from_path(
+                raw_item, complete_path(raw_item, "removals_per_operating_hour")
             ),
             quantity_per_system=raw_item.quantity_per_system,
-            nrts_share=raw_item.nrts_share,
-            base_repair_time=raw_item.days("base_repair_time"),
-            order_and_ship_time=raw_item.days("order_and_ship_time"),
-            depot_repair_time=raw_item.days("depot_repair_time"),
+            depot_repair_share=raw_item.depot_repair_share,
+            base_repair_turnaround_time=raw_item.days("base_repair_turnaround_time"),
+            order_and_shipping_time=raw_item.days("order_and_shipping_time"),
+            depot_repair_and_transit_time=raw_item.days("depot_repair_and_transit_time"),
             max_stock_level=0,
             start_at_pipeline_mean=raw_item.start_at_pipeline_mean,
         )

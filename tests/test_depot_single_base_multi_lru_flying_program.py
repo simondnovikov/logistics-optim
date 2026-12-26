@@ -77,11 +77,11 @@ ONE_PROGRAM = [
 ONE_ITEM = LRUItem(
     item_name="lru",
     unit_price=1.0,
-    failures_per_operating_hour=0.012,
-    nrts_share=0.4,
-    base_repair_time=4,
-    order_and_ship_time=2,
-    depot_repair_time=8,
+    removals_per_operating_hour=0.012,
+    depot_repair_share=0.4,
+    base_repair_turnaround_time=4,
+    order_and_shipping_time=2,
+    depot_repair_and_transit_time=8,
     max_stock_level=40,
 )
 
@@ -108,22 +108,22 @@ def small(approximation: str = "vari-metric", number_of_systems: int = 3) -> Dep
             LRUItem(
                 item_name="a",
                 unit_price=2.0,
-                failures_per_operating_hour=0.02,
-                nrts_share=0.6,
-                base_repair_time=2,
-                order_and_ship_time=2,
-                depot_repair_time=6,
+                removals_per_operating_hour=0.02,
+                depot_repair_share=0.6,
+                base_repair_turnaround_time=2,
+                order_and_shipping_time=2,
+                depot_repair_and_transit_time=6,
                 max_stock_level=9,
             ),
             LRUItem(
                 item_name="b",
                 unit_price=1.0,
-                failures_per_operating_hour=0.01,
+                removals_per_operating_hour=0.01,
                 quantity_per_system=2,
-                nrts_share=0.3,
-                base_repair_time=3,
-                order_and_ship_time=1,
-                depot_repair_time=4,
+                depot_repair_share=0.3,
+                base_repair_turnaround_time=3,
+                order_and_shipping_time=1,
+                depot_repair_and_transit_time=4,
                 max_stock_level=8,
             ),
         ],
@@ -155,8 +155,8 @@ def direct_pmf(params, item, depot_stock: int):
     term (3-10, 3-11, 3-15)."""
     means = means_of(item, params)
     depot_mean, depot_variance = direct_depot_moments(means["depot_repair"], depot_stock)
-    mean = means["base_repair"] + means["order_and_ship"] + depot_mean
-    variance = means["base_repair"] + means["order_and_ship"] + depot_variance
+    mean = means["base_repair"] + means["order_and_shipping"] + depot_mean
+    variance = means["base_repair"] + means["order_and_shipping"] + depot_variance
     if params.approximation == "metric" or depot_stock == 0 or variance <= mean:
         return lambda k: poisson_pmf(mean, k)
     return lambda k: negative_binomial_pmf(mean, variance / mean, k)
@@ -197,16 +197,16 @@ def test_pipeline_means_are_the_integral_of_the_intensity_over_the_service_time(
     intensity over the last d (Appendix A, cases B and E)."""
     item = small().items[0]
     program = small().operating_program
-    rate = item.failures_per_operating_hour * item.quantity_per_system
+    rate = item.removals_per_operating_hour * item.quantity_per_system
     means = pipeline_means(item, ProgramHours(program), day)
-    ost, drt = item.order_and_ship_time, item.depot_repair_time
+    ost, drt = item.order_and_shipping_time, item.depot_repair_and_transit_time
 
     assert means["base_repair"] == pytest.approx(
-        (1 - item.nrts_share) * integrated_demand(program, rate, day - item.base_repair_time, day), rel=1e-9
+        (1 - item.depot_repair_share) * integrated_demand(program, rate, day - item.base_repair_turnaround_time, day), rel=1e-9
     )
-    assert means["order_and_ship"] == pytest.approx(item.nrts_share * integrated_demand(program, rate, day - ost, day), rel=1e-9)
+    assert means["order_and_shipping"] == pytest.approx(item.depot_repair_share * integrated_demand(program, rate, day - ost, day), rel=1e-9)
     assert means["depot_repair"] == pytest.approx(
-        item.nrts_share * integrated_demand(program, rate, day - ost - drt, day - ost), rel=1e-9
+        item.depot_repair_share * integrated_demand(program, rate, day - ost - drt, day - ost), rel=1e-9
     )
 
 
@@ -217,14 +217,14 @@ def test_demand_starting_on_day_1_fills_a_fixed_service_linearly(day):
     to m * min(t, d)."""
     item = ONE_ITEM
     program = [OperatingPeriod(from_day=0, operating_hours_per_day=0.0), OperatingPeriod(from_day=1, operating_hours_per_day=300.0)]
-    m = item.failures_per_operating_hour * 300.0
-    nrts, ost = item.nrts_share, item.order_and_ship_time
+    m = item.removals_per_operating_hour * 300.0
+    to_depot, ost = item.depot_repair_share, item.order_and_shipping_time
 
     means = pipeline_means(item, ProgramHours(program), day)
 
-    assert means["base_repair"] == pytest.approx(m * (1 - nrts) * min(day, item.base_repair_time))
-    assert means["order_and_ship"] == pytest.approx(m * nrts * min(day, ost))
-    assert means["depot_repair"] == pytest.approx(m * nrts * min(max(day - ost, 0), item.depot_repair_time))
+    assert means["base_repair"] == pytest.approx(m * (1 - to_depot) * min(day, item.base_repair_turnaround_time))
+    assert means["order_and_shipping"] == pytest.approx(m * to_depot * min(day, ost))
+    assert means["depot_repair"] == pytest.approx(m * to_depot * min(max(day - ost, 0), item.depot_repair_and_transit_time))
 
 
 def test_operating_hours_add_up_days_before_0_at_the_day_0_rate():
@@ -267,7 +267,7 @@ def test_item_tables_match_direct_sums(approximation):
             assert row[["depot_expected_backorders", "depot_backorder_variance"]].tolist() == pytest.approx(
                 [depot_mean, depot_variance], abs=1e-12
             )
-            local = means["base_repair"] + means["order_and_ship"]
+            local = means["base_repair"] + means["order_and_shipping"]
             assert row["pipeline_mean"] == pytest.approx(local + depot_mean, abs=1e-12)
             pmf = direct_pmf(params, item, int(row["depot_stock_level"]))
             for d in range(params.number_of_systems + 1):
@@ -284,7 +284,7 @@ def test_the_split_moves_spares_to_the_depot_where_that_lowers_base_backorders()
 
 
 def test_with_nothing_sent_to_the_depot_no_spare_is_held_there():
-    item = ONE_ITEM.model_copy(update={"nrts_share": 0.0})
+    item = ONE_ITEM.model_copy(update={"depot_repair_share": 0.0})
     params = one().model_copy(update={"items": [item]})
     table = item_table(params, item)
 
@@ -409,12 +409,12 @@ def far_beyond_the_fleet() -> DepotSingleBaseMultiLRUFlyingProgramInput:
     """An expensive item with a short pipeline listed before 40 cheap items
     whose pipelines each hold down more than the fleet: with no spares the
     probability of at most 4 systems down is below the smallest double."""
-    pipeline = {"nrts_share": 0.3, "base_repair_time": 4, "order_and_ship_time": 2, "depot_repair_time": 9}
+    pipeline = {"depot_repair_share": 0.3, "base_repair_turnaround_time": 4, "order_and_shipping_time": 2, "depot_repair_and_transit_time": 9}
     items = [
-        LRUItem(item_name="expensive", unit_price=500.0, failures_per_operating_hour=0.0004, max_stock_level=15, **pipeline)
+        LRUItem(item_name="expensive", unit_price=500.0, removals_per_operating_hour=0.0004, max_stock_level=15, **pipeline)
     ]
     items += [
-        LRUItem(item_name=f"cheap{i}", unit_price=10.0 + i, failures_per_operating_hour=0.012, max_stock_level=60, **pipeline)
+        LRUItem(item_name=f"cheap{i}", unit_price=10.0 + i, removals_per_operating_hour=0.012, max_stock_level=60, **pipeline)
         for i in range(40)
     ]
     return DepotSingleBaseMultiLRUFlyingProgramInput(
@@ -601,14 +601,14 @@ def two_items_to_full_availability(
     """Two items alike but for their price, with stock far beyond what 50
     digits tell apart; with `hold`, a third one whose single spare leaves
     availability near 0.61."""
-    times = {"nrts_share": 0.5, "base_repair_time": 2, "order_and_ship_time": 4, "depot_repair_time": 10}
+    times = {"depot_repair_share": 0.5, "base_repair_turnaround_time": 2, "order_and_shipping_time": 4, "depot_repair_and_transit_time": 10}
     top_a, top_b = max_stock_levels
     items = [
-        LRUItem(item_name="a", unit_price=1.0, failures_per_operating_hour=0.001, max_stock_level=top_a, **times),
-        LRUItem(item_name="b", unit_price=2.0, failures_per_operating_hour=0.001, max_stock_level=top_b, **times),
+        LRUItem(item_name="a", unit_price=1.0, removals_per_operating_hour=0.001, max_stock_level=top_a, **times),
+        LRUItem(item_name="b", unit_price=2.0, removals_per_operating_hour=0.001, max_stock_level=top_b, **times),
     ]
     if hold:
-        items.append(LRUItem(item_name="hold", unit_price=1.0, failures_per_operating_hour=0.02, max_stock_level=1, **times))
+        items.append(LRUItem(item_name="hold", unit_price=1.0, removals_per_operating_hour=0.02, max_stock_level=1, **times))
     return DepotSingleBaseMultiLRUFlyingProgramInput(
         items=items,
         operating_program=[OperatingPeriod(from_day=0, operating_hours_per_day=operating_hours_per_day)],
@@ -708,12 +708,12 @@ def random_input(rng: np.random.Generator) -> DepotSingleBaseMultiLRUFlyingProgr
             LRUItem(
                 item_name=name,
                 unit_price=float(rng.choice([1.0, 3.0, 20.0, 400.0])),
-                failures_per_operating_hour=float(rng.uniform(0.0005, 0.01)),
+                removals_per_operating_hour=float(rng.uniform(0.0005, 0.01)),
                 quantity_per_system=int(rng.integers(1, 3)),
-                nrts_share=float(rng.uniform(0, 1)),
-                base_repair_time=int(rng.integers(1, 5)),
-                order_and_ship_time=int(rng.integers(1, 5)),
-                depot_repair_time=int(rng.integers(1, 12)),
+                depot_repair_share=float(rng.uniform(0, 1)),
+                base_repair_turnaround_time=int(rng.integers(1, 5)),
+                order_and_shipping_time=int(rng.integers(1, 5)),
+                depot_repair_and_transit_time=int(rng.integers(1, 12)),
                 max_stock_level=int(rng.integers(20, 41)),
             )
             for name in "abc"
@@ -922,8 +922,8 @@ def test_items_with_the_same_pipelines_share_a_table_computed_once(monkeypatch):
 
 def test_items_with_equal_pipelines_but_another_quantity_per_system_share_no_table():
     params = resolve(EXAMPLE)
-    single = params.items[0].model_copy(update={"quantity_per_system": 1, "failures_per_operating_hour": 0.002})
-    double = single.model_copy(update={"item_name": "double", "quantity_per_system": 2, "failures_per_operating_hour": 0.001})
+    single = params.items[0].model_copy(update={"quantity_per_system": 1, "removals_per_operating_hour": 0.002})
+    double = single.model_copy(update={"item_name": "double", "quantity_per_system": 2, "removals_per_operating_hour": 0.001})
     params = params.model_copy(update={"items": [single, double]})
 
     tables = item_tables(params)
@@ -939,11 +939,11 @@ def test_the_bounds_work_counts_with_hold_at_every_depot_stock(top):
     hours = ProgramHours(params.operating_program)
     excesses = []
     for item in params.items:
-        item = item.model_copy(update={"max_stock_level": top, "failures_per_operating_hour": 20 * item.failures_per_operating_hour})
+        item = item.model_copy(update={"max_stock_level": top, "removals_per_operating_hour": 20 * item.removals_per_operating_hour})
         means = pipeline_means(item, hours, params.evaluation_day)
         least, ratio = compute._base_pipeline_bounds(params, means, top)
         depot = depot_table(params, item)
-        local = means["base_repair"] + means["order_and_ship"]
+        local = means["base_repair"] + means["order_and_shipping"]
         mean = local + depot["expected_backorders"]
         excess = (depot["backorder_variance"] - depot["expected_backorders"]) / mean
         assert (mean >= least * (1 - 1e-12)).all() and (1 + excess <= ratio).all(), item.item_name
@@ -966,13 +966,13 @@ def test_confidences_next_to_1_keep_their_distance_from_it():
 
 
 def test_a_pipeline_mean_beyond_a_double_is_refused_and_an_empty_one_is_0_however_long():
-    item = ONE_ITEM.model_copy(update={"nrts_share": 1.0, "base_repair_time": 10**12})
+    item = ONE_ITEM.model_copy(update={"depot_repair_share": 1.0, "base_repair_turnaround_time": 10**12})
     params = one().model_copy(
         update={"items": [item], "operating_program": [OperatingPeriod(from_day=0, operating_hours_per_day=1e300)]}
     )
     assert means_of(item, params)["base_repair"] == 0.0
 
-    beyond = params.model_copy(update={"items": [item.model_copy(update={"order_and_ship_time": 10**11})]})
+    beyond = params.model_copy(update={"items": [item.model_copy(update={"order_and_shipping_time": 10**11})]})
     with pytest.raises(ValueError, match="beyond the range of a double"):
         precompute(None, beyond)
     with pytest.raises(ValueError, match="beyond the range of a double"):
@@ -982,11 +982,11 @@ def test_a_pipeline_mean_beyond_a_double_is_refused_and_an_empty_one_is_0_howeve
 def test_finite_means_whose_sum_is_beyond_a_double_are_refused_naming_the_item():
     item = ONE_ITEM.model_copy(
         update={
-            "failures_per_operating_hour": 1.0,
-            "nrts_share": 0.5,
-            "base_repair_time": 2,
-            "order_and_ship_time": 2,
-            "depot_repair_time": 2,
+            "removals_per_operating_hour": 1.0,
+            "depot_repair_share": 0.5,
+            "base_repair_turnaround_time": 2,
+            "order_and_shipping_time": 2,
+            "depot_repair_and_transit_time": 2,
             "max_stock_level": 0,
         }
     )
@@ -1003,10 +1003,10 @@ def test_finite_means_whose_sum_is_beyond_a_double_are_refused_naming_the_item()
     assert raised_precision_needed(params, item, raised_precision=True)
 
 
-@pytest.mark.parametrize(("nrts_share", "pipeline", "mean"), [(0.0, "base_repair", 3e8), (1e-310, "order_and_ship", 2e-302)])
-def test_a_finite_mean_is_not_refused_where_its_hours_are_beyond_a_double(nrts_share, pipeline, mean):
+@pytest.mark.parametrize(("depot_repair_share", "pipeline", "mean"), [(0.0, "base_repair", 3e8), (1e-310, "order_and_shipping", 2e-302)])
+def test_a_finite_mean_is_not_refused_where_its_hours_are_beyond_a_double(depot_repair_share, pipeline, mean):
     item = ONE_ITEM.model_copy(
-        update={"failures_per_operating_hour": 1e-300, "nrts_share": nrts_share, "base_repair_time": 3, "max_stock_level": 0}
+        update={"removals_per_operating_hour": 1e-300, "depot_repair_share": depot_repair_share, "base_repair_turnaround_time": 3, "max_stock_level": 0}
     )
     params = one().model_copy(
         update={"items": [item], "operating_program": [OperatingPeriod(from_day=0, operating_hours_per_day=1e308)]}
@@ -1035,17 +1035,17 @@ def test_postcheck_finds_no_residue_in_the_example(raised_precision):
     assert [check.level for check in postcheck(params, table, raised_precision=raised_precision)] == ["info"]
 
 
-def depot_only(failures_per_operating_hour: float, max_stock_level: int) -> DepotSingleBaseMultiLRUFlyingProgramInput:
-    """One item every failure of which goes to the depot, with no order and
-    ship time: the base's pipeline is the depot's backorders alone."""
+def depot_only(removals_per_operating_hour: float, max_stock_level: int) -> DepotSingleBaseMultiLRUFlyingProgramInput:
+    """One item every removed unit of which goes to the depot, with no order and
+    shipping time: the base's pipeline is the depot's backorders alone."""
     item = LRUItem(
         item_name="a",
         unit_price=1.0,
-        failures_per_operating_hour=failures_per_operating_hour,
-        nrts_share=1.0,
-        base_repair_time=1,
-        order_and_ship_time=0,
-        depot_repair_time=20,
+        removals_per_operating_hour=removals_per_operating_hour,
+        depot_repair_share=1.0,
+        base_repair_turnaround_time=1,
+        order_and_shipping_time=0,
+        depot_repair_and_transit_time=20,
         max_stock_level=max_stock_level,
     )
     return DepotSingleBaseMultiLRUFlyingProgramInput(
@@ -1068,7 +1068,7 @@ def test_where_the_depot_variance_equals_its_mean_the_poisson_limit_is_used_and_
     assert depot_stock > 0 and ebo > 0 and vbo == ebo
 
     base = compute.base_table(params, item, depot_stock, ebo, vbo, 3)
-    poisson = SingleBaseSingleLRUInput(arrival_rate=ebo, mean_repair_time=1.0, unit_price=1.0, max_stock_level=3)
+    poisson = SingleBaseSingleLRUInput(demand_rate=ebo, repair_turnaround_time=1.0, unit_price=1.0, max_stock_level=3)
     pd.testing.assert_series_equal(
         base["expected_backorders"], backorder_table(poisson)["expected_backorders"], check_names=False
     )
@@ -1173,15 +1173,15 @@ def raw_item(**update) -> ItemRawInput:
         "item_name": "x",
         "unit_price": 1.0,
         "mtbr_hours": 100.0,
-        "nrts_share": 0.5,
-        "base_repair_time": 2.0,
-        "order_and_ship_time": 3.0,
-        "depot_repair_time": 4.0,
+        "depot_repair_share": 0.5,
+        "base_repair_turnaround_time": 2.0,
+        "order_and_shipping_time": 3.0,
+        "depot_repair_and_transit_time": 4.0,
     }
     return ItemRawInput(**(values | update))
 
 
-def test_failure_rate_paths_and_their_disagreement():
+def test_removal_rate_paths_and_their_disagreement():
     both = raw_item(removals_per_1000_hours=12.0)
     (used, other) = both.path_checks()
 
@@ -1195,20 +1195,20 @@ def test_failure_rate_paths_and_their_disagreement():
 
 
 def test_times_convert_to_whole_days_or_are_refused():
-    assert raw_item(base_repair_time=1.0, base_repair_time_unit="week").days("base_repair_time") == 7
-    assert raw_item(order_and_ship_time=72.0, order_and_ship_time_unit="hour").days("order_and_ship_time") == 3
-    with pytest.raises(ValidationError, match="depot_repair_time must be a whole number of days.*round it"):
-        raw_item(depot_repair_time=36.0, depot_repair_time_unit="hour")
+    assert raw_item(base_repair_turnaround_time=1.0, base_repair_turnaround_time_unit="week").days("base_repair_turnaround_time") == 7
+    assert raw_item(order_and_shipping_time=72.0, order_and_shipping_time_unit="hour").days("order_and_shipping_time") == 3
+    with pytest.raises(ValidationError, match="depot_repair_and_transit_time must be a whole number of days.*round it"):
+        raw_item(depot_repair_and_transit_time=36.0, depot_repair_and_transit_time_unit="hour")
 
 
 def test_a_time_too_large_to_convert_is_a_validation_error_on_its_sheet():
     with pytest.raises(ValidationError) as error:
-        raw_item(depot_repair_time=1e307)
+        raw_item(depot_repair_and_transit_time=1e307)
     assert error.value.errors()[0]["type"] == "too_many_days"
 
     spec = get_model(NAME)
     frames = spec.tabular.to_frames(EXAMPLE)
-    frames["items"].loc[1, "depot_repair_time"] = 1e307
+    frames["items"].loc[1, "depot_repair_and_transit_time"] = 1e307
     with pytest.raises(TabularInputError) as error:
         spec.tabular.from_frames(frames)
     (problem,) = error.value.problems
@@ -1245,7 +1245,7 @@ def test_resolve_fills_horizons_and_cost_cap_and_reads_the_approximation_in_any_
     assert [item.max_stock_level for item in params.items] == [60, 46, 38, 44]
     assert params.cost_cap == sum(item.max_stock_level * item.unit_price for item in params.items)
     hydraulic = params.items[2]
-    assert (hydraulic.base_repair_time, hydraulic.order_and_ship_time) == (2, 7)
+    assert (hydraulic.base_repair_turnaround_time, hydraulic.order_and_shipping_time) == (2, 7)
 
 
 def test_the_example_round_trips_through_its_sheets():
