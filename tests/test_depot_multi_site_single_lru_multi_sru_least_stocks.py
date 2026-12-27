@@ -5,6 +5,7 @@ import random
 
 import pandas as pd
 import pytest
+from counted_calls import counted
 from depot_multi_site_single_lru_multi_sru_cases import (
     Stock,
     all_points,
@@ -151,18 +152,6 @@ def every_curves_table(
     return pay_for_start(efficient_curve(restricted_curves(params, least_stocks=least)), start_cost)
 
 
-def counted(monkeypatch, name: str) -> list[int]:
-    """[0], and in it from now on how often `compute`'s function `name` is called."""
-    calls, original = [0], getattr(compute, name)
-
-    def call(*arguments, **keywords):
-        calls[0] += 1
-        return original(*arguments, **keywords)
-
-    monkeypatch.setattr(compute, name, call)
-    return calls
-
-
 KINDS = ["one price", "several prices", "no transit", "far below the means", "least stocks", "from the means", "a few spares"]
 
 
@@ -209,7 +198,7 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiSiteSingleLRUM
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_depot_stocks_left_out_change_nothing(monkeypatch, kind):
     rng = random.Random(kind)
-    curves, bounds = counted(monkeypatch, "_site_curve"), counted(monkeypatch, "_least_backorders")
+    curves, bounds = counted(monkeypatch, compute, "_site_curve"), counted(monkeypatch, compute, "_least_backorders")
     left_out = bounded = 0
     for _ in range(12):
         params, least = random_case(kind, rng)
@@ -248,7 +237,7 @@ def test_no_site_curve_has_fewer_backorders_than_the_sites_with_the_least_wait_a
 @pytest.mark.parametrize("kind", ["one price", "far below the means", "a few spares"])
 def test_the_least_backorders_are_computed_only_where_a_depot_stock_gained_nothing(monkeypatch, kind):
     rng = random.Random(kind)
-    bounds = counted(monkeypatch, "_least_backorders")
+    bounds = counted(monkeypatch, compute, "_least_backorders")
     needed = []
     for _ in range(6):
         params, _ = random_case(kind, rng)
@@ -275,7 +264,7 @@ def test_the_example_stops_early_only_with_one_price_and_in_doubles(monkeypatch)
     one_price = example.model_copy(
         update={"sites": [site.model_copy(update={"unit_price": example.depot_unit_price}) for site in example.sites]}
     )
-    curves = counted(monkeypatch, "_site_curve")
+    curves = counted(monkeypatch, compute, "_site_curve")
 
     def left_out(params: DepotMultiSiteSingleLRUMultiSRUInput, raised_precision: bool) -> int:
         curves[0] = 0

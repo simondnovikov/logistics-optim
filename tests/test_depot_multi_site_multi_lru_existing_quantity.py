@@ -7,16 +7,13 @@ import pandas as pd
 import pytest
 from depot_multi_site_multi_lru_cases import (
     direct_backorders,
-    eligibility,
-    example_sheet,
-    frames,
-    lower_hull,
-    problems,
     raw_input,
     small,
     stocks_at,
 )
+from direct_sums import lower_hull
 from pydantic import ValidationError
+from sheets import eligibility, example_sheet, frames, problems
 
 from logistics_optim.eligibility import read_frames
 from logistics_optim.models.depot_multi_site_multi_lru import (
@@ -310,8 +307,8 @@ def test_a_existing_quantity_above_the_horizon_is_refused_by_name():
     held(pump, 4, n=1, s=1)
 
     stocks = pd.DataFrame({"item_name": ["sensor_pod"] * 2, "site_name": ["north", "east"], "existing_quantity": [6, 3]})
-    items = example_sheet("items").assign(max_stock_level=[None, 10, 10], depot_existing_quantity=[900, 10, 2])
-    assert problems(frames(items=items, site_stocks=stocks)) == [
+    items = example_sheet(SPEC, "items").assign(max_stock_level=[None, 10, 10], depot_existing_quantity=[900, 10, 2])
+    assert problems(SPEC, frames(SPEC, items=items, site_stocks=stocks)) == [
         (
             "items",
             2,
@@ -332,13 +329,13 @@ def test_wrong_site_stocks_rows_are_refused_at_their_row():
         ]
     )
 
-    assert problems(frames(site_stocks=stocks)) == [
+    assert problems(SPEC, frames(SPEC, site_stocks=stocks)) == [
         ("site_stocks", 1, None, "repeated_site_stock", "sensor_pod at south has more than one row"),
         ("site_stocks", 2, "item_name", "unknown_site_stocks_name", "senser_pod is not on the items sheet"),
         ("site_stocks", 3, "site_name", "unknown_site_stocks_name", "{west} is not on the sites sheet"),
     ]
     with pytest.raises(TabularInputError, match="existing_quantity"):
-        read_frames(SPEC, frames(site_stocks=stocks.iloc[:1].assign(existing_quantity=1.5)))
+        read_frames(SPEC, frames(SPEC, site_stocks=stocks.iloc[:1].assign(existing_quantity=1.5)))
 
 
 def test_the_final_input_refuses_stock_at_a_site_it_lacks_or_given_twice():
@@ -360,7 +357,7 @@ def test_site_stocks_is_a_sheet_the_model_can_do_without():
     assert given["site_stocks"].columns.tolist() == ["item_name", "site_name", "existing_quantity"]
     without = {name: sheet for name, sheet in given.items() if name != "site_stocks"}
     for sheets in (without, without | {"site_stocks": given["site_stocks"].iloc[:0]}):
-        result = eligibility(sheets)
+        result = eligibility(SPEC, sheets)
         assert result.can_run and not result.missing
         assert read_frames(SPEC, sheets).site_stocks == []
 

@@ -4,17 +4,12 @@ import math
 
 import pandas as pd
 import pytest
-from depot_multi_site_multi_lru_multi_sru_cases import (
-    eligibility,
-    frames,
-    problems,
-    small,
-)
+from depot_multi_site_multi_lru_multi_sru_cases import small
 from pydantic import ValidationError
+from sheets import blank, eligibility, example_sheet, frames, problems
 
 from logistics_optim.eligibility import read_frames
 from logistics_optim.models.depot_multi_site_multi_lru_multi_sru import (
-    EXAMPLE,
     SPEC,
     DemandRateRawInput,
     DepotMultiSiteMultiLRUMultiSRURawInput,
@@ -138,36 +133,32 @@ def test_blank_costs_are_recorded():
     assert params.cost_cap == 500.0 + params.items[1].max_item_cost
 
 
-def example_sheet(name: str) -> pd.DataFrame:
-    return SPEC.tabular.to_frames(EXAMPLE)[name]
-
-
 def test_a_repeated_or_reserved_name_is_refused():
-    items, sites, srus = example_sheet("items"), example_sheet("sites"), example_sheet("srus")
-    assert problems(frames(items=items.assign(item_name="engine"))) == [
+    items, sites, srus = example_sheet(SPEC, "items"), example_sheet(SPEC, "sites"), example_sheet(SPEC, "srus")
+    assert problems(SPEC, frames(SPEC, items=items.assign(item_name="engine"))) == [
         ("items", None, None, "repeated_item_name", "item_name must differ between items; repeated: engine")
     ]
-    assert problems(frames(sites=sites.assign(site_name=["north", "north", "east"]))) == [
+    assert problems(SPEC, frames(SPEC, sites=sites.assign(site_name=["north", "north", "east"]))) == [
         ("sites", None, None, "repeated_site_name", "site_name must differ between sites; repeated: north")
     ]
-    assert [p[0:4:3] for p in problems(frames(sites=sites.assign(site_name=["north", "depot", "east"])))] == [
+    assert [p[0:4:3] for p in problems(SPEC, frames(SPEC, sites=sites.assign(site_name=["north", "depot", "east"])))] == [
         ("sites", "reserved_site_name")
     ]
     # an SRU's name differs across every LRU's SRUs
     renamed = srus.assign(sru_name=["compressor", "turbine", "fuel_control", "compressor", "receiver"])
-    assert problems(frames(srus=renamed)) == [
+    assert problems(SPEC, frames(SPEC, srus=renamed)) == [
         ("srus", None, None, "repeated_sru_name", "sru_name must differ between SRUs; repeated: compressor")
     ]
     depot = srus.assign(sru_name=["compressor", "turbine", "fuel_control", "depot", "receiver"])
-    assert [p[0:4:3] for p in problems(frames(srus=depot))] == [("srus", "reserved_sru_name")]
+    assert [p[0:4:3] for p in problems(SPEC, frames(SPEC, srus=depot))] == [("srus", "reserved_sru_name")]
     based = srus.assign(sru_name=["compressor", "turbine", "fuel_control", "south", "receiver"])
-    assert problems(frames(srus=based)) == [
+    assert problems(SPEC, frames(SPEC, srus=based)) == [
         ("srus", None, None, "sru_named_as_site", "no SRU may have a site's name; shared: south")
     ]
 
 
 def test_wrong_demand_rates_rows_are_refused_at_their_row():
-    demand_rates = example_sheet("demand_rates")
+    demand_rates = example_sheet(SPEC, "demand_rates")
     extra = pd.DataFrame(
         [
             {"item_name": "radar", "site_name": "south", "demand_rate": 1.0},
@@ -176,7 +167,7 @@ def test_wrong_demand_rates_rows_are_refused_at_their_row():
         ]
     )
 
-    assert problems(frames(demand_rates=pd.concat([demand_rates, extra], ignore_index=True))) == [
+    assert problems(SPEC, frames(SPEC, demand_rates=pd.concat([demand_rates, extra], ignore_index=True))) == [
         ("demand_rates", 3, None, "repeated_demand_rate", "radar at south has more than one row"),
         ("demand_rates", 4, "item_name", "unknown_demand_rates_name", "rader is not on the items sheet"),
         ("demand_rates", 5, "site_name", "unknown_demand_rates_name", "west is not on the sites sheet"),
@@ -184,12 +175,12 @@ def test_wrong_demand_rates_rows_are_refused_at_their_row():
 
 
 def test_an_sru_of_no_lru_and_an_lru_with_no_sru_are_refused_at_their_rows():
-    srus = example_sheet("srus")
+    srus = example_sheet(SPEC, "srus")
 
-    assert problems(frames(srus=srus.assign(item_name=["engine", "engine", "engine", "radar", "rader"]))) == [
+    assert problems(SPEC, frames(SPEC, srus=srus.assign(item_name=["engine", "engine", "engine", "radar", "rader"]))) == [
         ("srus", 4, "item_name", "unknown_sru_item", "receiver: its item_name, rader, is not on the items sheet"),
     ]
-    assert problems(frames(srus=srus.assign(item_name="engine"))) == [
+    assert problems(SPEC, frames(SPEC, srus=srus.assign(item_name="engine"))) == [
         ("items", 1, None, "lru_without_srus", "radar: no row of the srus sheet names it; give each LRU at least one SRU"),
     ]
 
@@ -238,40 +229,34 @@ def test_the_final_input_refuses_the_same_names():
         LRUItem.model_validate(radar.model_dump() | {"srus": []})
 
 
-def blank(sheet: str, *columns: str) -> pd.DataFrame:
-    frame = example_sheet(sheet).astype(object)
-    frame[list(columns)] = None
-    return frame
-
-
 ELIGIBILITY = {
-    "the example": (lambda: frames(), True),
-    "a demand_rates row missing for one site": (lambda: frames(demand_rates=example_sheet("demand_rates").iloc[:2]), False),
+    "the example": (lambda: frames(SPEC), True),
+    "a demand_rates row missing for one site": (lambda: frames(SPEC, demand_rates=example_sheet(SPEC, "demand_rates").iloc[:2]), False),
     "demand_rates missing a site of an LRU with another path": (
-        lambda: frames(demand_rates=pd.concat([example_sheet("demand_rates"), example_sheet("demand_rates").iloc[:1].assign(item_name="engine")])),
+        lambda: frames(SPEC, demand_rates=pd.concat([example_sheet(SPEC, "demand_rates"), example_sheet(SPEC, "demand_rates").iloc[:1].assign(item_name="engine")])),
         True,
     ),
     "demand_rates for an LRU with another path only": (
-        lambda: frames(demand_rates=example_sheet("demand_rates").assign(item_name="engine")),
+        lambda: frames(SPEC, demand_rates=example_sheet(SPEC, "demand_rates").assign(item_name="engine")),
         False,
     ),
-    "no demand_rates": (lambda: frames(demand_rates=example_sheet("demand_rates").iloc[:0]), False),
+    "no demand_rates": (lambda: frames(SPEC, demand_rates=example_sheet(SPEC, "demand_rates").iloc[:0]), False),
     "no demand_rates, every LRU with another path": (
-        lambda: frames(demand_rates=example_sheet("demand_rates").iloc[:0], items=example_sheet("items").assign(mtbr_hours=100.0)),
+        lambda: frames(SPEC, demand_rates=example_sheet(SPEC, "demand_rates").iloc[:0], items=example_sheet(SPEC, "items").assign(mtbr_hours=100.0)),
         True,
     ),
-    "no fleet at the sites": (lambda: frames(sites=blank("sites", "number_of_systems")), False),
-    "no operating hours, the radar by its demand_rates rows only": (lambda: frames(sites=blank("sites", "operating_hours_per_system")), False),
+    "no fleet at the sites": (lambda: frames(SPEC, sites=blank(SPEC, "sites", "number_of_systems")), False),
+    "no operating hours, the radar by its demand_rates rows only": (lambda: frames(SPEC, sites=blank(SPEC, "sites", "operating_hours_per_system")), False),
     "no operating hours, a calendar path": (
         lambda: frames(
-            sites=blank("sites", "operating_hours_per_system"), items=example_sheet("items").assign(mtbr_calendar_time=20.0)
+            SPEC, sites=blank(SPEC, "sites", "operating_hours_per_system"), items=example_sheet(SPEC, "items").assign(mtbr_calendar_time=20.0)
         ),
         True,
     ),
-    "an SRU without a rate": (lambda: frames(srus=blank("srus", "demand_rate")), False),
-    "an SRU of no LRU": (lambda: frames(srus=example_sheet("srus").assign(item_name="nothing")), False),
-    "no srus": (lambda: frames(srus=example_sheet("srus").iloc[:0]), False),
-    "one item": (lambda: frames(items=example_sheet("items").iloc[1:], srus=example_sheet("srus").iloc[3:]), False),
+    "an SRU without a rate": (lambda: frames(SPEC, srus=blank(SPEC, "srus", "demand_rate")), False),
+    "an SRU of no LRU": (lambda: frames(SPEC, srus=example_sheet(SPEC, "srus").assign(item_name="nothing")), False),
+    "no srus": (lambda: frames(SPEC, srus=example_sheet(SPEC, "srus").iloc[:0]), False),
+    "one item": (lambda: frames(SPEC, items=example_sheet(SPEC, "items").iloc[1:], srus=example_sheet(SPEC, "srus").iloc[3:]), False),
 }
 
 
@@ -285,11 +270,11 @@ def test_the_model_can_run_exactly_when_its_tables_are_read(case):
     except TabularInputError:
         read = False
 
-    assert eligibility(given).can_run == read == can_run
+    assert eligibility(SPEC, given).can_run == read == can_run
 
 
 def test_an_lru_without_a_path_is_named_with_the_sites_it_lacks():
-    with_rows = eligibility(frames(demand_rates=example_sheet("demand_rates").iloc[1:2]))
+    with_rows = eligibility(SPEC, frames(SPEC, demand_rates=example_sheet(SPEC, "demand_rates").iloc[1:2]))
     assert with_rows.missing == ()
     (problem,) = with_rows.problems
     assert (problem.sheet, problem.row, problem.kind) == ("items", 1, "uncovered_demand_rate")
@@ -297,7 +282,7 @@ def test_an_lru_without_a_path_is_named_with_the_sites_it_lacks():
         "radar: give its demand_rate on the demand_rates sheet for every site (it has none for north, east), or mtbr_hours + "
     )
 
-    without = eligibility(frames(demand_rates=example_sheet("demand_rates").iloc[:0]))
+    without = eligibility(SPEC, frames(SPEC, demand_rates=example_sheet(SPEC, "demand_rates").iloc[:0]))
     assert without.problems == ()
     (missing,) = without.missing
     assert (missing.sheet, missing.target, missing.rows) == ("items", "demand_rate", (1,))

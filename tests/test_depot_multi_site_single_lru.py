@@ -11,12 +11,10 @@ from depot_multi_site_single_lru_cases import (
     direct_site_ebo,
     direct_site_pmf,
     direct_systems_down,
-    negative_binomial_pmf,
-    poisson_pmf,
     small,
     southwest_boundary,
-    tail_moments,
 )
+from direct_sums import negative_binomial_pmf, poisson_pmf, tail_moments
 from e2e_helpers import write_end_to_end_outputs
 
 from logistics_optim.models.depot_multi_site_single_lru import (

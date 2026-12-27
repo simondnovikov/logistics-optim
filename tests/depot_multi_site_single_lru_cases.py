@@ -3,32 +3,12 @@
 import itertools
 import math
 
+from direct_sums import negative_binomial_pmf, poisson_pmf, tail_moments
+
 from logistics_optim.models.depot_multi_site_single_lru import (
     DepotMultiSiteSingleLRUInput,
     Site,
 )
-
-
-def poisson_pmf(mean: float, k: int) -> float:
-    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
-
-
-def negative_binomial_pmf(mean: float, ratio: float, k: int) -> float:
-    """Number of failures before r = mean / (ratio - 1) successes of
-    probability 1 / ratio: mean `mean`, variance `ratio * mean`."""
-    r = mean / (ratio - 1)
-    return math.exp(
-        math.lgamma(k + r) - math.lgamma(r) - math.lgamma(k + 1) - r * math.log(ratio) + k * math.log1p(-1 / ratio)
-    )
-
-
-def tail_moments(pmf, s: int, terms: int = 400) -> tuple[float, float, float]:
-    """P(X > s), E[(X - s)+] and Var[(X - s)+], summed term by term."""
-    ks = range(s + 1, s + terms)
-    backorder = sum(pmf(k) for k in ks)
-    ebo = sum((k - s) * pmf(k) for k in ks)
-    second = sum((k - s) ** 2 * pmf(k) for k in ks)
-    return backorder, ebo, second - ebo**2
 
 
 def small(approximation: str = "vari-metric", cost_cap: float = 7.0) -> DepotMultiSiteSingleLRUInput:

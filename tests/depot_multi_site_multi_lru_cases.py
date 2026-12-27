@@ -1,14 +1,10 @@
 """What several of Model 10's test files use."""
 
-import math
 
 import pandas as pd
-import pytest
+from direct_sums import negative_binomial_pmf, poisson_pmf, tail_moments
 
-from logistics_optim.eligibility import check_eligibility, read_frames
 from logistics_optim.models.depot_multi_site_multi_lru import (
-    EXAMPLE,
-    SPEC,
     DemandRateRawInput,
     DepotMultiSiteMultiLRUInput,
     DepotMultiSiteMultiLRURawInput,
@@ -17,7 +13,6 @@ from logistics_optim.models.depot_multi_site_multi_lru import (
     SiteRawInput,
 )
 from logistics_optim.models.depot_multi_site_single_lru import Site
-from logistics_optim.tabular import TabularInputError
 
 PLACES = ("depot", "n", "s")
 
@@ -45,32 +40,14 @@ def small(**update) -> DepotMultiSiteMultiLRUInput:
     return DepotMultiSiteMultiLRUInput(**values | update)
 
 
-# --- the source's expected backorders, from its definitions, by this file's own probabilities ---
-
-
-def poisson_pmf(mean: float, k: int) -> float:
-    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
-
-
-def negative_binomial_pmf(mean: float, ratio: float, k: int) -> float:
-    r = mean / (ratio - 1)
-    return math.exp(
-        math.lgamma(k + r) - math.lgamma(r) - math.lgamma(k + 1) - r * math.log(ratio) + k * math.log1p(-1 / ratio)
-    )
-
-
-def backorder_moments(pmf, stock: int) -> tuple[float, float]:
-    """E[(X - s)+] and Var[(X - s)+], summed term by term."""
-    beyond = [(k - stock, pmf(k)) for k in range(stock + 1, stock + 120)]
-    ebo = sum(b * p for b, p in beyond)
-    return ebo, sum(b * b * p for b, p in beyond) - ebo**2
+# --- the source's expected backorders, from its definitions, by the tests' own probabilities ---
 
 
 def direct_backorders(params: DepotMultiSiteMultiLRUInput, item: LRUItem, stock: tuple[int, ...]) -> float:
     """The LRU's expected backorders at the sites with this stock at the depot and each site."""
     total_rate = sum(site.demand_rate for site in item.sites)
     depot_mean = total_rate * (params.transit_time_site_to_depot + item.repair_turnaround_time)
-    ebo_0, vbo_0 = backorder_moments(lambda k: poisson_pmf(depot_mean, k), stock[0])
+    _, ebo_0, vbo_0 = tail_moments(lambda k: poisson_pmf(depot_mean, k), stock[0], 120)
     total = 0.0
     for site, site_stock in zip(item.sites, stock[1:], strict=True):
         share = site.demand_rate / total_rate
@@ -79,29 +56,10 @@ def direct_backorders(params: DepotMultiSiteMultiLRUInput, item: LRUItem, stock:
         # the depot's backorders split to the site binomially
         ratio = (in_transit + share * (1 - share) * ebo_0 + share**2 * vbo_0) / mean
         if params.approximation == "metric" or stock[0] == 0:
-            total += backorder_moments(lambda k, mean=mean: poisson_pmf(mean, k), site_stock)[0]
+            total += tail_moments(lambda k, mean=mean: poisson_pmf(mean, k), site_stock, 120)[1]
         else:
-            total += backorder_moments(lambda k, mean=mean, ratio=ratio: negative_binomial_pmf(mean, ratio, k), site_stock)[0]
+            total += tail_moments(lambda k, mean=mean, ratio=ratio: negative_binomial_pmf(mean, ratio, k), site_stock, 120)[1]
     return total
-
-
-def lower_hull(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """The vertices of the southwestern boundary of the points' convex hull."""
-    lowest: dict[float, float] = {}
-    for x, y in points:
-        x = round(x, 9)
-        lowest[x] = min(y, lowest.get(x, math.inf))
-    hull: list[tuple[float, float]] = []
-    for x, y in sorted(lowest.items()):
-        if hull and y >= hull[-1][1]:
-            continue
-        while len(hull) >= 2:
-            (xa, ya), (xb, yb) = hull[-2:]
-            if (yb - ya) * (x - xa) < (y - ya) * (xb - xa):
-                break
-            hull.pop()
-        hull.append((x, y))
-    return hull
 
 
 def stocks_at(row: pd.Series, name: str, places: tuple[str, ...] = PLACES) -> tuple[int, ...]:
@@ -124,22 +82,3 @@ def raw_input(items: list[dict], demand_rates: list[tuple] = (), **update) -> De
         "transit_time_depot_to_site": 1.0,
     }
     return DepotMultiSiteMultiLRURawInput(**values | update)
-
-
-def frames(**sheets: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    return SPEC.tabular.to_frames(EXAMPLE) | sheets
-
-
-def example_sheet(name: str) -> pd.DataFrame:
-    return SPEC.tabular.to_frames(EXAMPLE)[name]
-
-
-def problems(given: dict[str, pd.DataFrame]) -> list[tuple]:
-    with pytest.raises(TabularInputError) as caught:
-        read_frames(SPEC, given)
-    return [(p.sheet, p.row, p.column, p.kind, p.message) for p in caught.value.problems]
-
-
-def eligibility(given: dict[str, pd.DataFrame]):
-    (result,) = [result for result in check_eligibility(given) if result.model.name == SPEC.name]
-    return result

@@ -3,18 +3,13 @@
 import math
 
 import pandas as pd
-import pytest
 
-from logistics_optim.eligibility import check_eligibility, read_frames
 from logistics_optim.models.depot_multi_site_multi_lru_multi_sru import (
-    EXAMPLE,
-    SPEC,
     DepotMultiSiteMultiLRUMultiSRUInput,
     LRUItem,
 )
 from logistics_optim.models.depot_multi_site_single_lru import Site
 from logistics_optim.models.single_site_single_lru_multi_sru.schema import SRU
-from logistics_optim.tabular import TabularInputError
 
 SITES = ("n", "s")
 
@@ -90,18 +85,3 @@ def spent(table: pd.DataFrame, item: LRUItem) -> pd.Series:
     prices = {"depot": item.unit_price} | {site.site_name: item.unit_price for site in item.sites}
     prices |= {sru.sru_name: sru.unit_price for sru in item.srus}
     return sum(table[f"stock_level_{item.item_name}_{place}"] * price for place, price in prices.items())
-
-
-def frames(**sheets: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    return SPEC.tabular.to_frames(EXAMPLE) | sheets
-
-
-def problems(given: dict[str, pd.DataFrame]) -> list[tuple]:
-    with pytest.raises(TabularInputError) as caught:
-        read_frames(SPEC, given)
-    return [(p.sheet, p.row, p.column, p.kind, p.message) for p in caught.value.problems]
-
-
-def eligibility(given: dict[str, pd.DataFrame]):
-    (result,) = [result for result in check_eligibility(given) if result.model.name == SPEC.name]
-    return result

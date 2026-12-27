@@ -3,13 +3,8 @@ import math
 
 import pandas as pd
 import pytest
-from depot_multi_site_multi_lru_cases import (
-    PLACES,
-    direct_backorders,
-    lower_hull,
-    small,
-    stocks_at,
-)
+from depot_multi_site_multi_lru_cases import PLACES, direct_backorders, small, stocks_at
+from direct_sums import lower_hull
 from e2e_helpers import write_end_to_end_outputs
 
 from logistics_optim.models.depot_multi_site_multi_lru import (

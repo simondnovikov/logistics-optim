@@ -11,6 +11,7 @@ from depot_single_site_multi_lru_operating_program_cases import (
     one,
     small,
 )
+from direct_sums import negative_binomial_pmf, poisson_pmf
 
 from logistics_optim.models.depot_single_site_multi_lru_operating_program import (
     OperatingPeriod,
@@ -21,19 +22,6 @@ from logistics_optim.models.depot_single_site_multi_lru_operating_program import
     pipeline_means,
     shopping_list,
 )
-
-
-def poisson_pmf(mean: float, k: int) -> float:
-    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1)) if mean > 0 else float(k == 0)
-
-
-def negative_binomial_pmf(mean: float, ratio: float, k: int) -> float:
-    """Failures before r = mean / (ratio - 1) successes of probability 1 /
-    ratio: mean `mean`, variance `ratio * mean`."""
-    r = mean / (ratio - 1)
-    return math.exp(
-        math.lgamma(k + r) - math.lgamma(r) - math.lgamma(k + 1) - r * math.log(ratio) + k * math.log1p(-1 / ratio)
-    )
 
 
 def direct_depot_moments(mean: float, depot_stock: int, terms: int = 300) -> tuple[float, float]:

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import single_site_multi_lru_cases as cases
+from direct_sums import poisson_pmf
 
 from logistics_optim.availability import (
     aircraft_availability,
@@ -35,10 +36,6 @@ from logistics_optim.models.single_site_single_lru.compute import (
 
 # not by an import: ruff takes the name for unused, and each test's parameter for a redefinition of it
 params = cases.params
-
-
-def poisson_pmf(mean: float, k: int) -> float:
-    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
 
 
 def poisson_ebo(mean: float, s: int) -> float:

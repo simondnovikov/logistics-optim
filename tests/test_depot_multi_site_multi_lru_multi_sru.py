@@ -11,6 +11,7 @@ from depot_multi_site_multi_lru_multi_sru_cases import (
     spent,
     stocks_at,
 )
+from direct_sums import lower_hull
 from e2e_helpers import write_end_to_end_outputs
 
 from logistics_optim.models.depot_multi_site_multi_lru_multi_sru import (
@@ -50,25 +51,6 @@ from logistics_optim.models.depot_multi_site_single_lru_multi_sru import (
 def own_stocks(row: pd.Series, item: LRUItem) -> tuple[int, ...]:
     """A row of Model 5's curve: its stocks, in the order of `places`."""
     return tuple(int(row[f"stock_level_{place}"]) for place in places(item))
-
-
-def lower_hull(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """The vertices of the southwestern boundary of the points' convex hull."""
-    lowest: dict[float, float] = {}
-    for x, y in points:
-        x = round(x, 9)
-        lowest[x] = min(y, lowest.get(x, math.inf))
-    hull: list[tuple[float, float]] = []
-    for x, y in sorted(lowest.items()):
-        if hull and y >= hull[-1][1]:
-            continue
-        while len(hull) >= 2:
-            (xa, ya), (xb, yb) = hull[-2:]
-            if (yb - ya) * (x - xa) < (y - ya) * (xb - xa):
-                break
-            hull.pop()
-        hull.append((x, y))
-    return hull
 
 
 def test_the_rows_are_the_hull_of_every_combination_of_efficient_rows_and_the_sources_backorders():

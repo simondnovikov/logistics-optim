@@ -3,6 +3,7 @@ import math
 
 import pandas as pd
 import pytest
+from direct_sums import negative_binomial_pmf, poisson_pmf, tail_moments
 from e2e_helpers import write_end_to_end_outputs
 from single_site_single_lru_multi_sru_cases import small
 
@@ -31,34 +32,13 @@ from logistics_optim.models.single_site_single_lru_multi_sru.plots import (
 )
 
 
-def poisson_pmf(mean: float, k: int) -> float:
-    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
-
-
-def negative_binomial_pmf(mean: float, ratio: float, k: int) -> float:
-    """Number of failures before r = mean / (ratio - 1) successes of
-    probability 1 / ratio: mean `mean`, variance `ratio * mean`."""
-    r = mean / (ratio - 1)
-    return math.exp(
-        math.lgamma(k + r) - math.lgamma(r) - math.lgamma(k + 1) - r * math.log(ratio) + k * math.log1p(-1 / ratio)
-    )
-
-
-def tail_moments(pmf, s: int, terms: int = 400) -> tuple[float, float]:
-    """E[(X - s)+] and Var[(X - s)+], summed term by term."""
-    ks = range(s + 1, s + terms)
-    ebo = sum((k - s) * pmf(k) for k in ks)
-    second = sum((k - s) ** 2 * pmf(k) for k in ks)
-    return ebo, second - ebo**2
-
-
 def direct_sru_moments(params: SingleSiteSingleLRUMultiSRUInput, stock: tuple[int, ...]) -> tuple[float, float]:
     """(4.1)-(4.2): the SRUs' Poisson backorders' means and variances, summed directly."""
     moments = [
         tail_moments(lambda k, m=sru.demand_rate * sru.repair_turnaround_time: poisson_pmf(m, k), s)
         for sru, s in zip(params.srus, stock, strict=True)
     ]
-    return sum(m[0] for m in moments), sum(m[1] for m in moments)
+    return sum(ebo for _, ebo, _ in moments), sum(vbo for _, _, vbo in moments)
 
 
 def direct_lru_pmf(params: SingleSiteSingleLRUMultiSRUInput, stock: tuple[int, ...]):
@@ -74,7 +54,7 @@ def direct_lru_pmf(params: SingleSiteSingleLRUMultiSRUInput, stock: tuple[int, .
 
 def direct_lru_ebo(params: SingleSiteSingleLRUMultiSRUInput, lru_stock: int, stock: tuple[int, ...]) -> float:
     """EBO_0(s_0, s) from the pipeline's pmf summed directly."""
-    return tail_moments(direct_lru_pmf(params, stock), lru_stock)[0]
+    return tail_moments(direct_lru_pmf(params, stock), lru_stock)[1]
 
 
 def stock_of(row: pd.Series, params: SingleSiteSingleLRUMultiSRUInput) -> tuple[int, ...]:
@@ -91,7 +71,7 @@ def test_sru_tables_are_each_srus_poisson_pipeline():
         assert list(table.index) == list(range(max_sru_stock(params)[sru.sru_name] + 2))
         last = table.index[-1]
         for s in table.index:
-            ebo, vbo = tail_moments(lambda k, m=sru.demand_rate * sru.repair_turnaround_time: poisson_pmf(m, k), s)
+            _, ebo, vbo = tail_moments(lambda k, m=sru.demand_rate * sru.repair_turnaround_time: poisson_pmf(m, k), s)
             # the row past the cap, never read, carries a little more recursion residue
             assert table.loc[s, "expected_backorders"] == pytest.approx(ebo, rel=1e-12, abs=1e-14 if s == last else 2e-15)
             # the variance's recursion leaves a residue some ten times the expected backorders'
@@ -204,7 +184,7 @@ def test_the_lru_pipeline_has_the_mean_and_variance_of_4_3_and_4_4():
     assert distribution == "negative binomial"
     mean, ratio = lam_0 * 1.0 + 0.7, (lam_0 * 1.0 + 1.9) / (lam_0 * 1.0 + 0.7)
     for s in (0, 1, 4, 10):
-        expected = tail_moments(lambda k: negative_binomial_pmf(mean, ratio, k), s)[0]
+        expected = tail_moments(lambda k: negative_binomial_pmf(mean, ratio, k), s)[1]
         assert table.loc[s, "expected_backorders"] == pytest.approx(expected, rel=1e-9, abs=1e-14)
 
 

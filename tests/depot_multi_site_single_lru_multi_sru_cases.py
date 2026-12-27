@@ -4,18 +4,13 @@ import itertools
 import math
 
 import pandas as pd
+from direct_sums import poisson_pmf
 
 from logistics_optim.models.depot_multi_site_single_lru_multi_sru import (
     DepotMultiSiteSingleLRUMultiSRUInput,
     Site,
 )
 from logistics_optim.models.single_site_single_lru_multi_sru import SRU
-
-
-def poisson_pmf(mean: float, k: int) -> float:
-    if mean == 0:
-        return float(k == 0)
-    return math.exp(k * math.log(mean) - mean - math.lgamma(k + 1))
 
 
 def poisson_ebo(mean: float, s: int) -> float:

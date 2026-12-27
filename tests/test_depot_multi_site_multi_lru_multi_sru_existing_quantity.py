@@ -8,16 +8,14 @@ import pytest
 from depot_multi_site_multi_lru_multi_sru_cases import (
     SITES,
     direct_backorders,
-    eligibility,
-    frames,
     lru,
     places,
-    problems,
     small,
     spent,
     stocks_at,
 )
 from pydantic import ValidationError
+from sheets import eligibility, frames, problems
 
 from logistics_optim.models.depot_multi_site_multi_lru_multi_sru import (
     EXAMPLE,
@@ -310,14 +308,14 @@ def test_the_defaults_and_the_stocks_are_resolved_from_the_sheets():
     assert SPEC.tabular.from_frames(given) == raw
     without = {name: sheet for name, sheet in given.items() if name != "site_stocks"}
     for sheets in (without, without | {"site_stocks": given["site_stocks"].iloc[:0]}):
-        result = eligibility(sheets)
+        result = eligibility(SPEC, sheets)
         assert result.can_run and not result.missing
 
 
 def test_wrong_site_stocks_rows_are_refused_at_their_row():
     stocks = pd.DataFrame({"item_name": ["radar", "radar", "rader", "radar"], "site_name": ["south", "south", "south", "west"], "existing_quantity": 1})
 
-    assert problems(frames(site_stocks=stocks)) == [
+    assert problems(SPEC, frames(SPEC, site_stocks=stocks)) == [
         ("site_stocks", 1, None, "repeated_site_stock", "radar at south has more than one row"),
         ("site_stocks", 2, "item_name", "unknown_site_stocks_name", "rader is not on the items sheet"),
         ("site_stocks", 3, "site_name", "unknown_site_stocks_name", "west is not on the sites sheet"),

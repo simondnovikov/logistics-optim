@@ -6,6 +6,7 @@ import random
 
 import pandas as pd
 import pytest
+from counted_calls import counted
 from depot_multi_site_single_lru_cases import (
     direct_site_ebo,
     direct_site_pmf,
@@ -129,18 +130,6 @@ def every_curves_table(params: DepotMultiSiteSingleLRUInput, least_stocks: dict[
     return pay_for_start(efficient_curve(restricted_curves(params, least_stocks=least)), start_cost)
 
 
-def counted(monkeypatch, name: str) -> list[int]:
-    """[0], and in it from now on how often `compute`'s function `name` is called."""
-    calls, original = [0], getattr(compute, name)
-
-    def call(*arguments, **keywords):
-        calls[0] += 1
-        return original(*arguments, **keywords)
-
-    monkeypatch.setattr(compute, name, call)
-    return calls
-
-
 KINDS = ["metric", "vari-metric", "no transit", "far below the mean", "least stocks", "from the means", "a few spares"]
 
 
@@ -172,7 +161,7 @@ def random_case(kind: str, rng: random.Random) -> tuple[DepotMultiSiteSingleLRUI
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_depot_stocks_left_out_change_nothing(monkeypatch, kind):
     rng = random.Random(kind)
-    curves = counted(monkeypatch, "_fixed_depot_curve")
+    curves = counted(monkeypatch, compute, "_fixed_depot_curve")
     left_out = 0
     for _ in range(12):
         params, least = random_case(kind, rng)
@@ -195,7 +184,7 @@ def test_the_loop_over_depot_stocks_stops_early_on_the_example_and_never_far_bel
             "cost_cap": 40 * example.unit_price,
         }
     )
-    curves = counted(monkeypatch, "_fixed_depot_curve")
+    curves = counted(monkeypatch, compute, "_fixed_depot_curve")
 
     analytic_efficient_curve(example)
     assert curves[0] < 0.5 * (max_total_stock(example) + 1)
@@ -211,7 +200,7 @@ def test_the_loop_over_depot_stocks_stops_early_on_the_example_and_never_far_bel
 
 def test_a_loop_over_depot_stocks_that_stops_too_early_changes_the_table(monkeypatch):
     params = resolve(EXAMPLE).model_copy(update={"number_of_systems": None})
-    curves = counted(monkeypatch, "_fixed_depot_curve")
+    curves = counted(monkeypatch, compute, "_fixed_depot_curve")
     analytic_efficient_curve(params)
     sooner = curves[0] * 2 // 3
     monkeypatch.setattr(compute.FewestBackorders, "add", lambda self, *arguments: False)
