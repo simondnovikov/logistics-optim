@@ -118,6 +118,27 @@ def no_start(held: Mapping[str, Mapping[str, int]]) -> PipelineStart:
     return PipelineStart(dict(held), dict.fromkeys(held, 0.0), 0.0, 0, (), ())
 
 
+def items_start(items: Sequence[Any], cost_cap: float) -> PipelineStart:
+    """Where the table of many items at one site starts (Models 2 and 8), by item name: an item's one place has the
+    item's own name, and the mean of its pipeline is its demand rate times its repair time."""
+    if not any(item.start_at_pipeline_mean for item in items):
+        return no_start({item.item_name: {item.item_name: item.existing_quantity} for item in items})
+    return starting_stocks(
+        [
+            ItemStart(
+                item.item_name,
+                on=item.start_at_pipeline_mean,
+                means={item.item_name: item.demand_rate * item.repair_turnaround_time},
+                unit_prices={item.item_name: item.unit_price},
+                held={item.item_name: item.existing_quantity},
+                max_stock_level=item.max_stock_level,
+            )
+            for item in items
+        ],
+        cost_cap,
+    )
+
+
 def _rounded_down(mean: float) -> float:
     # an infinite mean, which every model refuses, is beyond any limit
     return math.floor(mean) if math.isfinite(mean) else math.inf
@@ -165,6 +186,18 @@ def after_start(params: Any, start: PipelineStart) -> tuple[Any, Mapping[str, in
     if not start.on:
         return params, stocks, 0.0
     return without_start(params).model_copy(update={"cost_cap": params.cost_cap - start.cost}), stocks, start.cost
+
+
+def items_after_start(params: Any, start: PipelineStart) -> Any:
+    """The final input of many items at one site from their `items_start` on: the stock the table starts from is its
+    items' existing quantity, and `cost_cap` is less by what that stock costs."""
+    if not start.on:
+        return params
+    items = [
+        item.model_copy(update={"existing_quantity": start.stocks[item.item_name][item.item_name]})
+        for item in params.items
+    ]
+    return params.model_copy(update={"items": items, "cost_cap": params.cost_cap - start.cost})
 
 
 def _rows(params: Any) -> list:
