@@ -44,10 +44,7 @@ def _from_start(params: AircraftAvailabilityInput, start: PipelineStart) -> Airc
 
 
 def _exact_installed(params: AircraftAvailabilityInput) -> dict[str, Decimal]:
-    sizes = {
-        product_variant.product_variant_name: product_variant.number_of_systems
-        for product_variant in params.product_variants
-    }
+    sizes = params.systems_by_variant
     installed = dict.fromkeys((item.item_name for item in params.items), Decimal(0))
     with localcontext(decimal_context()):
         for a in params.applications:
@@ -64,10 +61,7 @@ def beyond_largest_double(params: AircraftAvailabilityInput) -> list[str]:
     found = []
     if not _fits_a_double(params.number_of_systems):
         found.append(f"the fleet: {_text(Decimal(params.number_of_systems))} aircraft")
-    sizes = {
-        product_variant.product_variant_name: product_variant.number_of_systems
-        for product_variant in params.product_variants
-    }
+    sizes = params.systems_by_variant
     found += [f"{name}: {_text(Decimal(size))} aircraft" for name, size in sizes.items() if not _fits_a_double(size)]
     totals: dict[str, float] = defaultdict(float)
     for a in params.applications:
@@ -113,10 +107,7 @@ def installed_units(params: AircraftAvailabilityInput, *, in_decimal: bool = Fal
             "analytic_shopping_list does so by itself (runs_in_decimal), component_tables when given "
             "item_tables(params, raised_precision=True); call installed_units with in_decimal=True."
         )
-    sizes = {
-        product_variant.product_variant_name: product_variant.number_of_systems
-        for product_variant in params.product_variants
-    }
+    sizes = params.systems_by_variant
     installed = dict.fromkeys((item.item_name for item in params.items), 0.0)
     for a in params.applications:
         installed[a.item_name] += a.quantity_per_system * float(a.application_share) * sizes[a.product_variant_name]
@@ -232,10 +223,7 @@ def log_item_availability(
     number = Decimal if in_decimal else float
     installed = installed_units(params, in_decimal=in_decimal) if installed is None else installed
     factors = use_factors(params, in_decimal=in_decimal) if factors is None else factors
-    sizes = {
-        product_variant.product_variant_name: product_variant.number_of_systems
-        for product_variant in params.product_variants
-    }
+    sizes = params.systems_by_variant
     fleet = params.number_of_systems
     by_item = defaultdict(list)
     for a in params.applications:

@@ -58,7 +58,8 @@ All times in days. Every number is finite.
 | `cost_cap` | float, above 0 | Stop the shopping list once its cumulative cost reaches this. |
 
 `number_of_systems` is a property: the aircraft of every product variant, so the
-core table always has an `availability` column.
+core table always has an `availability` column. `systems_by_variant`, also a
+property, is each product variant's aircraft by its name.
 
 ## Raw input (`raw_schema.py`)
 
