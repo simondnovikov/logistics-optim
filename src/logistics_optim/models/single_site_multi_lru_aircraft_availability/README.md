@@ -148,6 +148,12 @@ factors are 1.
 
 ## Computation (`compute.py`)
 
+The installed units, the use factors and an item's availability
+(`installed_units`, `use_factors`, `log_item_availability`,
+`log_availability_rate`, `starting_backorders`, `check_slots`) are in
+`slots.py`, the item and component tables and the shopping list in
+`compute.py`, from which all of them can be imported.
+
 Availabilities are carried as natural logarithms, in every column and helper
 whose name has `log` in it, from equation (2.4) to the list's total; only the
 `availability` column is exponentiated, row by row. Powers become products,
@@ -270,6 +276,10 @@ list buys by availability per dollar, so this is the cheapest of its steps.
 `ValueError` for a target no step reaches.
 
 ## Range, precision and checks
+
+`runs_in_decimal`, `beyond_largest_double` and `beyond_doubles` are in
+`slots.py`, `precompute` and `postcheck` in `checks.py`, `table_rows` and
+`work` in `bounds.py`; `compute.py` imports them all.
 
 With `start_at_pipeline_mean` on, an item starts at the mean number of its
 units in repair, its demand rate times its repair time, rounded down. An item

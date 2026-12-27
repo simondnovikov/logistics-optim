@@ -141,6 +141,13 @@ every site gives one.
 
 ## Computation (`compute.py`)
 
+The demand rate, the times and what the cost cap leaves for the sites
+(`lru_demand_rate`, `depot_time`, `workshop_input`, `cost_cap_allowance`,
+`site_spares_within`) are in `pipelines.py`, Steps 1 and 2 (`sru_solutions`,
+`depot_lru_table`, `depot_curves`, `depot_solutions`) in `depot.py`, and Step
+3 and the functions after it in `compute.py`, from which all of them can be
+imported.
+
 The source's procedure has three steps, each built from earlier models:
 
 1. The SRU stocks at the depot, by Model 2's marginal allocation, as in
@@ -387,6 +394,10 @@ solution whose `availability` meets it, which need not be efficient, with
 its index as `solution`.
 
 ## Range, precision and checks
+
+`pipeline_means`, `raised_precision_needed` and `check_computable` are in
+`pipelines.py`, `precompute` and `postcheck` in `checks.py`, `table_rows`,
+`work` and `steps_1_2_work` in `bounds.py`; `compute.py` imports them all.
 
 With `start_at_pipeline_mean` on, each SRU starts at the mean number of its
 units in repair, and the LRU at the depot and at each site as in Model 3: at
