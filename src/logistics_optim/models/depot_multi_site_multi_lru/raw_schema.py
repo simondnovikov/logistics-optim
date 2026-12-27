@@ -19,10 +19,10 @@ from typing import Annotated, Any, ClassVar, Protocol
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     ValidationError,
-    field_validator,
     model_validator,
 )
 from pydantic_core import InitErrorDetails, PydanticCustomError
@@ -32,7 +32,8 @@ from logistics_optim.input_paths import complete_paths, demand_rate_path_checks
 from logistics_optim.names import (
     above_horizon,
     default_cost_cap,
-    refuse_repeated,
+    distinct_item_names,
+    in_any_case,
 )
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.precision import rounded_sum
@@ -45,6 +46,7 @@ from ..depot_multi_site_single_lru.raw_schema import (
     TransitToSite,
     TransitToSiteUnit,
     distinct_site_names,
+    fleet_size,
 )
 from ..depot_multi_site_single_lru.schema import (
     DEPOT_TURNAROUND_DESCRIPTION,
@@ -68,7 +70,7 @@ from .schema import (
 
 # not used in this module, but can be imported from it
 # isort: off
-from logistics_optim.names import refuse_reserved  # noqa: F401
+from logistics_optim.names import refuse_repeated, refuse_reserved  # noqa: F401
 from ..depot_multi_site_single_lru.schema import DEPOT, TRANSIT_TO_DEPOT_DESCRIPTION, TRANSIT_TO_SITE_DESCRIPTION  # noqa: F401
 # isort: on
 
@@ -198,7 +200,7 @@ class DepotMultiSiteMultiLRURawInput(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    items: list[ItemRawInput] = Field(min_length=2)
+    items: Annotated[list[ItemRawInput], AfterValidator(distinct_item_names)] = Field(min_length=2)
     sites: Annotated[list[SiteRawInput], AfterValidator(distinct_site_names)] = Field(min_length=1)
     demand_rates: list[DemandRateRawInput] = Field(default_factory=list)
     site_stocks: list[SiteStockRawInput] = Field(default_factory=list)
@@ -214,22 +216,11 @@ class DepotMultiSiteMultiLRURawInput(BaseModel):
             "max_stock_level."
         ),
     )
-    approximation: Approximation = Field(
+    approximation: Annotated[Approximation, BeforeValidator(in_any_case)] = Field(
         default="vari-metric",
         description="vari-metric (negative binomial site pipelines when the depot holds stock) or metric (Poisson).",
     )
     number_of_systems: FleetSize = None
-
-    @field_validator("approximation", mode="before")
-    @classmethod
-    def _approximation_in_any_case(cls, value: Any) -> Any:
-        return value.strip().lower() if isinstance(value, str) else value
-
-    @field_validator("items")
-    @classmethod
-    def _item_names(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
-        refuse_repeated([item.item_name for item in items], "item_name", "items")
-        return items
 
     @model_validator(mode="after")
     def _sheets_agree(self) -> DepotMultiSiteMultiLRURawInput:
@@ -453,16 +444,13 @@ def resolve(raw: DepotMultiSiteMultiLRURawInput) -> DepotMultiSiteMultiLRUInput:
     if cost_cap is None:
         # at least one unit's price, for LRUs that start at their horizon
         cost_cap = default_cost_cap(to_buy) or min(item.unit_price for item in raw.items)
-    number_of_systems = raw.number_of_systems
-    if number_of_systems is None and all(site.number_of_systems is not None for site in raw.sites):
-        number_of_systems = sum(site.number_of_systems for site in raw.sites)
     return DepotMultiSiteMultiLRUInput(
         items=items,
         transit_time_site_to_depot=to_depot,
         transit_time_depot_to_site=to_site,
         cost_cap=cost_cap,
         approximation=raw.approximation,
-        number_of_systems=number_of_systems,
+        number_of_systems=fleet_size(raw),
     )
 
 

@@ -31,6 +31,7 @@ from ..depot_multi_site_single_lru.raw_schema import (
     TransitToSite,
     TransitToSiteUnit,
     distinct_site_names,
+    fleet_size,
 )
 from ..depot_multi_site_single_lru.raw_schema import SiteRawInput as _Model3SiteRawInput
 from ..depot_multi_site_single_lru.schema import DEPOT
@@ -167,9 +168,6 @@ def resolve(raw: DepotMultiSiteSingleLRUMultiSRURawInput) -> DepotMultiSiteSingl
     cost_cap = raw.cost_cap
     if cost_cap is None:
         cost_cap = max(depot_unit_price, *site_unit_prices) * default_max_stock_level(fleet_pipeline)
-    number_of_systems = raw.number_of_systems
-    if number_of_systems is None and all(site.number_of_systems is not None for site in raw.sites):
-        number_of_systems = sum(site.number_of_systems for site in raw.sites)
 
     return DepotMultiSiteSingleLRUMultiSRUInput(
         item_name=item.item_name,
@@ -186,6 +184,6 @@ def resolve(raw: DepotMultiSiteSingleLRUMultiSRURawInput) -> DepotMultiSiteSingl
             for sru, rate, time in zip(raw.srus, sru_rates, sru_times, strict=True)
         ],
         cost_cap=cost_cap,
-        number_of_systems=number_of_systems,
+        number_of_systems=fleet_size(raw),
         start_at_pipeline_mean=item.start_at_pipeline_mean,
     )

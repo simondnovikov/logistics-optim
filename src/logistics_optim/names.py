@@ -1,12 +1,13 @@
 """Validation shared by the models' input schemas: names that label rows and
-columns of the results, prices against the cost cap, and the cost cap's
-default."""
+columns of the results, a word in any case, prices against the cost cap, and
+the cost cap's default."""
 
 from __future__ import annotations
 
 import math
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 from pydantic_core import PydanticCustomError
 
@@ -37,6 +38,17 @@ def refuse_reserved(names: Iterable[str], column: str, row: str, reserved: Mappi
             raise PydanticCustomError(
                 f"reserved_{column}", f"no {row} may be named {{name}}, the {owner}'s name", {"name": name}
             )
+
+
+def distinct_item_names(items: list[Any]) -> list[Any]:
+    """A raw input's `items`, refused where two share a name."""
+    refuse_repeated([item.item_name for item in items], "item_name", "items")
+    return items
+
+
+def in_any_case(value: Any) -> Any:
+    """A raw input's word as its column lists it, in small letters without spaces around it; anything else as it is."""
+    return value.strip().lower() if isinstance(value, str) else value
 
 
 def check_unique(names: list[str], column: str, rows: str) -> None:

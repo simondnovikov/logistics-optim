@@ -8,24 +8,29 @@ demand-rate derivation are identical to Model 1, just repeated once per LRU.
 
 from __future__ import annotations
 
-from typing import get_args
+from typing import Annotated, get_args
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
     ValidationError,
-    field_validator,
     model_validator,
 )
 from pydantic_core import ErrorDetails, InitErrorDetails, PydanticCustomError
 from pydantic_core.core_schema import ErrorType
 
-from ...names import above_horizon, default_cost_cap, refuse_repeated
+from ...names import above_horizon, default_cost_cap, distinct_item_names
 from ..single_site_single_lru.raw_schema import SingleSiteSingleLRURawInput
 from ..single_site_single_lru.raw_schema import resolve as resolve_item
 from ..single_site_single_lru.schema import SingleSiteSingleLRUInput
 from .schema import LRUItem, SingleSiteMultiLRUInput
+
+# not used in this module, but can be imported from it
+# isort: off
+from ...names import refuse_repeated  # noqa: F401
+# isort: on
 
 
 class ItemRawInput(SingleSiteSingleLRURawInput):
@@ -57,7 +62,7 @@ class SingleSiteMultiLRURawInput(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    items: list[ItemRawInput] = Field(min_length=2)
+    items: Annotated[list[ItemRawInput], AfterValidator(distinct_item_names)] = Field(min_length=2)
     cost_cap: float | None = Field(
         default=None,
         gt=0,
@@ -71,12 +76,6 @@ class SingleSiteMultiLRURawInput(BaseModel):
         gt=0,
         description="Shared fleet size, for the availability column and targets.",
     )
-
-    @field_validator("items")
-    @classmethod
-    def _item_names_differ(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
-        refuse_repeated([item.item_name for item in items], "item_name", "items")
-        return items
 
 
 def _resolve_item(index: int, item: ItemRawInput) -> SingleSiteSingleLRUInput:

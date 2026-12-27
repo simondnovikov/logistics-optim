@@ -12,9 +12,10 @@ them all via `logistics_optim.units`. """
 from __future__ import annotations
 
 import math
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -31,7 +32,12 @@ from logistics_optim.input_paths import (
     complete_paths,
     demand_rate_path_checks,
 )
-from logistics_optim.names import default_cost_cap, refuse_repeated, repeated
+from logistics_optim.names import (
+    default_cost_cap,
+    distinct_item_names,
+    refuse_repeated,
+    repeated,
+)
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days, per_day
 
@@ -183,7 +189,7 @@ class AircraftAvailabilityRawInput(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    items: list[ItemRawInput] = Field(min_length=1)
+    items: Annotated[list[ItemRawInput], AfterValidator(distinct_item_names)] = Field(min_length=1)
     product_variants: list[ProductVariantRawInput] = Field(min_length=1)
     applications: list[ApplicationRawInput] = Field(default_factory=list)
     cost_cap: float | None = Field(
@@ -196,12 +202,6 @@ class AircraftAvailabilityRawInput(BaseModel):
     def number_of_systems(self) -> int:
         """Aircraft of every product variant."""
         return sum(product_variant.number_of_systems for product_variant in self.product_variants)
-
-    @field_validator("items")
-    @classmethod
-    def _items(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
-        refuse_repeated([item.item_name for item in items], "item_name", "items")
-        return items
 
     @field_validator("product_variants")
     @classmethod

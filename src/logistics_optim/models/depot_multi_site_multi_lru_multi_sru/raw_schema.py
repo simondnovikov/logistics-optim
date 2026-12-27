@@ -25,14 +25,13 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
-    field_validator,
     model_validator,
 )
 from pydantic_core import InitErrorDetails
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import complete_path
-from logistics_optim.names import refuse_repeated
+from logistics_optim.names import distinct_item_names
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.precision import rounded_sum
 from logistics_optim.units import TimeUnit, days
@@ -41,6 +40,7 @@ from ..depot_multi_site_multi_lru.raw_schema import (
     DemandRateRawInput,
     SiteRawInput,
     SiteStockRawInput,
+    _check_positive,
     demand_rate_at,
     demand_rate_errors,
     demand_rates_by_item,
@@ -59,6 +59,7 @@ from ..depot_multi_site_single_lru.raw_schema import (
     TransitToSite,
     TransitToSiteUnit,
     distinct_site_names,
+    fleet_size,
 )
 from ..depot_multi_site_single_lru.schema import DEPOT
 from ..depot_multi_site_single_lru_multi_sru.raw_schema import (
@@ -80,7 +81,7 @@ from .schema import (
 
 # not used in this module, but can be imported from it
 # isort: off
-from logistics_optim.names import refuse_reserved  # noqa: F401
+from logistics_optim.names import refuse_repeated, refuse_reserved  # noqa: F401
 from ..depot_multi_site_single_lru.schema import TRANSIT_TO_DEPOT_DESCRIPTION, TRANSIT_TO_SITE_DESCRIPTION  # noqa: F401
 # isort: on
 
@@ -157,7 +158,7 @@ class DepotMultiSiteMultiLRUMultiSRURawInput(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    items: list[ItemRawInput] = Field(min_length=2)
+    items: Annotated[list[ItemRawInput], AfterValidator(distinct_item_names)] = Field(min_length=2)
     sites: Annotated[list[SiteRawInput], AfterValidator(distinct_site_names)] = Field(min_length=1)
     demand_rates: list[DemandRateRawInput] = Field(default_factory=list)
     site_stocks: list[SiteStockRawInput] = Field(default_factory=list)
@@ -170,12 +171,6 @@ class DepotMultiSiteMultiLRUMultiSRURawInput(BaseModel):
         default=None, gt=0, description="C^max, for what is bought; if omitted, every LRU's max_item_cost added up."
     )
     number_of_systems: FleetSize = None
-
-    @field_validator("items")
-    @classmethod
-    def _item_names(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
-        refuse_repeated([item.item_name for item in items], "item_name", "items")
-        return items
 
     @model_validator(mode="after")
     def _sheets_agree(self) -> DepotMultiSiteMultiLRUMultiSRURawInput:
@@ -350,18 +345,10 @@ def resolve(raw: DepotMultiSiteMultiLRUMultiSRURawInput) -> DepotMultiSiteMultiL
                 "cost_cap is left blank, and its default, every LRU's max_item_cost added up, is not a finite number; "
                 "give cost_cap"
             )
-    number_of_systems = raw.number_of_systems
-    if number_of_systems is None and all(site.number_of_systems is not None for site in raw.sites):
-        number_of_systems = sum(site.number_of_systems for site in raw.sites)
     return DepotMultiSiteMultiLRUMultiSRUInput(
         items=items,
         transit_time_site_to_depot=to_depot,
         transit_time_depot_to_site=to_site,
         cost_cap=cost_cap,
-        number_of_systems=number_of_systems,
+        number_of_systems=fleet_size(raw),
     )
-
-
-def _check_positive(value: float, what: str) -> None:
-    if not 0 < value < math.inf:
-        raise ValueError(f"{what} comes out as {value:g}, not a finite number above 0")

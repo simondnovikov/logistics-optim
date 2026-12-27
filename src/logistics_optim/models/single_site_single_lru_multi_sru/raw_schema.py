@@ -11,10 +11,11 @@ demand rate given directly or as its share of the LRU's) and `settings`
 from __future__ import annotations
 
 import math
-from typing import Any, ClassVar
+from typing import Annotated, ClassVar
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     ValidationInfo,
@@ -30,7 +31,7 @@ from logistics_optim.input_paths import (
     complete_paths,
     demand_rate_path_checks,
 )
-from logistics_optim.names import refuse_repeated
+from logistics_optim.names import in_any_case, refuse_repeated
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days, per_day
 
@@ -173,7 +174,7 @@ class SingleSiteSingleLRUMultiSRURawInput(BaseModel):
         gt=0,
         description="C^max; if omitted, the cost of enough spare LRUs to cover its pipeline with no SRU stock.",
     )
-    approximation: Approximation = Field(
+    approximation: Annotated[Approximation, BeforeValidator(in_any_case)] = Field(
         default="vari-metric",
         description="vari-metric (negative binomial LRU pipeline when any SRU is stocked) or metric (Poisson).",
     )
@@ -182,11 +183,6 @@ class SingleSiteSingleLRUMultiSRURawInput(BaseModel):
         gt=0,
         description="Fleet size, for availability targets; if omitted, the items sheet's.",
     )
-
-    @field_validator("approximation", mode="before")
-    @classmethod
-    def _approximation_in_any_case(cls, value: Any) -> Any:
-        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("srus")
     @classmethod

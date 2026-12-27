@@ -16,15 +16,15 @@ from typing import Annotated, Any, ClassVar
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
-    field_validator,
     model_validator,
 )
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import check_input_paths, complete_path
-from logistics_optim.names import refuse_repeated, refuse_reserved
+from logistics_optim.names import in_any_case, refuse_repeated, refuse_reserved
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days
 
@@ -65,6 +65,13 @@ def distinct_site_names(sites: list[Any]) -> list[Any]:
     refuse_repeated(names, "site_name", "sites")
     refuse_reserved(names, "site_name", "site", {DEPOT: "depot"})
     return sites
+
+
+def fleet_size(raw: Any) -> int | None:
+    """The raw input's `number_of_systems`; if omitted, its `sites`' added up when each gives one."""
+    if raw.number_of_systems is None and all(site.number_of_systems is not None for site in raw.sites):
+        return sum(site.number_of_systems for site in raw.sites)
+    return raw.number_of_systems
 
 
 class ItemRawInput(BaseModel):
@@ -142,16 +149,11 @@ class DepotMultiSiteSingleLRURawInput(BaseModel):
         gt=0,
         description="C^max; if omitted, the cost of enough spares to cover all pipelines with a wide margin.",
     )
-    approximation: Approximation = Field(
+    approximation: Annotated[Approximation, BeforeValidator(in_any_case)] = Field(
         default="vari-metric",
         description="vari-metric (negative binomial site pipelines when the depot holds stock) or metric (Poisson).",
     )
     number_of_systems: FleetSize = None
-
-    @field_validator("approximation", mode="before")
-    @classmethod
-    def _approximation_in_any_case(cls, value: Any) -> Any:
-        return value.strip().lower() if isinstance(value, str) else value
 
 
 def resolve(raw: DepotMultiSiteSingleLRURawInput) -> DepotMultiSiteSingleLRUInput:
@@ -174,9 +176,6 @@ def resolve(raw: DepotMultiSiteSingleLRURawInput) -> DepotMultiSiteSingleLRUInpu
     cost_cap = raw.cost_cap
     if cost_cap is None:
         cost_cap = item.unit_price * default_max_stock_level(fleet_pipeline)
-    number_of_systems = raw.number_of_systems
-    if number_of_systems is None and all(site.number_of_systems is not None for site in raw.sites):
-        number_of_systems = sum(site.number_of_systems for site in raw.sites)
 
     return DepotMultiSiteSingleLRUInput(
         item_name=item.item_name,
@@ -189,6 +188,6 @@ def resolve(raw: DepotMultiSiteSingleLRURawInput) -> DepotMultiSiteSingleLRUInpu
         ],
         cost_cap=cost_cap,
         approximation=raw.approximation,
-        number_of_systems=number_of_systems,
+        number_of_systems=fleet_size(raw),
         start_at_pipeline_mean=item.start_at_pipeline_mean,
     )
