@@ -24,6 +24,7 @@ from ...availability import (
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
+from ...input_paths import PATHS_AGREE_WITHIN
 from ...negative_binomial import (
     decimal_log_negative_binomial,
     decimal_probabilities_beyond,
@@ -321,13 +322,13 @@ def _path_checks(raw: object, params: SingleSiteSingleLRUMultiSRUInput) -> list[
     checks = item.as_model_1().path_checks() if lru_rate is not None else []
     checks += [check for sru in raw.srus for check in sru.path_checks(lru_rate)]
     total = lru_demand_rate(params)
-    if lru_rate is not None and abs(total - lru_rate) > 0.01 * lru_rate:
+    if lru_rate is not None and abs(total - lru_rate) > PATHS_AGREE_WITHIN * lru_rate:
         checks.append(
             Check(
                 "precompute",
                 params.item_name,
-                f"The SRUs' demand rates add up to {total:g} per day, more than 1% away from the LRU's own "
-                f"{lru_rate:g}; the model has every removed LRU need exactly one of its SRUs replaced.",
+                f"The SRUs' demand rates add up to {total:g} per day, more than {PATHS_AGREE_WITHIN:.0%} away from "
+                f"the LRU's own {lru_rate:g}; the model has every removed LRU need exactly one of its SRUs replaced.",
                 "The SRUs' sum is used as the LRU's demand rate; check the SRUs' rates or shares.",
                 "warning",
             )
