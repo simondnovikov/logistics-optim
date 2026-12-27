@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Any, ClassVar, Protocol
+from typing import Annotated, Any, ClassVar, Protocol
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -32,17 +33,21 @@ from logistics_optim.names import (
     above_horizon,
     default_cost_cap,
     refuse_repeated,
-    refuse_reserved,
 )
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.precision import rounded_sum
 from logistics_optim.units import TimeUnit, days
 
+from ..depot_multi_site_single_lru.raw_schema import (
+    FleetSize,
+    TransitToDepot,
+    TransitToDepotUnit,
+    TransitToSite,
+    TransitToSiteUnit,
+    distinct_site_names,
+)
 from ..depot_multi_site_single_lru.schema import (
-    DEPOT,
     DEPOT_TURNAROUND_DESCRIPTION,
-    TRANSIT_TO_DEPOT_DESCRIPTION,
-    TRANSIT_TO_SITE_DESCRIPTION,
     Approximation,
 )
 from ..single_site_single_lru.compute import default_max_stock_level
@@ -60,6 +65,12 @@ from .schema import (
     shared_column_message,
     shared_stock_columns,
 )
+
+# not used in this module, but can be imported from it
+# isort: off
+from logistics_optim.names import refuse_reserved  # noqa: F401
+from ..depot_multi_site_single_lru.schema import DEPOT, TRANSIT_TO_DEPOT_DESCRIPTION, TRANSIT_TO_SITE_DESCRIPTION  # noqa: F401
+# isort: on
 
 _FLEET = "sites.number_of_systems"
 _OPERATING_HOURS = "sites.operating_hours_per_system"
@@ -188,21 +199,13 @@ class DepotMultiSiteMultiLRURawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     items: list[ItemRawInput] = Field(min_length=2)
-    sites: list[SiteRawInput] = Field(min_length=1)
+    sites: Annotated[list[SiteRawInput], AfterValidator(distinct_site_names)] = Field(min_length=1)
     demand_rates: list[DemandRateRawInput] = Field(default_factory=list)
     site_stocks: list[SiteStockRawInput] = Field(default_factory=list)
-    transit_time_site_to_depot: float = Field(
-        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit."
-    )
-    transit_time_site_to_depot_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_site_to_depot."
-    )
-    transit_time_depot_to_site: float = Field(
-        ge=0, description=f"{TRANSIT_TO_SITE_DESCRIPTION} In its _unit."
-    )
-    transit_time_depot_to_site_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_depot_to_site."
-    )
+    transit_time_site_to_depot: TransitToDepot
+    transit_time_site_to_depot_unit: TransitToDepotUnit = "day"
+    transit_time_depot_to_site: TransitToSite
+    transit_time_depot_to_site_unit: TransitToSiteUnit = "day"
     cost_cap: float | None = Field(
         default=None,
         gt=0,
@@ -215,11 +218,7 @@ class DepotMultiSiteMultiLRURawInput(BaseModel):
         default="vari-metric",
         description="vari-metric (negative binomial site pipelines when the depot holds stock) or metric (Poisson).",
     )
-    number_of_systems: int | None = Field(
-        default=None,
-        gt=0,
-        description="Fleet size across all sites, for availability targets; if omitted, the sites' added up.",
-    )
+    number_of_systems: FleetSize = None
 
     @field_validator("approximation", mode="before")
     @classmethod
@@ -231,14 +230,6 @@ class DepotMultiSiteMultiLRURawInput(BaseModel):
     def _item_names(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
         refuse_repeated([item.item_name for item in items], "item_name", "items")
         return items
-
-    @field_validator("sites")
-    @classmethod
-    def _site_names(cls, sites: list[SiteRawInput]) -> list[SiteRawInput]:
-        names = [site.site_name for site in sites]
-        refuse_repeated(names, "site_name", "sites")
-        refuse_reserved(names, "site_name", "site", {DEPOT: "depot"})
-        return sites
 
     @model_validator(mode="after")
     def _sheets_agree(self) -> DepotMultiSiteMultiLRURawInput:

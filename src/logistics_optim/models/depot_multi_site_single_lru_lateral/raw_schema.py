@@ -11,27 +11,41 @@ them all to days via `logistics_optim.units` and Model 3's `resolve()`.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Annotated
 
-from logistics_optim.names import refuse_repeated, refuse_reserved
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from logistics_optim.names import refuse_reserved
 from logistics_optim.units import TimeUnit, days
 
 from ..depot_multi_site_single_lru.raw_schema import (
     DepotMultiSiteSingleLRURawInput,
+    FleetSize,
     ItemRawInput,
     SiteRawInput,
+    TransitToDepot,
+    TransitToDepotUnit,
+    TransitToSite,
+    TransitToSiteUnit,
+    distinct_site_names,
 )
 from ..depot_multi_site_single_lru.raw_schema import resolve as resolve_model_3
-from ..depot_multi_site_single_lru.schema import (
-    DEPOT,
-    TRANSIT_TO_DEPOT_DESCRIPTION,
-    TRANSIT_TO_SITE_DESCRIPTION,
-)
 from .schema import (
     LATERAL_TRANSIT_DESCRIPTION,
     POOLED,
     DepotMultiSiteSingleLRULateralInput,
 )
+
+# not used in this module, but can be imported from it
+# isort: off
+from logistics_optim.names import refuse_repeated  # noqa: F401
+from ..depot_multi_site_single_lru.schema import DEPOT, TRANSIT_TO_DEPOT_DESCRIPTION, TRANSIT_TO_SITE_DESCRIPTION  # noqa: F401
+# isort: on
+
+
+def _none_named_pooled(sites: list[SiteRawInput]) -> list[SiteRawInput]:
+    refuse_reserved([site.site_name for site in sites], "site_name", "site", {POOLED: "pooled system"})
+    return sites
 
 
 class DepotMultiSiteSingleLRULateralRawInput(BaseModel):
@@ -40,19 +54,13 @@ class DepotMultiSiteSingleLRULateralRawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     items: list[ItemRawInput] = Field(min_length=1, max_length=1)
-    sites: list[SiteRawInput] = Field(min_length=2)
-    transit_time_site_to_depot: float = Field(
-        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit."
-    )
-    transit_time_site_to_depot_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_site_to_depot."
-    )
-    transit_time_depot_to_site: float = Field(
-        ge=0, description=f"{TRANSIT_TO_SITE_DESCRIPTION} In its _unit."
-    )
-    transit_time_depot_to_site_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_depot_to_site."
-    )
+    sites: Annotated[
+        list[SiteRawInput], AfterValidator(distinct_site_names), AfterValidator(_none_named_pooled)
+    ] = Field(min_length=2)
+    transit_time_site_to_depot: TransitToDepot
+    transit_time_site_to_depot_unit: TransitToDepotUnit = "day"
+    transit_time_depot_to_site: TransitToSite
+    transit_time_depot_to_site_unit: TransitToSiteUnit = "day"
     lateral_transit_time: float = Field(
         ge=0, description=f"{LATERAL_TRANSIT_DESCRIPTION} In its _unit."
     )
@@ -62,19 +70,7 @@ class DepotMultiSiteSingleLRULateralRawInput(BaseModel):
         gt=0,
         description="C^max; if omitted, the cost of enough spares to cover all pipelines with a wide margin.",
     )
-    number_of_systems: int | None = Field(
-        default=None,
-        gt=0,
-        description="Fleet size across all sites, for availability targets; if omitted, the sites' added up.",
-    )
-
-    @field_validator("sites")
-    @classmethod
-    def _site_names(cls, sites: list[SiteRawInput]) -> list[SiteRawInput]:
-        names = [site.site_name for site in sites]
-        refuse_repeated(names, "site_name", "sites")
-        refuse_reserved(names, "site_name", "site", {DEPOT: "depot", POOLED: "pooled system"})
-        return sites
+    number_of_systems: FleetSize = None
 
     def as_model_3(self) -> DepotMultiSiteSingleLRURawInput:
         """The same depot and sites with no lateral supply: Model 3's raw input."""

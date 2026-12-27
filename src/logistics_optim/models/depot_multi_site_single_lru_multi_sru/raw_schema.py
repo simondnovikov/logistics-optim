@@ -14,8 +14,9 @@ site is the item's `unit_price`. Each time carries its own unit;
 from __future__ import annotations
 
 import math
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo
 from pydantic_core import PydanticCustomError
 
 from logistics_optim.input_paths import complete_path
@@ -23,12 +24,16 @@ from logistics_optim.names import refuse_repeated, refuse_reserved
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days
 
-from ..depot_multi_site_single_lru.raw_schema import SiteRawInput as _Model3SiteRawInput
-from ..depot_multi_site_single_lru.schema import (
-    DEPOT,
-    TRANSIT_TO_DEPOT_DESCRIPTION,
-    TRANSIT_TO_SITE_DESCRIPTION,
+from ..depot_multi_site_single_lru.raw_schema import (
+    FleetSize,
+    TransitToDepot,
+    TransitToDepotUnit,
+    TransitToSite,
+    TransitToSiteUnit,
+    distinct_site_names,
 )
+from ..depot_multi_site_single_lru.raw_schema import SiteRawInput as _Model3SiteRawInput
+from ..depot_multi_site_single_lru.schema import DEPOT
 from ..single_site_single_lru.compute import default_max_stock_level
 from ..single_site_single_lru.raw_schema import demand_rate_from_path
 from ..single_site_single_lru_multi_sru.raw_schema import (
@@ -38,6 +43,25 @@ from .schema import (
     DEPOT_LRU_REPAIR_DESCRIPTION,
     DepotMultiSiteSingleLRUMultiSRUInput,
 )
+
+# not used in this module, but can be imported from it
+# isort: off
+from ..depot_multi_site_single_lru.schema import TRANSIT_TO_DEPOT_DESCRIPTION, TRANSIT_TO_SITE_DESCRIPTION  # noqa: F401
+# isort: on
+
+
+def distinct_sru_names(srus: list[Any], info: ValidationInfo) -> list[Any]:
+    """A raw input's `srus`, refused where two share a name or one has the depot's or a site's."""
+    names = [sru.sru_name for sru in srus]
+    refuse_repeated(names, "sru_name", "SRUs")
+    refuse_reserved(names, "sru_name", "SRU", {DEPOT: "depot"})
+    # no `sites` where they were refused themselves
+    shared = sorted(set(names) & {site.site_name for site in info.data.get("sites", [])})
+    if shared:
+        raise PydanticCustomError(
+            "sru_named_as_site", "no SRU may have a site's name; shared: {names}", {"names": ", ".join(shared)}
+        )
+    return srus
 
 
 class ItemRawInput(BaseModel):
@@ -93,20 +117,12 @@ class DepotMultiSiteSingleLRUMultiSRURawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     items: list[ItemRawInput] = Field(min_length=1, max_length=1)
-    sites: list[SiteRawInput] = Field(min_length=1)
-    srus: list[SRURawInput] = Field(min_length=1)
-    transit_time_site_to_depot: float = Field(
-        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit."
-    )
-    transit_time_site_to_depot_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_site_to_depot."
-    )
-    transit_time_depot_to_site: float = Field(
-        ge=0, description=f"{TRANSIT_TO_SITE_DESCRIPTION} In its _unit."
-    )
-    transit_time_depot_to_site_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_depot_to_site."
-    )
+    sites: Annotated[list[SiteRawInput], AfterValidator(distinct_site_names)] = Field(min_length=1)
+    srus: Annotated[list[SRURawInput], AfterValidator(distinct_sru_names)] = Field(min_length=1)
+    transit_time_site_to_depot: TransitToDepot
+    transit_time_site_to_depot_unit: TransitToDepotUnit = "day"
+    transit_time_depot_to_site: TransitToSite
+    transit_time_depot_to_site_unit: TransitToSiteUnit = "day"
     depot_unit_price: float | None = Field(
         default=None, gt=0, description="Price of one spare LRU held at the depot; if omitted, the item's unit_price."
     )
@@ -118,33 +134,7 @@ class DepotMultiSiteSingleLRUMultiSRURawInput(BaseModel):
             "no stock."
         ),
     )
-    number_of_systems: int | None = Field(
-        default=None,
-        gt=0,
-        description="Fleet size across all sites, for availability targets; if omitted, the sites' added up.",
-    )
-
-    @field_validator("sites")
-    @classmethod
-    def _site_names(cls, sites: list[SiteRawInput]) -> list[SiteRawInput]:
-        names = [site.site_name for site in sites]
-        refuse_repeated(names, "site_name", "sites")
-        refuse_reserved(names, "site_name", "site", {DEPOT: "depot"})
-        return sites
-
-    @field_validator("srus")
-    @classmethod
-    def _sru_names(cls, srus: list[SRURawInput], info: ValidationInfo) -> list[SRURawInput]:
-        names = [sru.sru_name for sru in srus]
-        refuse_repeated(names, "sru_name", "SRUs")
-        refuse_reserved(names, "sru_name", "SRU", {DEPOT: "depot"})
-        sites = info.data.get("sites")
-        shared = sorted(set(names) & {site.site_name for site in sites or []})
-        if shared:
-            raise PydanticCustomError(
-                "sru_named_as_site", "no SRU may have a site's name; shared: {names}", {"names": ", ".join(shared)}
-            )
-        return srus
+    number_of_systems: FleetSize = None
 
 
 def resolve(raw: DepotMultiSiteSingleLRUMultiSRURawInput) -> DepotMultiSiteSingleLRUMultiSRUInput:
