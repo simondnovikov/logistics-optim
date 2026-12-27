@@ -38,6 +38,12 @@ from logistics_optim.models.depot_multi_site_single_lru_multi_sru import (
     table_rows,
     workshop_input,
 )
+from logistics_optim.models.depot_multi_site_single_lru_multi_sru import (
+    bounds as model_5_bounds,
+)
+from logistics_optim.models.depot_multi_site_single_lru_multi_sru import (
+    depot as model_5_depot,
+)
 from logistics_optim.models.depot_multi_site_single_lru_multi_sru.plots import (
     plot_efficient_curve,
     plot_stock_levels,
@@ -577,7 +583,7 @@ def test_step_1_runs_in_the_arithmetic_the_precompute_records(monkeypatch):
     arithmetic = []
     original = compute.sru_tables
     monkeypatch.setattr(
-        compute,
+        model_5_depot,
         "sru_tables",
         lambda *args, **keywords: (tables := original(*args, **keywords), arithmetic.append(type(tables["a"]["p"].iloc[0])))[0],
     )
@@ -604,8 +610,8 @@ def test_a_pipeline_beyond_the_decimals_is_refused_by_name_only_at_raised_precis
     def computed(*args, **kwargs):
         raise AssertionError("a table was computed")
 
-    monkeypatch.setattr(compute, "backorder_columns", computed)
-    monkeypatch.setattr(compute, "sru_tables", computed)
+    monkeypatch.setattr(model_5_depot, "backorder_columns", computed)
+    monkeypatch.setattr(model_5_depot, "sru_tables", computed)
     with pytest.raises(ValueError, match=f"{name}: the mean number of units in its pipeline, .* compute it without raised"):
         function(params, raised_precision=True)
 
@@ -743,7 +749,7 @@ def test_with_no_transit_or_repair_time_the_pipelines_hold_only_backorders():
 def test_table_rows_bounds_the_table(monkeypatch, cost_cap, site_costs, step_2_computed):
     params = small(cost_cap=cost_cap, site_costs=site_costs)
     if not step_2_computed:
-        monkeypatch.setattr(compute, "STEP_2_ROWS_COMPUTED", 0)
+        monkeypatch.setattr(model_5_bounds, "STEP_2_ROWS_COMPUTED", 0)
 
     assert len(analytic_efficient_curve(params)) <= table_rows(params)
 

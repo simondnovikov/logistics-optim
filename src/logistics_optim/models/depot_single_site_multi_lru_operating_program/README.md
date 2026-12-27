@@ -121,6 +121,11 @@ naming the item, or saying that the total is not finite, and suggesting
 
 ## Computation (`compute.py`)
 
+The operating hours and the pipelines (`ProgramHours` to
+`item_pipeline_means`) are in `pipelines.py`, the depot, site and item tables,
+`log_confidence_columns` and `expected_systems_down` in `tables.py`, and the
+shopping list in `compute.py`, from which all of them can be imported.
+
 Pipelines on the evaluation day T, for one item, demand on day k being
 removals per operating hour x operating hours of day k x quantity per system:
 
@@ -292,6 +297,10 @@ Model 1's lookup on the `availability` column: for each target, the first
 target.
 
 ## Range, precision and checks
+
+`raised_precision_needed` and `check_computable` are in `pipelines.py`,
+`precompute` and `postcheck` in `checks.py`, `table_rows` and `work` in
+`bounds.py`; `compute.py` imports them all.
 
 With `start_at_pipeline_mean` on, an item starts at the mean number of its
 units in site repair, in order and shipping and in depot repair on the

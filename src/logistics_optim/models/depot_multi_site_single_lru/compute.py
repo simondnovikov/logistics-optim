@@ -1,5 +1,6 @@
 """Model 3: the depot's and the sites' pipelines, the allocation over the
-sites for a fixed depot stock, and the efficient curve.
+sites for a fixed depot stock, and the efficient curve. The mean pipelines,
+the bounds and the checks are in `pipelines`, `bounds` and `checks`.
 
 Reference: Svanberg, Section 3, equations (3.1)-(3.28).
 """
@@ -18,417 +19,64 @@ import pandas as pd
 
 from ...availability import (
     Distribution,
-    availability_findings,
     decimal_fleet_systems_down_at,
     fleet_systems_at,
-    fleet_systems_down_work,
     insert_availability,
-    pooled_units_checks,
     share_up_availability,
 )
-from ...checks import Check, out_of_range
 from ...negative_binomial import decimal_log_negative_binomial
-from ...pipeline_start import (
-    ItemStart,
-    PipelineStart,
-    after_start,
-    no_start,
-    pay_for_start,
-    start_checks,
-    starting_stocks,
-)
-from ...precision import (
-    check_pipelines_computable,
-    decimal_context,
-    pipeline_precision_checks,
-    rounded_sum,
-    rounding_checks,
-)
-from ...tails import (
-    Backorders,
-    grouped_backorders,
-    levels_beyond,
-    negative_binomial_backorder_moments,
-)
-from ..single_site_multi_lru.compute import (
-    allocation_work,
-    least_levels,
-    marginal_allocation,
-)
+from ...pipeline_start import after_start, pay_for_start
+from ...precision import decimal_context
+from ...tails import Backorders, grouped_backorders, negative_binomial_backorder_moments
+from ..single_site_multi_lru.compute import marginal_allocation
 from ..single_site_single_lru.compute import (
-    DECIMAL_TABLE_ROW_WORK,
-    LEVEL_BEYOND_WORK,
-    SUMMED_ROW_WORK,
     Columns,
-    as_work,
     backorder_columns,
     backorder_table,
-    basket_for_target,  # noqa: F401 - re-exported, generic over table shape
     check_finite_product,
     columns_table,
-    finite_or_inf,
-    table_work,
 )
 from ..single_site_single_lru.compute import (
     basket_for_availability_targets as _basket_for_availability_targets,
 )
 from ..single_site_single_lru.schema import SingleSiteSingleLRUInput
+from .pipelines import (
+    DEPOT_STOCK,
+    _least_stocks,
+    _most_held,
+    check_computable,
+    depot_demand_rate,
+    depot_time,
+    max_total_stock,
+    pipeline_means,
+    pipeline_start,
+)
 from .schema import DEPOT, DepotMultiSiteSingleLRUInput, Site
 
-DEPOT_STOCK = f"stock_level_{DEPOT}"
-
-
-# in spares: a cost cap within this of k spares' cost buys k (0.3 / 0.1 is 2.9999999999999996 in doubles)
-COST_CAP_TOLERANCE = 1e-9
-
-
-def max_total_stock(params: DepotMultiSiteSingleLRUInput) -> int:
-    """s^max: the largest number of spares, depot and sites together, that
-    costs at most `cost_cap`, allowing `COST_CAP_TOLERANCE` spares. From
-    least stocks it is the most that can be bought above them."""
-    return math.floor(params.cost_cap / params.unit_price + COST_CAP_TOLERANCE)
-
-
-def table_rows(params: DepotMultiSiteSingleLRUInput, *, raised_precision: bool = False) -> int:
-    """Rows `analytic_efficient_curve` will have, known without computing
-    it: one per total stock level 0..s^max, or from where
-    `start_at_pipeline_mean` starts it."""
-    params, *_ = after_start(params, pipeline_start(params))
-    return max_total_stock(params) + 1
-
-
-# The work of one restricted curve beyond its tables and its allocation (the
-# sites' pipeline moments, the curve's table, merging it into the best), in
-# the unit of Model 1's `work`
-CURVE_WORK = 2500.0
-# and of each site's table and allocation at one depot stock, beyond their rows
-SITE_WORK = 600.0
-# of one point of the efficient curve
-POINT_WORK = 3.0
-
-
-def pipeline_start(
-    params: DepotMultiSiteSingleLRUInput, least_stocks: Mapping[str, int] | None = None
-) -> PipelineStart:
-    """Where the curve starts (`logistics_optim.pipeline_start`), by `depot`
-    and site name, with `least_stocks` already there: a site's pipeline is the
-    units on their way to it, with no wait at the depot."""
-    held = _least_stocks(params, least_stocks)
-    if not params.start_at_pipeline_mean:
-        return no_start({params.item_name: held})
-    means = {DEPOT: pipeline_means(params)[DEPOT]} | {
-        site.site_name: site.demand_rate * params.transit_time_depot_to_site for site in params.sites
-    }
-    return starting_stocks(
-        [
-            ItemStart(
-                params.item_name,
-                on=True,
-                means=means,
-                unit_prices=dict.fromkeys(means, params.unit_price),
-                held=held,
-            )
-        ],
-        params.cost_cap,
-    )
-
-
-def _least_stocks(params: DepotMultiSiteSingleLRUInput, least_stocks: Mapping[str, int] | None) -> dict[str, int]:
-    """The least stock at the depot and at each site, by name."""
-    return least_levels(least_stocks, [DEPOT, *(site.site_name for site in params.sites)])
-
-
-def _most_held(params: DepotMultiSiteSingleLRUInput, least: Mapping[str, int]) -> dict[float, int]:
-    """By demand rate, the largest least stock of the sites that have it: they share one table."""
-    held: dict[float, int] = {}
-    for site in params.sites:
-        held[site.demand_rate] = max(held.get(site.demand_rate, 0), least[site.site_name])
-    return held
-
-
-def least_backorders(mean: float, stock: float) -> float:
-    """At least the expected backorders of a pipeline with this mean at any
-    stock up to `stock`: EBO(s) >= E[X] - s."""
-    return max(0.0, mean - stock)
-
-
-def most_variance_excess(mean: float, stock: float) -> float:
-    """At least VBO(s) - EBO(s) of a Poisson pipeline with this mean at any
-    stock up to `stock`: VBO is at most the mean, and EBO at least the mean
-    less the stock."""
-    return min(mean, stock)
-
-
-def most_relative_excess(mean: float) -> float:
-    """At least (VBO(s) - EBO(s)) / EBO(s) of a Poisson pipeline with this
-    mean at any stock: its standard deviation plus 1 (checked over means
-    from 1e-8 to 1e7, where it is at most 0.87 of that)."""
-    return math.sqrt(mean) + 1
-
-
-def site_pipeline_bounds(
-    params: DepotMultiSiteSingleLRUInput, *, least_stocks: Mapping[str, int] | None = None
-) -> dict[float, tuple[float, float, float]]:
-    """For each demand rate a site has, at most the least and at least the
-    largest mean its pipeline can have at any depot stock up to s^max
-    (above the depot's of `least_stocks`), and at least its largest
-    variance-to-mean ratio, 1 + share (VBO_0 - EBO_0) / (lambda_0 T_db +
-    EBO_0) by (3.8)-(3.9), share its part of lambda_0."""
-    rates = {site.demand_rate for site in params.sites}
-    total, time = depot_demand_rate(params), params.transit_time_depot_to_site
-    held = _least_stocks(params, least_stocks)[DEPOT]
-    depot, top = total * depot_time(params), as_work(held + max_total_stock(params))
-    least = total * time + least_backorders(depot, top)
-    most = 0.0
-    if params.approximation != "metric":
-        most = most_relative_excess(depot)
-        if least > 0:
-            most = min(most, most_variance_excess(depot, top) / least)
-    return {
-        rate: (rate / total * least, rate * (time + depot_time(params)), 1 + rate / total * most) for rate in rates
-    }
-
-
-def distinct_sites(params: DepotMultiSiteSingleLRUInput) -> int:
-    """How many tables `site_tables` computes at one depot stock: one per
-    demand rate."""
-    return len({site.demand_rate for site in params.sites})
-
-
-def _site_tables_work(
-    params: DepotMultiSiteSingleLRUInput, least_stocks: Mapping[str, int], *, fleet: float, in_decimal: bool
-) -> float:
-    """The work of the rows of every depot stock's `site_tables`, each
-    continued `fleet` levels, the rows below `least_stocks` among them, and
-    in doubles of the levels beyond them they read
-    (`logistics_optim.tails.levels_beyond`), for the levels `fleet` above
-    the rows too."""
-    tables = as_work(max_total_stock(params)) + 1
-    held = {rate: as_work(stock) for rate, stock in _most_held(params, least_stocks).items()}
-    if in_decimal and fleet:
-        # `_fleet` computes every site's table up to the largest stock at any of them
-        held = dict.fromkeys(held, max(held.values()))
-    rows = distinct_sites(params) * (tables * (tables + 1) / 2 + tables * fleet) + tables * sum(held.values())
-    if in_decimal:
-        return rows * DECIMAL_TABLE_ROW_WORK
-    beyond = 0.0
-    for rate, (least, mean, ratio) in site_pipeline_bounds(params, least_stocks=least_stocks).items():
-        beyond += levels_beyond(mean, ratio, tables + fleet + held[rate], least_mean=least)
-        if fleet:
-            beyond += levels_beyond(mean, ratio, tables + fleet + held[rate], least_mean=least, from_zero=False)
-    return rows * SUMMED_ROW_WORK + tables * beyond * LEVEL_BEYOND_WORK
-
-
-def work(
-    params: DepotMultiSiteSingleLRUInput,
-    *,
-    raised_precision: bool = False,
-    least_stocks: Mapping[str, int] | None = None,
-) -> float:
-    """An upper bound, up to the constants measured for it, on the
-    elementary steps `analytic_efficient_curve(params,
-    raised_precision=raised_precision, least_stocks=least_stocks)` takes,
-    known without running it.
-    For each depot stock s_0 = 0..s^max, every distinct site gets a table of
-    s^max - s_0 + 1 rows and the levels beyond them it reads, and Model 2's
-    allocation takes at most s^max - s_0 + 2 steps over all the sites, each
-    a point of the curve: the square of s^max times the number of sites;
-    and `availability_work`. From `least_stocks`, s^max is what is bought,
-    and every table also has the rows below them; so with
-    `start_at_pipeline_mean`, where it is what is bought above the start."""
-    params, least, _ = after_start(params, pipeline_start(params, least_stocks))
-    top = as_work(max_total_stock(params))
-    sites = len(params.sites)
-    site_rows = (top + 1) * (top + 2) / 2
-    return finite_or_inf(
-        table_work(top + 1 + as_work(least[DEPOT]), pipeline_means(params)[DEPOT], in_decimal=raised_precision)
-        + (top + 1) * (CURVE_WORK + sites * SITE_WORK)
-        + _site_tables_work(params, least, fleet=0.0, in_decimal=raised_precision)
-        + allocation_work(site_rows + top + 1, sites, in_decimal=raised_precision)
-        + site_rows * POINT_WORK
-        + availability_work(params, in_decimal=raised_precision, least_stocks=least)
-    )
-
-
-def availability_work(
-    params: DepotMultiSiteSingleLRUInput, *, in_decimal: bool, least_stocks: Mapping[str, int] | None = None
-) -> float:
-    """`work`'s share for `systems_down`, nothing without
-    `number_of_systems`: the depot's table again, and for each of the at
-    most s^max + 1 depot stocks in the curve every site's table again,
-    continued N levels further, and for each of its s^max + 1 rows
-    `fleet_systems_down_work`."""
-    if not params.number_of_systems:
-        return 0.0
-    least = _least_stocks(params, least_stocks)
-    top = as_work(max_total_stock(params))
-    sites = len(params.sites)
-    fleet = as_work(params.number_of_systems)
-    tables = _site_tables_work(params, least, fleet=fleet, in_decimal=in_decimal)
-    if in_decimal:
-        # a table sites share is continued for each of them
-        tables += (sites - distinct_sites(params)) * (top + 1) * fleet * DECIMAL_TABLE_ROW_WORK
-    return (
-        table_work(top + 1 + as_work(least[DEPOT]), pipeline_means(params)[DEPOT], in_decimal=in_decimal)
-        + (top + 1) * sites * SITE_WORK
-        + tables
-        + (top + 1) * fleet_systems_down_work(sites, params.number_of_systems, in_decimal=in_decimal)
-    )
-
-
-def depot_demand_rate(params: DepotMultiSiteSingleLRUInput) -> float:
-    """lambda_0: the sites' demand rates added up, infinite beyond a double."""
-    return rounded_sum([site.demand_rate for site in params.sites])
-
-
-def depot_time(params: DepotMultiSiteSingleLRUInput) -> float:
-    """T_0: transit from a site to the depot, then repair (3.1)."""
-    return params.transit_time_site_to_depot + params.repair_turnaround_time
-
-
-def pipeline_means(params: DepotMultiSiteSingleLRUInput) -> dict[str, float]:
-    """The largest mean of each pipeline the computation tabulates: the
-    depot's (3.1), and each site's with no stock at the depot (3.13)."""
-    t_0 = depot_time(params)
-    means = {DEPOT: depot_demand_rate(params) * t_0}
-    for site in params.sites:
-        means[site.site_name] = site.demand_rate * (params.transit_time_depot_to_site + t_0)
-    return means
-
-
-def check_computable(params: DepotMultiSiteSingleLRUInput, *, raised_precision: bool = False) -> None:
-    """`ValueError` if no table can be computed for this input: some
-    pipeline's mean is not a finite double or, with `raised_precision`, is
-    beyond what `DECIMAL_DIGITS`-digit arithmetic resolves
-    (`check_pipelines_computable`)."""
-    check_pipelines_computable(pipeline_means(params), raised_precision=raised_precision)
-
-
-def raised_precision_needed(params: DepotMultiSiteSingleLRUInput, *, raised_precision: bool = False) -> bool:
-    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic:
-    only when asked. Doubles compute every row from the definitions, which
-    keep their relative precision at any mean and any stock."""
-    return raised_precision
-
-
-def precompute(raw: object, params: DepotMultiSiteSingleLRUInput, *, raised_precision: bool = False) -> list[Check]:
-    """How this input's table will be computed, as a record: the sites'
-    input paths, the start at the pipelines' means (`start_checks`), the
-    arithmetic and the sites' pipeline distribution. `ValueError` if it
-    cannot be computed at all (`check_computable`)."""
-    check_computable(params, raised_precision=raised_precision)
-    paths = [check for site in getattr(raw, "sites", []) for check in site.path_checks()]
-    pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
-    start = pipeline_start(params)
-    return [
-        *paths,
-        *pooled,
-        *start_checks(start, params.item_name),
-        *precision_checks(pipeline_means(params), raised_precision=raised_precision, started=bool(start.on)),
-        approximation_check(params),
-    ]
-
-
-def precision_checks(means: dict[str, float], *, raised_precision: bool, started: bool = False) -> list[Check]:
-    """`pipeline_precision_checks` of the largest mean of each pipeline
-    (`pipeline_means`)."""
-    return pipeline_precision_checks(
-        means,
-        raised_precision=raised_precision,
-        computed="Every pipeline's recursion and the totals of expected backorders",
-        started=started,
-    )
-
-
-def approximation_check(params: DepotMultiSiteSingleLRUInput) -> Check:
-    if params.approximation == "metric":
-        decision = "Every site's pipeline is taken as Poisson (METRIC)."
-    else:
-        decision = (
-            "A site's pipeline is taken as negative binomial with its mean and variance when the depot holds "
-            "stock, and as Poisson when it holds none (VARI-METRIC)."
-        )
-    return Check("precompute", "all sites", f"The approximation is {params.approximation}.", decision, "info")
-
-
-def postcheck(
-    params: DepotMultiSiteSingleLRUInput, table: pd.DataFrame, *, raised_precision: bool = False
-) -> list[Check]:
-    """What the computed table shows that its reader has to know: values
-    below zero, a total that goes up, or a depot backorder variance
-    below its mean where the depot holds stock, and an `availability` that
-    is not what it has to be (`availability_findings`), with what would
-    remove them."""
-    findings = postcheck_findings(params, table)
-    if params.number_of_systems:
-        findings += availability_findings(table, params.number_of_systems)
-    return rounding_checks(
-        findings,
-        table,
-        in_decimal=raised_precision,
-        empty=empty_findings(params, table),
-        existing_quantity=bool(pipeline_start(params).on),
-    )
-
-
-# a variance below its mean by at most this share of it is equal to it up to rounding
-VARIANCE_TOLERANCE = 1e-12
-
-
-def variance_below_mean(variance: pd.Series, mean: pd.Series) -> pd.Series:
-    """Where a backorder variance, not itself below zero, is below its mean
-    by more than rounding, which the source's analysis rules out."""
-    return (variance >= 0) & (variance < mean - VARIANCE_TOLERANCE * mean.abs())
-
-
-def postcheck_findings(
-    params: DepotMultiSiteSingleLRUInput, table: pd.DataFrame, *, backorders: str = "expected_backorders"
-) -> list[str]:
-    """`postcheck`'s findings, one sentence each, with the sites' expected
-    backorders read from the column `backorders`."""
-    findings = out_of_range(
-        table,
-        {
-            backorders: (0.0, None),
-            "depot_expected_backorders": (0.0, None),
-            "depot_backorder_variance": (0.0, None),
-        },
-    )
-    rises = table[backorders].astype(float).diff() > 0
-    if rises.any():
-        findings.append(
-            f"{backorders} goes up at {int(rises.sum())} of {len(table) - 1} total stock levels, "
-            f"the first at {rises.idxmax()}."
-        )
-    if params.approximation == "vari-metric":
-        under = (table[DEPOT_STOCK] > 0) & variance_below_mean(
-            table["depot_backorder_variance"], table["depot_expected_backorders"]
-        )
-        if under.any():
-            findings.append(
-                f"depot_backorder_variance is below depot_expected_backorders in {int(under.sum())} of "
-                f"{len(table)} rows where the depot holds stock, the first at total stock {under.idxmax()}, "
-                "although the source's analysis has it above there; at that depot stock the sites' pipelines "
-                "were taken as Poisson, the limit of the negative binomial as its variance approaches its mean."
-            )
-    return findings
-
-
-def empty_findings(params: DepotMultiSiteSingleLRUInput, table: pd.DataFrame) -> list[str]:
-    """The rows where the sites' pipelines were taken as empty, a sentence,
-    if there are any: with no transit time from the depot, and the
-    depot's expected backorders not above zero as a double."""
-    if params.transit_time_depot_to_site > 0:
-        return []
-    empty = (table[DEPOT_STOCK] > 0) & (table["depot_expected_backorders"] <= 0)
-    if not empty.any():
-        return []
-    finding = (
-        f"depot_expected_backorders is not above zero in {int(empty.sum())} of {len(table)} rows, the "
-        f"first at total stock {empty.idxmax()}; with no transit time from the depot the sites' "
-        "pipelines were taken as empty there, although they hold a small positive number of units."
-    )
-    return [finding]
+# not used in this module, but can be imported from it (tests/test_compute_names.py)
+# isort: off
+from ...availability import availability_findings, fleet_systems_down_work, pooled_units_checks  # noqa: F401
+from ...checks import Check, out_of_range  # noqa: F401
+from ...pipeline_start import ItemStart, PipelineStart, no_start, start_checks, starting_stocks  # noqa: F401
+from ...precision import (  # noqa: F401
+    check_pipelines_computable, pipeline_precision_checks, rounded_sum, rounding_checks,
+)
+from ...tails import levels_beyond  # noqa: F401
+from ..single_site_multi_lru.compute import allocation_work, least_levels  # noqa: F401
+from ..single_site_single_lru.compute import (  # noqa: F401
+    DECIMAL_TABLE_ROW_WORK, LEVEL_BEYOND_WORK, SUMMED_ROW_WORK, as_work, basket_for_target, finite_or_inf,
+    table_work,
+)
+from .bounds import (  # noqa: F401
+    CURVE_WORK, POINT_WORK, SITE_WORK, _site_tables_work, availability_work, distinct_sites, least_backorders,
+    most_relative_excess, most_variance_excess, site_pipeline_bounds, table_rows, work,
+)
+from .checks import (  # noqa: F401
+    VARIANCE_TOLERANCE, approximation_check, empty_findings, postcheck, postcheck_findings, precision_checks,
+    precompute, variance_below_mean,
+)
+from .pipelines import COST_CAP_TOLERANCE, raised_precision_needed  # noqa: F401
+# isort: on
 
 
 def depot_table(params: DepotMultiSiteSingleLRUInput, *, raised_precision: bool = False) -> pd.DataFrame:

@@ -107,6 +107,10 @@ sum.
 
 ## Computation (`compute.py`)
 
+`max_total_stock`, `depot_demand_rate` and `depot_time` are in `pipelines.py`,
+the other functions of this section in `compute.py`, from which all of them
+can be imported.
+
 ### Least stocks
 
 `fixed_depot_solutions`, `restricted_curves`, `analytic_efficient_curve`,
@@ -299,6 +303,10 @@ the cheapest total stock whose best split meets it, which need not be an
 efficient row.
 
 ## Range, precision and checks
+
+`pipeline_means`, `raised_precision_needed` and `check_computable` are in
+`pipelines.py`, `precompute` and `postcheck` in `checks.py`, `table_rows` and
+`work` in `bounds.py`; `compute.py` imports them all.
 
 With `start_at_pipeline_mean` on, the depot starts at the mean number of units
 on their way to it or in repair there, the sites' demand rates added up times

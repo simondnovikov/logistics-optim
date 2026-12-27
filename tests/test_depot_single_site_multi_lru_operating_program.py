@@ -40,6 +40,12 @@ from logistics_optim.models.depot_single_site_multi_lru_operating_program import
     table_rows,
     work,
 )
+from logistics_optim.models.depot_single_site_multi_lru_operating_program import (
+    checks as model_9_checks,
+)
+from logistics_optim.models.depot_single_site_multi_lru_operating_program import (
+    tables as model_9_tables,
+)
 from logistics_optim.models.depot_single_site_multi_lru_operating_program.plots import (
     plot_availability_curve,
     plot_efficient_curve,
@@ -911,7 +917,7 @@ def test_items_with_the_same_pipelines_share_a_table_computed_once(monkeypatch):
     computed = []
     original = compute._item_table
     monkeypatch.setattr(
-        compute, "_item_table", lambda p, item, *rest: (computed.append(item.item_name), original(p, item, *rest))[1]
+        model_9_tables, "_item_table", lambda p, item, *rest: (computed.append(item.item_name), original(p, item, *rest))[1]
     )
 
     tables = item_tables(params)
@@ -1118,7 +1124,8 @@ def test_in_doubles_a_depot_variance_below_its_mean_or_zero_is_recorded_without_
             depot.loc[stock, "backorder_variance"] = variance * abs(depot.loc[stock, "expected_backorders"])
         return depot
 
-    monkeypatch.setattr(compute, "_depot_table", depot_with_residue)
+    for module in (model_9_checks, model_9_tables):
+        monkeypatch.setattr(module, "_depot_table", depot_with_residue)
 
     (under,) = [check for check in postcheck(params, table) if "depot's backorder variance" in check.finding]
     rows = int((table["stock_level_a_depot"] == stock).sum())

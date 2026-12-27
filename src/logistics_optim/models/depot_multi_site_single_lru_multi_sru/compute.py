@@ -1,6 +1,7 @@
 """Model 5: the source's three steps for the efficient curve of a depot
 holding the workshop, spare LRUs and spare SRUs, and several sites holding
-spare LRUs.
+spare LRUs. Step 3 is here, Steps 1 and 2 in `depot`; the mean pipelines, the
+bounds and the checks are in `pipelines`, `bounds` and `checks`.
 
 Reference: Svanberg, Section 5, equations (5.1)-(5.6) and Steps 1-3.
 """
@@ -18,851 +19,93 @@ import pandas as pd
 
 from ...availability import (
     Distribution,
-    availability_findings,
     decimal_fleet_systems_down_at,
     fleet_systems_at,
-    fleet_systems_down_work,
     insert_availability,
-    pooled_units_checks,
     share_up_availability,
 )
-from ...checks import Check, out_of_range
-from ...input_paths import PATHS_AGREE_WITHIN
-from ...pipeline_start import (
-    ItemStart,
-    PipelineStart,
-    after_start,
-    pay_for_start,
-    start_checks,
-    starting_stocks,
-)
-from ...precision import (
-    check_pipelines_computable,
-    decimal_context,
-    pipeline_precision_checks,
-    rounded_sum,
-    rounding_checks,
-)
-from ...tails import Backorders, grouped_backorders, levels_beyond
+from ...pipeline_start import after_start, pay_for_start
+from ...precision import decimal_context
+from ...tails import Backorders, grouped_backorders
 from ..depot_multi_site_single_lru.compute import (
-    COST_CAP_TOLERANCE,
     FewestBackorders,
     empty_pipeline_columns,
-    least_backorders,
     least_site_backorders,
     rows_by_value,
 )
 from ..depot_multi_site_single_lru.schema import DEPOT
-from ..single_site_multi_lru.compute import (
-    allocation_steps,
-    allocation_work,
-    least_levels,
-    marginal_allocation,
-    sum_over_states,
-)
+from ..single_site_multi_lru.compute import marginal_allocation
 from ..single_site_single_lru.compute import (
-    DECIMAL_TABLE_ROW_WORK,
-    LEVEL_BEYOND_WORK,
-    SUMMED_ROW_WORK,
-    TABLE_WORK,
     Columns,
-    as_work,
-    backorder_columns,
-    basket_for_target,  # noqa: F401 - re-exported, generic over table shape
-    check_finite_product,
     columns_table,
-    finite_or_inf,
     shared_backorder_columns,
 )
 from ..single_site_single_lru.schema import SingleSiteSingleLRUInput
-from ..single_site_single_lru_multi_sru.compute import (
-    CURVE_SRU_WORK,
-    POINT_SRU_WORK,
-    POINT_WORK,
-    RUN_WORK,
-    basket_for_availability_targets,  # noqa: F401 - re-exported, the same table shape
-    efficient_curve,  # noqa: F401 - re-exported, the same table shape
-    efficient_points,
-    lru_spares_within,
-    max_sru_stock,
-    sru_levels,
-    sru_steps,
-    sru_tables,
-    step_1_work,
+from ..single_site_single_lru_multi_sru.compute import efficient_points
+from .depot import (
+    Curve,
+    _columns,
+    _concatenated,
+    _poisson_pipeline,
+    _sru_stock,
+    _stacked,
+    depot_solutions,
 )
-from ..single_site_single_lru_multi_sru.compute import (
-    table_rows as _workshop_table_rows,
+from .pipelines import (
+    DEPOT_STOCK,
+    _least_stocks,
+    _most_site_spares,
+    _one_lru_price,
+    _sites_budget,
+    _sru_cost,
+    check_computable,
+    cost_cap_allowance,
+    lru_demand_rate,
+    pipeline_means,
+    pipeline_start,
+    site_spares_within,
 )
-from ..single_site_single_lru_multi_sru.schema import SingleSiteSingleLRUMultiSRUInput
 from .schema import DepotMultiSiteSingleLRUMultiSRUInput, Site
 
-DEPOT_STOCK = f"stock_level_{DEPOT}"
-# table_rows computes Step 2 when Model 4's bound on its points is at most this
-STEP_2_ROWS_COMPUTED = 20_000
-
-
-def lru_demand_rate(params: DepotMultiSiteSingleLRUMultiSRUInput) -> float:
-    """lambda_00: the sites' demand rates added up, infinite beyond a double."""
-    return rounded_sum([site.demand_rate for site in params.sites])
-
-
-def depot_time(params: DepotMultiSiteSingleLRUMultiSRUInput) -> float:
-    """T_00: transit from a site to the depot, then repair."""
-    return params.transit_time_site_to_depot + params.repair_turnaround_time_sru_in_stock
-
-
-def _least_stocks(params: DepotMultiSiteSingleLRUMultiSRUInput, least_stocks: Mapping[str, int] | None) -> dict[str, int]:
-    """The least stock of the LRU at the depot and at each site, and of each SRU, by name."""
-    places = [DEPOT, *(site.site_name for site in params.sites), *(sru.sru_name for sru in params.srus)]
-    return least_levels(least_stocks, places)
-
-
-def pipeline_start(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least_stocks: Mapping[str, int] | None = None
-) -> PipelineStart:
-    """Where the curve starts (`logistics_optim.pipeline_start`), by `depot`,
-    site and SRU name, with `least_stocks` already there: the depot's pipeline is
-    the units on their way to it or being repaired, with no wait for an SRU,
-    and a site's those on their way to it, with no wait at the depot."""
-    held = _least_stocks(params, least_stocks)
-    time = params.transit_time_depot_to_site
-    means = {DEPOT: lru_demand_rate(params) * depot_time(params)}
-    means |= {site.site_name: site.demand_rate * time for site in params.sites}
-    means |= {sru.sru_name: sru.demand_rate * sru.repair_turnaround_time for sru in params.srus}
-    prices = {DEPOT: params.depot_unit_price} | {site.site_name: site.unit_price for site in params.sites}
-    prices |= {sru.sru_name: sru.unit_price for sru in params.srus}
-    return starting_stocks(
-        [ItemStart(params.item_name, on=params.start_at_pipeline_mean, means=means, unit_prices=prices, held=held)],
-        params.cost_cap,
-    )
-
-
-def _of_srus(params: DepotMultiSiteSingleLRUMultiSRUInput, least: Mapping[str, int]) -> dict[str, int]:
-    return {sru.sru_name: least[sru.sru_name] for sru in params.srus}
-
-
-def workshop_input(params: DepotMultiSiteSingleLRUMultiSRUInput) -> SingleSiteSingleLRUMultiSRUInput:
-    """The depot's workshop as Model 4's input, for Steps 1 and 2: the LRU,
-    named like the depot, with its price at the depot c_00 and T_00 as its
-    repair time, the SRUs and the cost cap, under METRIC."""
-    return SingleSiteSingleLRUMultiSRUInput(
-        item_name=DEPOT,
-        unit_price=params.depot_unit_price,
-        repair_turnaround_time_sru_in_stock=depot_time(params),
-        srus=params.srus,
-        cost_cap=params.cost_cap,
-        approximation="metric",
-    )
-
-
-def table_rows(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    *,
-    raised_precision: bool = False,
-    least_stocks: Mapping[str, int] | None = None,
-) -> int:
-    """The most rows `analytic_efficient_curve` can have, known without
-    computing Step 3. It has at most one row per SRU solution and cost, and
-    Step 3 gives each of Step 2's efficient solutions a curve of at most
-    one row per site spare the rest of the cap pays for at the cheapest
-    site. With Model 4's bound on Step 2's points (`workshop_input`) at
-    most `STEP_2_ROWS_COMPUTED`, and `work`'s bound on Steps 1 and 2 at
-    most `STEPS_1_2_WORK_COMPUTED`, Step 2 is computed and its efficient
-    solutions' curves counted; otherwise every point of Step 2 is given a
-    curve as long as the whole cap allows, which is far looser. Step 2 is
-    computed at the precision the run uses: which of its points are
-    efficient can differ within rounding. With one LRU price everywhere a
-    cost is a total LRU stock, and Model 4's bound holds too. Every count
-    is of what is bought above `least_stocks`, which decide only what Step
-    2 is computed to, or above the start of `start_at_pipeline_mean`.
-    `ValueError` where Step 2 is computed and `check_computable` refuses."""
-    params, least, _ = after_start(params, pipeline_start(params, least_stocks))
-    step_2_rows = _workshop_table_rows(workshop_input(params))
-    if not _steps_1_2_computed(params, step_2_rows, least, raised_precision=raised_precision):
-        bound = step_2_rows * (_most_site_spares(params, params.cost_cap) + 1)
-    else:
-        bound = sum(
-            _most_site_spares(params, budget) + 1
-            for budget in _sites_budgets(params, least, raised_precision=raised_precision)
-        )
-    if _one_lru_price(params):
-        return min(step_2_rows, bound)
-    return bound
-
-
-def _sites_budgets(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least: Mapping[str, int], *, raised_precision: bool
-) -> list[float]:
-    """Steps 1 and 2 computed: for each of Step 2's efficient solutions,
-    what the cap leaves for the sites, as `site_curve` takes it."""
-    step_2 = depot_solutions(params, raised_precision=raised_precision, least_stocks=least)
-    return [_sites_budget(params, solution, least) for solution in step_2[step_2["efficient"]].to_dict("records")]
-
-
-def _sites_budget(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, depot_solution: Mapping, least: Mapping[str, int]
-) -> float:
-    depot_cost = params.depot_unit_price * (depot_solution[DEPOT_STOCK] - least[DEPOT])
-    return params.cost_cap - _sru_cost(params, depot_solution, least) - depot_cost
-
-
-def _most_site_spares(params: DepotMultiSiteSingleLRUMultiSRUInput, budget: float) -> int:
-    return max(site_spares_within(params, budget).values())
-
-
-# In the unit of Model 1's `work`: the work of one of Step 2's curves (one
-# SRU solution's depot table and curve) beyond the table's rows, and of one of
-# Step 3's curves beyond its tables, its allocation and its points; each also
-# more per site and per SRU column (`CURVE_SRU_WORK`, Model 4's)
-DEPOT_CURVE_WORK = 1000.0
-CURVE_WORK = 1500.0
-CURVE_SITE_WORK = 60.0
-# Steps 1 and 2 are computed for a bound only where `steps_1_2_work` is at most
-# this too, a few seconds: many SRUs can make Step 1 slow below STEP_2_ROWS_COMPUTED
-STEPS_1_2_WORK_COMPUTED = 2e6
-# and `work` computes them only where the bound without them is at least this
-# many times `steps_1_2_work`: below it, that bound is already near the run
-STEPS_1_2_PAY_OFF = 10.0
-
-
-def _row_work(in_decimal: bool) -> float:
-    """The work of a row of a Poisson table, Model 1's."""
-    return DECIMAL_TABLE_ROW_WORK if in_decimal else SUMMED_ROW_WORK
-
-
-def _least_means(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least_stocks: Mapping[str, int] | None = None
-) -> dict[str, float]:
-    """At most the least mean the depot's and each site's pipeline can have
-    at any stocks the cap pays for above `least_stocks`, (5.2) and (5.3)."""
-    least = _least_stocks(params, least_stocks)
-    workshop = workshop_input(params)
-    stocks = max_sru_stock(workshop)
-    rate = lru_demand_rate(params)
-    srus = sum(
-        least_backorders(sru.demand_rate * sru.repair_turnaround_time, as_work(least[sru.sru_name] + stocks[sru.sru_name]))
-        for sru in params.srus
-    )
-    depot = rate * depot_time(params) + srus
-    at_the_depot = least_backorders(depot, as_work(least[DEPOT] + lru_spares_within(workshop, 0.0)))
-    waiting = params.transit_time_depot_to_site + at_the_depot / rate
-    return {DEPOT: depot} | {site.site_name: site.demand_rate * waiting for site in params.sites}
-
-
-def _depot_table_work(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least: Mapping[str, int], *, in_decimal: bool
-) -> float:
-    """The work of one of the depot's tables beyond the rows that a cost
-    reaches: building it, its rows below the `least` stock,
-    and in doubles the stock levels beyond them it reads
-    (`logistics_optim.tails.levels_beyond`)."""
-    below = as_work(least[DEPOT])
-    if in_decimal:
-        return TABLE_WORK + below * _row_work(in_decimal)
-    rows = params.cost_cap / params.depot_unit_price + 3 + below
-    beyond = levels_beyond(pipeline_means(params)[DEPOT], 1.0, rows, least_mean=_least_means(params, least)[DEPOT])
-    return TABLE_WORK + beyond * LEVEL_BEYOND_WORK + below * _row_work(in_decimal)
-
-
-def _site_tables_work(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    least: Mapping[str, int],
-    *,
-    in_decimal: bool,
-    above: float | None = None,
-) -> float:
-    """The same for every site's tables at one depot stock: of their own rows,
-    or of the levels `above` them."""
-    held = {site.site_name: as_work(least[site.site_name]) for site in params.sites}
-    below = sum(held.values()) * _row_work(in_decimal)
-    if in_decimal:
-        return TABLE_WORK * len(params.sites) + below
-    means, least_means = pipeline_means(params), _least_means(params, least)
-    beyond = 0.0
-    for site in params.sites:
-        name = site.site_name
-        rows = params.cost_cap / site.unit_price + 3 + held[name] + (above or 0.0)
-        beyond += levels_beyond(means[name], 1.0, rows, least_mean=least_means[name], from_zero=above is None)
-    return TABLE_WORK * len(params.sites) + beyond * LEVEL_BEYOND_WORK + below
-
-
-def steps_1_2_work(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, *, in_decimal: bool, least_stocks: Mapping[str, int] | None = None
-) -> float:
-    """An upper bound on the work of Steps 1 and 2: Model 4's `step_1_work`
-    on `workshop_input`, and for each SRU solution, with B of the cap left,
-    `DEPOT_CURVE_WORK` and a depot table of at most B / c_00 + 2 rows, each
-    a point of Step 2, and the rows below the depot's of `least_stocks`;
-    Model 2's `sum_over_states` bounds that sum over the SRU solutions."""
-    least = _least_stocks(params, least_stocks)
-    row_work = _row_work(in_decimal)
-    srus = len(params.srus)
-    point = POINT_WORK + POINT_SRU_WORK * (len(params.sites) + srus)
-    workshop = workshop_input(params)
-    prices, levels = sru_levels(workshop)
-    table = _depot_table_work(params, least, in_decimal=in_decimal)
-    depot_curve = (
-        DEPOT_CURVE_WORK + table + CURVE_SRU_WORK * srus + 2 * (row_work + point),
-        (row_work + point) / params.depot_unit_price,
-        0.0,
-    )
-    step_1 = step_1_work(workshop, in_decimal=in_decimal, least_stocks=_of_srus(params, least))
-    return step_1 + sum_over_states(prices, levels, params.cost_cap, depot_curve)
-
-
-def _steps_1_2_computed(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, step_2_rows: int, least: Mapping[str, int], *, raised_precision: bool
-) -> bool:
-    if step_2_rows > STEP_2_ROWS_COMPUTED:
-        return False
-    return steps_1_2_work(params, in_decimal=raised_precision, least_stocks=least) <= STEPS_1_2_WORK_COMPUTED
-
-
-def work(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    *,
-    raised_precision: bool = False,
-    least_stocks: Mapping[str, int] | None = None,
-    started: bool = False,
-) -> float:
-    """An upper bound, up to the constants measured for it, on the
-    elementary steps `analytic_efficient_curve(params,
-    raised_precision=raised_precision, least_stocks=least_stocks)` takes,
-    known without running Step 3: `steps_1_2_work`, then Step 3. Where
-    `table_rows` computes Steps 1 and 2 and the bound without them is
-    finite and at least `STEPS_1_2_PAY_OFF` times `steps_1_2_work`, they
-    are computed, raising where `table_rows` raises, and each of Step 2's
-    efficient solutions, with b left for the sites, gets `site_curve`'s
-    tables and Model 2's allocation over them for at most
-    `allocation_steps` steps at the cheapest site's price, each a point,
-    and the run's `RUN_WORK` (Model 4's) is added; otherwise every point of
-    Step 2 is given a curve (`_every_point_work`). From `least_stocks`
-    every table also has the rows below them, and so with
-    `start_at_pipeline_mean` those below the start. With it, or `started`,
-    where `least_stocks` are such a start, the bound without Steps 1 and 2
-    has only to be above `steps_1_2_work` for them to be computed: a start
-    lowers it more than the run, and the bound is not to grow by it."""
-    in_decimal = raised_precision
-    start = pipeline_start(params, least_stocks)
-    pay_off = 1.0 if started or start.on else STEPS_1_2_PAY_OFF
-    params, least, _ = after_start(params, start)
-    workshop = workshop_input(params)
-    step_1 = step_1_work(workshop, in_decimal=in_decimal, least_stocks=_of_srus(params, least))
-    every_point = step_1 + _every_point_work(params, least, in_decimal=in_decimal)
-    steps_1_2 = steps_1_2_work(params, in_decimal=in_decimal, least_stocks=least)
-    if (
-        not math.isfinite(every_point)
-        or not every_point >= pay_off * steps_1_2
-        or not _steps_1_2_computed(params, _workshop_table_rows(workshop), least, raised_precision=raised_precision)
-    ):
-        return finite_or_inf(every_point)
-    row_work = _row_work(in_decimal)
-    sites = len(params.sites)
-    columns = sites + len(params.srus)
-    point = POINT_WORK + POINT_SRU_WORK * columns
-    cheapest = min(site.unit_price for site in params.sites)
-    inverse_prices = sum(1 / site.unit_price for site in params.sites)
-    allowance = cost_cap_allowance(params)
-    tables = _site_tables_work(params, least, in_decimal=in_decimal)
-    curve = CURVE_WORK + CURVE_SRU_WORK * columns + sites * (CURVE_SITE_WORK + 2 * row_work) + tables
-    curve_again, tables_again, point_again = _availability_terms(params, least, in_decimal=in_decimal)
-    curve, point = curve + curve_again, point + point_again
-    step_3 = 0.0
-    for budget in _sites_budgets(params, least, raised_precision=raised_precision):
-        # each site's table holds `site_spares_within` rows past 0 and one more,
-        # at most (b + allowance) / c_0j + 2 rows
-        rows = tables_again * row_work * max(budget + allowance, 0.0) * inverse_prices
-        # every step but the last ends within the budget, at least the cheapest
-        # site's price a step: as `allocation_steps` with that site's stock unbounded
-        steps = allocation_steps([cheapest], [math.inf], max(budget, cheapest))
-        step_3 += curve + rows + allocation_work(steps, sites, in_decimal=in_decimal) + (steps + 1) * point
-    # the run's own overhead, Model 4's, which the bound without Steps 1 and 2 leaves out
-    return finite_or_inf(RUN_WORK + steps_1_2 + step_3)
-
-
-def _availability_terms(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least: Mapping[str, int], *, in_decimal: bool
-) -> tuple[float, float, float]:
-    """`work`'s share for `systems_down`, for each of Step 3's curves: its
-    work beyond the rows of the sites' tables computed again (the tables
-    twice, at their rows and N levels above them, and N more rows each), how many times the tables' rows are computed (twice
-    with `number_of_systems`), and the work of each point
-    (`fleet_systems_down_work`). Nothing more without `number_of_systems`."""
-    if not params.number_of_systems:
-        return 0.0, 1.0, 0.0
-    sites = len(params.sites)
-    row_work = _row_work(in_decimal)
-    tables = _site_tables_work(params, least, in_decimal=in_decimal)
-    tables += _site_tables_work(params, least, in_decimal=in_decimal, above=as_work(params.number_of_systems))
-    curve = tables + sites * (as_work(params.number_of_systems) + 2) * row_work
-    return curve, 2.0, fleet_systems_down_work(sites, params.number_of_systems, in_decimal=in_decimal)
-
-
-def _every_point_work(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least: Mapping[str, int], *, in_decimal: bool
-) -> float:
-    """`work` beyond Step 1 with every point of Step 2 given a curve of
-    Step 3: with b left after its depot stock, site tables of at most
-    (b + `cost_cap_allowance`) / c_0j + 3 rows and Model 2's allocation
-    over them for at most b / min c_0j + 3 steps, each a point. Summed
-    over a depot table, b falls by c_00 a row, so that sum is quadratic in
-    B."""
-    row_work = _row_work(in_decimal)
-    sites, srus = len(params.sites), len(params.srus)
-    columns = sites + srus
-    point = POINT_WORK + POINT_SRU_WORK * columns
-    site_prices = [site.unit_price for site in params.sites]
-    cheapest = min(site_prices)
-    curve_again, tables_again, point_again = _availability_terms(params, least, in_decimal=in_decimal)
-    point += point_again
-    step = allocation_work(1.0, sites, in_decimal=in_decimal) + point
-    # one of Step 3's curves at b left: fixed + per_budget * b; a site's table
-    # also holds the rows `cost_cap_allowance` adds, at the depot's and SRUs' prices
-    fixed = (
-        CURVE_WORK
-        + CURVE_SRU_WORK * columns
-        + sites * (CURVE_SITE_WORK + 3 * row_work)
-        + _site_tables_work(params, least, in_decimal=in_decimal)
-        + curve_again
-        + tables_again * row_work * cost_cap_allowance(params) * sum(1 / price for price in site_prices)
-        + 3 * step
-    )
-    per_budget = tables_again * row_work * sum(1 / price for price in site_prices) + step / cheapest
-    # a point of Step 2 with its curve, and the sum over a depot table at B left of
-    # (fixed + per_budget * b): at most B / c_00 + 2 rows, and b, falling by c_00 a
-    # row while not negative, summed over them at most B^2 / (2 c_00) + B
-    depot_cost = params.depot_unit_price
-    each = fixed + row_work + point
-    table = _depot_table_work(params, least, in_decimal=in_decimal)
-    polynomial = (
-        DEPOT_CURVE_WORK + table + CURVE_SRU_WORK * srus + 2 * each,
-        each / depot_cost + per_budget,
-        per_budget / (2 * depot_cost),
-    )
-    prices, levels = sru_levels(workshop_input(params))
-    return sum_over_states(prices, levels, params.cost_cap, polynomial)
-
-
-def pipeline_means(params: DepotMultiSiteSingleLRUMultiSRUInput) -> dict[str, float]:
-    """The largest mean of each pipeline the computation tabulates: the
-    LRU's at the depot with no SRU stock (5.2), each SRU's (5.1), and each
-    site's with no stock at the depot either (5.3)."""
-    lam_00 = lru_demand_rate(params)
-    srus = {sru.sru_name: sru.demand_rate * sru.repair_turnaround_time for sru in params.srus}
-    depot = lam_00 * depot_time(params) + math.fsum(srus.values())
-    sites = {
-        site.site_name: site.demand_rate * (params.transit_time_depot_to_site + depot / lam_00)
-        for site in params.sites
-    }
-    return {DEPOT: depot} | srus | sites
-
-
-def check_computable(params: DepotMultiSiteSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> None:
-    """`ValueError` if no table can be computed for this input: some
-    pipeline's mean is not a finite double or, with `raised_precision`, is
-    beyond what `DECIMAL_DIGITS`-digit arithmetic resolves
-    (`check_pipelines_computable`)."""
-    check_pipelines_computable(pipeline_means(params), raised_precision=raised_precision)
-
-
-def raised_precision_needed(params: DepotMultiSiteSingleLRUMultiSRUInput, *, raised_precision: bool = False) -> bool:
-    """Whether the computation runs in `DECIMAL_DIGITS`-digit arithmetic:
-    only when asked, as in Model 3."""
-    return raised_precision
-
-
-def precompute(
-    raw: object, params: DepotMultiSiteSingleLRUMultiSRUInput, *, raised_precision: bool = False
-) -> list[Check]:
-    """How this input's table will be computed, as a record: the sites' and
-    the SRUs' input paths, whether the SRUs' rates add up to the LRU's,
-    the prices and the cost cap taken by default, the start at the
-    pipelines' means (`start_checks`), the arithmetic and the pipeline
-    distributions. `ValueError` if it cannot be computed at all
-    (`check_computable`)."""
-    check_computable(params, raised_precision=raised_precision)
-    start = pipeline_start(params)
-    return [
-        *_path_checks(raw, params),
-        *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
-        *_default_checks(raw, params),
-        *start_checks(start, params.item_name),
-        *_precision_checks(params, raised_precision=raised_precision, started=bool(start.on)),
-        approximation_check(),
-    ]
-
-
-def _path_checks(raw: object, params: DepotMultiSiteSingleLRUMultiSRUInput) -> list[Check]:
-    lam_00 = lru_demand_rate(params)
-    checks = [check for site in getattr(raw, "sites", []) for check in site.path_checks()]
-    checks += [check for sru in getattr(raw, "srus", []) for check in sru.path_checks(lam_00)]
-    return checks + sru_rate_checks(params)
-
-
-def sru_rate_checks(params: DepotMultiSiteSingleLRUMultiSRUInput) -> list[Check]:
-    """A `warning`, under the LRU's name, when the SRUs' demand rates add
-    up to more than `PATHS_AGREE_WITHIN` away from the sites'."""
-    lam_00 = lru_demand_rate(params)
-    total = math.fsum(sru.demand_rate for sru in params.srus)
-    if abs(total - lam_00) <= PATHS_AGREE_WITHIN * lam_00:
-        return []
-    return [
-        Check(
-            "precompute",
-            params.item_name,
-            f"The SRUs' demand rates add up to {total:g} per day, more than {PATHS_AGREE_WITHIN:.0%} away from "
-            f"the sites' added up, {lam_00:g}; the model has every removed LRU need exactly one of its SRUs replaced.",
-            "The sites' sum is used as the LRU's demand rate at the workshop, and each SRU's own rate for its "
-            "pipeline; check the sites' and the SRUs' rates or shares.",
-            "warning",
-        )
-    ]
-
-
-def _default_checks(raw: object, params: DepotMultiSiteSingleLRUMultiSRUInput) -> list[Check]:
-    items = getattr(raw, "items", None)
-    if not items:
-        return []
-    unit_price = items[0].unit_price
-    checks = []
-    if raw.depot_unit_price is None:
-        checks.append(
-            Check(
-                "precompute",
-                DEPOT,
-                "No depot_unit_price was given.",
-                f"The item's unit_price, {unit_price:,.15g}, is used.",
-                "info",
-            )
-        )
-    checks += [
-        Check(
-            "precompute",
-            site.site_name,
-            "No unit_price was given for this site.",
-            f"The item's unit_price, {unit_price:,.15g}, is used.",
-            "info",
-        )
-        for site in raw.sites
-        if site.unit_price is None
-    ]
-    if raw.cost_cap is None:
-        checks.append(
-            Check(
-                "precompute",
-                "all",
-                "No cost_cap was given.",
-                f"cost_cap is {params.cost_cap:,.15g}: Model 1's default horizon of spare LRUs for the whole fleet's "
-                "pipeline with no stock anywhere, each at the dearest price of a spare LRU.",
-                "info",
-            )
-        )
-    return checks
-
-
-def _precision_checks(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, *, raised_precision: bool, started: bool
-) -> list[Check]:
-    return pipeline_precision_checks(
-        pipeline_means(params),
-        raised_precision=raised_precision,
-        computed="The SRUs', the depot's and the sites' recursions and the totals of expected backorders",
-        started=started,
-    )
-
-
-def approximation_check() -> Check:
-    """The `info` check naming the approximation, METRIC, the only one."""
-    return Check(
-        "precompute",
-        "all",
-        "The approximation is metric, the only one the source gives for this model.",
-        "The number of LRUs in repair at the depot and every site's pipeline are taken as Poisson (METRIC).",
-        "info",
-    )
-
-
-def postcheck(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    table: pd.DataFrame,
-    *,
-    raised_precision: bool = False,
-    least_stocks: Mapping[str, int] | None = None,
-) -> list[Check]:
-    """What the computed table shows that its reader has to know: values
-    below zero, expected backorders that go up with the site stock on one
-    of Step 3's curves (one SRU solution and depot stock) or, with one LRU
-    price everywhere, with the total LRU stock on one SRU solution's curve,
-    the rows where a pipeline was taken as empty, and an `availability`
-    that is not what it has to be (`availability_findings`), with what
-    would remove them: a lower cost_cap only without `least_stocks` or a
-    start at the pipelines' means, where the table starts whatever the cap."""
-    findings = out_of_range(
-        table,
-        {
-            "expected_backorders": (0.0, None),
-            "depot_expected_backorders": (0.0, None),
-            "sru_expected_backorders": (0.0, None),
-        },
-    )
-    site_stock = table[[f"stock_level_{site.site_name}" for site in params.sites]].sum(axis=1)
-    by_curve = table.assign(site_stock=site_stock).sort_values(["sru_step", DEPOT_STOCK, "site_stock"], kind="stable")
-    rises = by_curve.groupby(["sru_step", DEPOT_STOCK])["expected_backorders"].diff() > 0
-    if rises.any():
-        first = by_curve.loc[rises[rises].index[0]]
-        findings.append(
-            f"expected_backorders goes up with the site stock on one of Step 3's curves in {int(rises.sum())} of "
-            f"{len(table)} rows, the first at SRU solution {int(first['sru_step'])}, depot stock "
-            f"{int(first[DEPOT_STOCK])} and site stock {int(first['site_stock'])}."
-        )
-    if _one_lru_price(params):
-        # with one price, each row is the least backorders at its SRU solution and total LRU stock
-        lru_stock = site_stock + table[DEPOT_STOCK]
-        by_stock = table.assign(lru_stock=lru_stock).sort_values(["sru_step", "lru_stock"], kind="stable")
-        rises = by_stock.groupby("sru_step")["expected_backorders"].diff() > 0
-        if rises.any():
-            first = by_stock.loc[rises[rises].index[0]]
-            findings.append(
-                f"expected_backorders goes up with the LRU stock in {int(rises.sum())} of {len(table)} rows, the "
-                f"first at SRU solution {int(first['sru_step'])} and LRU stock {int(first['lru_stock'])}."
-            )
-    empty_rows = []
-    empty = table["depot_distribution"] == "empty"
-    if empty.any():
-        empty_rows.append(
-            f"The LRU's pipeline at the depot has no positive mean in {int(empty.sum())} of {len(table)} rows, the "
-            f"first at solution {empty.idxmax()}; with no transit time to the depot and no repair time it was "
-            "taken as empty there, although it holds a small positive number of units."
-        )
-    empty = table["site_distribution"] == "empty"
-    if empty.any():
-        empty_rows.append(
-            f"The sites' pipelines have no positive mean in {int(empty.sum())} of {len(table)} rows, the first at "
-            f"solution {empty.idxmax()}; with no transit time from the depot they were taken as empty there, "
-            "although they hold a small positive number of units."
-        )
-    if params.number_of_systems:
-        findings += availability_findings(table, params.number_of_systems)
-    start = pipeline_start(params, least_stocks)
-    held = bool(start.on) or any(start.stocks[params.item_name].values())
-    return rounding_checks(findings, table, in_decimal=raised_precision, empty=empty_rows, existing_quantity=held)
-
-
-# a curve before it is a table: its columns by name, some of them one value for every row
-Curve = dict[str, object]
-
-
-def _columns(curve: Curve) -> Columns:
-    """`curve` with every column as long as `cumulative_cost`."""
-    rows = len(curve["cumulative_cost"])
-    return {
-        name: column if isinstance(column, np.ndarray) else np.full(rows, column, dtype=object if isinstance(column, str) else None)
-        for name, column in curve.items()
-    }
-
-
-def _stacked(curves: Iterable[Curve]) -> pd.DataFrame:
-    """The curves' rows one after another, as one table."""
-    return pd.DataFrame(_concatenated(curves))
-
-
-def _concatenated(curves: Iterable[Curve]) -> Columns:
-    columns = [_columns(curve) for curve in curves]
-    # each column let go once it is copied, so that the rows are not held twice
-    return {name: np.concatenate([own.pop(name) for own in columns]) for name in list(columns[0])}
-
-
-def _sru_stock(params: DepotMultiSiteSingleLRUMultiSRUInput, row: Mapping) -> dict[str, int]:
-    return {f"stock_level_{sru.sru_name}": int(row[f"stock_level_{sru.sru_name}"]) for sru in params.srus}
-
-
-def _sru_cost(params: DepotMultiSiteSingleLRUMultiSRUInput, row: Mapping, least: Mapping[str, int]) -> float:
-    # as Model 4's sru_steps adds it up, so that the LRU spares left over are the same
-    return math.fsum(
-        sru.unit_price * (int(row[f"stock_level_{sru.sru_name}"]) - least[sru.sru_name]) for sru in params.srus
-    )
-
-
-def sru_solutions(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    *,
-    raised_precision: bool = False,
-    least_stocks: Mapping[str, int] | None = None,
-) -> pd.DataFrame:
-    """Step 1: Model 4's efficient SRU solutions for the depot's workshop
-    (`workshop_input`), every step whose SRU cost is within `cost_cap`. One
-    row per step (index `sru_step`), Model 4's `sru_solutions` columns. From
-    the SRUs' `least_stocks` (`analytic_efficient_curve`), as there."""
-    check_computable(params, raised_precision=raised_precision)
-    steps = _sru_steps(params, _least_stocks(params, least_stocks), raised_precision=raised_precision)
-    return steps.astype({"expected_backorders": float, "backorder_variance": float})
-
-
-def _sru_steps(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least: Mapping[str, int], *, raised_precision: bool
-) -> pd.DataFrame:
-    workshop, held = workshop_input(params), _of_srus(params, least)
-    tables = sru_tables(workshop, raised_precision=raised_precision, least_stocks=held)
-    return sru_steps(workshop, tables, least_stocks=held)
-
-
-def depot_lru_table(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    sru_ebo: float,
-    max_stock_level: int,
-    *,
-    raised_precision: bool = False,
-) -> tuple[pd.DataFrame, str]:
-    """The LRU's backorder table at the depot for its stock
-    0..max_stock_level, given the SRUs' summed EBO_i0, and which
-    distribution it was computed from. The number of LRUs in repair is
-    Poisson with mean (5.2): Model 1's `backorder_table` with lambda_00 and
-    that mean divided by it as the time. Empty (`empty_pipeline_table`)
-    where that time is not positive as a double, which only happens with
-    no transit time to the depot and no repair time."""
-    columns, distribution = _depot_lru_columns(params, sru_ebo, max_stock_level, raised_precision=raised_precision)
-    return columns_table(columns, DEPOT, params.depot_unit_price), distribution
-
-
-def _depot_pipeline_time(params: DepotMultiSiteSingleLRUMultiSRUInput, sru_ebo: float) -> float:
-    return depot_time(params) + sru_ebo / lru_demand_rate(params)
-
-
-def _depot_lru_columns(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, sru_ebo: float, max_stock_level: int, *, raised_precision: bool
-) -> tuple[Columns, str]:
-    """`depot_lru_table`'s computation, on arrays."""
-    pipeline_time = _depot_pipeline_time(params, sru_ebo)
-    if pipeline_time <= 0:
-        return empty_pipeline_columns(0.0, max_stock_level), "empty"
-    poisson = SingleSiteSingleLRUInput(
-        demand_rate=lru_demand_rate(params),
-        repair_turnaround_time=pipeline_time,
-        unit_price=params.depot_unit_price,
-        max_stock_level=max_stock_level,
-        item_name=DEPOT,
-    )
-    return backorder_columns(poisson, raised_precision=raised_precision), "poisson"
-
-
-def _poisson_pipeline(name: str, demand_rate: float, pipeline_time: float, stop: int) -> tuple[float, float, int]:
-    """A Poisson pipeline, or an empty one where its time is not positive,
-    with a table of `stop` rows, as `logistics_optim.tails` takes it."""
-    mean = demand_rate * pipeline_time if pipeline_time > 0 else 0.0
-    check_finite_product(name, mean)
-    return mean, 0.0, stop
-
-
-def _depot_backorders(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    solutions: Iterable[Mapping],
-    least: Mapping[str, int],
-    *,
-    raised_precision: bool,
-) -> Iterator[np.ndarray]:
-    """EBO_00 by depot stock for each of Step 1's solutions in turn
-    (`depot_lru_table`), from the depot's `least` stock on, as many more as
-    the rest of the cap pays for; in doubles many solutions' together
-    (`logistics_optim.tails.grouped_backorders`)."""
-    workshop, lowest = workshop_input(params), least[DEPOT]
-    arguments = (
-        (
-            float(solution["expected_backorders"]),
-            lowest + lru_spares_within(workshop, _sru_cost(params, solution, least)),
-        )
-        for solution in solutions
-    )
-    if raised_precision:
-        for sru_ebo, top in arguments:
-            columns, _ = _depot_lru_columns(params, sru_ebo, top, raised_precision=True)
-            yield columns["expected_backorders"][lowest:]
-        return
-    lam_00 = lru_demand_rate(params)
-    pipelines = (
-        [_poisson_pipeline(DEPOT, lam_00, _depot_pipeline_time(params, sru_ebo), top + 1)] for sru_ebo, top in arguments
-    )
-    for (table,) in grouped_backorders(pipelines):
-        yield table.ebo[lowest:]
-
-
-def _depot_curve(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    step: int,
-    solution: Mapping,
-    depot_ebo: np.ndarray,
-    least: Mapping[str, int],
-) -> Curve:
-    sru_cost = _sru_cost(params, solution, least)
-    sru_ebo = float(solution["expected_backorders"])
-    bought = np.arange(len(depot_ebo))
-    return {
-        DEPOT_STOCK: least[DEPOT] + bought,
-        **_sru_stock(params, solution),
-        "sru_step": step,
-        "cumulative_cost": params.depot_unit_price * bought + sru_cost,
-        "expected_backorders": lru_demand_rate(params) * params.transit_time_depot_to_site + depot_ebo,
-        "depot_expected_backorders": depot_ebo,
-        "sru_expected_backorders": sru_ebo,
-        "depot_distribution": "poisson" if _depot_pipeline_time(params, sru_ebo) > 0 else "empty",
-    }
-
-
-def depot_curves(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    *,
-    raised_precision: bool = False,
-    least_stocks: Mapping[str, int] | None = None,
-) -> Iterator[pd.DataFrame]:
-    """Step 2's curves: for each SRU solution of Step 1 in turn, one row per
-    depot LRU stock s_00 = 0, 1, ... while the total cost is within
-    `cost_cap`, with no stock at the sites: the depot's and every SRU's
-    stock, `sru_step`, `cumulative_cost`, `expected_backorders` (5.5),
-    `depot_expected_backorders` (EBO_00), `sru_expected_backorders` (the
-    SRUs' summed EBO_i0) and `depot_distribution` (`depot_lru_table`'s).
-    From `least_stocks` (`analytic_efficient_curve`) the depot's stock
-    starts at its own; (5.5) stays that of no stock at the sites, whatever
-    they hold."""
-    least = _least_stocks(params, least_stocks)
-    for curve in _depot_curves(params, least, raised_precision=raised_precision):
-        yield pd.DataFrame(_columns(curve))
-
-
-def _depot_curves(
-    params: DepotMultiSiteSingleLRUMultiSRUInput, least: Mapping[str, int], *, raised_precision: bool
-) -> Iterator[Curve]:
-    check_computable(params, raised_precision=raised_precision)
-    steps = _sru_steps(params, least, raised_precision=raised_precision)
-    solutions = steps.to_dict("records")
-    backorders = _depot_backorders(params, solutions, least, raised_precision=raised_precision)
-    for step, solution, depot_ebo in zip(steps.index.tolist(), solutions, backorders, strict=True):
-        yield _depot_curve(params, step, solution, depot_ebo, least)
-
-
-def depot_solutions(
-    params: DepotMultiSiteSingleLRUMultiSRUInput,
-    *,
-    raised_precision: bool = False,
-    least_stocks: Mapping[str, int] | None = None,
-) -> pd.DataFrame:
-    """Step 2's convex hull: Model 4's `efficient_curve` over `depot_curves`,
-    every point with `efficient`, whether it is one of Step 2's efficient
-    solutions."""
-    least = _least_stocks(params, least_stocks)
-    return efficient_points(_stacked(_depot_curves(params, least, raised_precision=raised_precision)))
-
-
-def cost_cap_allowance(params: DepotMultiSiteSingleLRUMultiSRUInput) -> float:
-    """How far over `cost_cap` a solution may cost and still be within it:
-    `COST_CAP_TOLERANCE` spares of the cheapest kind at the depot, as Model
-    4 allows on `workshop_input`."""
-    return COST_CAP_TOLERANCE * min(params.depot_unit_price, *(sru.unit_price for sru in params.srus))
-
-
-def site_spares_within(params: DepotMultiSiteSingleLRUMultiSRUInput, budget: float) -> dict[str, int]:
-    """For each site, the most spare LRUs there alone that `budget` pays
-    for, with `cost_cap_allowance`; none when it pays for none."""
-    allowance = cost_cap_allowance(params)
-    return {site.site_name: max(math.floor((budget + allowance) / site.unit_price), 0) for site in params.sites}
+# not used in this module, but can be imported from it (tests/test_compute_names.py)
+# isort: off
+from ...availability import availability_findings, fleet_systems_down_work, pooled_units_checks  # noqa: F401
+from ...checks import Check, out_of_range  # noqa: F401
+from ...input_paths import PATHS_AGREE_WITHIN  # noqa: F401
+from ...pipeline_start import ItemStart, PipelineStart, start_checks, starting_stocks  # noqa: F401
+from ...precision import (  # noqa: F401
+    check_pipelines_computable, pipeline_precision_checks, rounded_sum, rounding_checks,
+)
+from ...tails import levels_beyond  # noqa: F401
+from ..depot_multi_site_single_lru.compute import COST_CAP_TOLERANCE, least_backorders  # noqa: F401
+from ..single_site_multi_lru.compute import (  # noqa: F401
+    allocation_steps, allocation_work, least_levels, sum_over_states,
+)
+from ..single_site_single_lru.compute import (  # noqa: F401
+    DECIMAL_TABLE_ROW_WORK, LEVEL_BEYOND_WORK, SUMMED_ROW_WORK, TABLE_WORK, as_work, backorder_columns,
+    basket_for_target, check_finite_product, finite_or_inf,
+)
+from ..single_site_single_lru_multi_sru.compute import (  # noqa: F401
+    CURVE_SRU_WORK, POINT_SRU_WORK, POINT_WORK, RUN_WORK, basket_for_availability_targets, efficient_curve,
+    lru_spares_within, max_sru_stock, sru_levels, sru_steps, sru_tables, step_1_work,
+    table_rows as _workshop_table_rows,
+)
+from ..single_site_single_lru_multi_sru.schema import SingleSiteSingleLRUMultiSRUInput  # noqa: F401
+from .bounds import (  # noqa: F401
+    CURVE_SITE_WORK, CURVE_WORK, DEPOT_CURVE_WORK, STEP_2_ROWS_COMPUTED, STEPS_1_2_PAY_OFF,
+    STEPS_1_2_WORK_COMPUTED, _availability_terms, _depot_table_work, _every_point_work, _least_means, _row_work,
+    _site_tables_work, _sites_budgets, _steps_1_2_computed, steps_1_2_work, table_rows, work,
+)
+from .checks import (  # noqa: F401
+    _default_checks, _path_checks, _precision_checks, approximation_check, postcheck, precompute,
+    sru_rate_checks,
+)
+from .depot import (  # noqa: F401
+    _depot_backorders, _depot_curve, _depot_curves, _depot_lru_columns, _depot_pipeline_time, _sru_steps,
+    depot_curves, depot_lru_table, sru_solutions,
+)
+from .pipelines import _of_srus, depot_time, raised_precision_needed, workshop_input  # noqa: F401
+# isort: on
 
 
 def lru_cost(params: DepotMultiSiteSingleLRUMultiSRUInput, depot_stock: int, site_stock: pd.DataFrame) -> np.ndarray:
@@ -1104,10 +347,6 @@ def _restricted_curves(
         at_least = cache(lambda: _least_backorders(params, efficient, least))
     for _, solutions in groupby(zip(efficient, tables, strict=True), key=lambda pair: pair[0]["sru_step"]):
         yield _least_at_each_cost(_site_curves(params, solutions, least, at_least))
-
-
-def _one_lru_price(params: DepotMultiSiteSingleLRUMultiSRUInput) -> bool:
-    return len({params.depot_unit_price, *(site.unit_price for site in params.sites)}) == 1
 
 
 def _least_backorders(
