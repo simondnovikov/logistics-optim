@@ -19,7 +19,7 @@ from ...availability import (
     availability_findings,
     expected_backorders_beyond,
     insert_availability,
-    pooled_units_checks,
+    pooled_item_checks,
     share_up_availability,
     systems_down_from_backorders,
 )
@@ -80,6 +80,11 @@ from ..single_site_single_lru.compute import (
 )
 from ..single_site_single_lru.schema import SingleSiteSingleLRUInput
 from .schema import SingleSiteSingleLRUMultiSRUInput
+
+# not used in this module, but can be imported from it
+# isort: off
+from ...availability import pooled_units_checks  # noqa: F401
+# isort: on
 
 
 def lru_stock_column(params: SingleSiteSingleLRUMultiSRUInput) -> str:
@@ -295,7 +300,7 @@ def precompute(
     start = pipeline_start(params)
     return [
         *_path_checks(raw, params),
-        *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
+        *pooled_item_checks(raw, params),
         *start_checks(start, params.item_name),
         *pipeline_precision_checks(
             pipeline_means(params),

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 import pandas as pd
 
-from ...availability import availability_findings, pooled_units_checks
+from ...availability import availability_findings, pooled_item_checks
 from ...checks import Check, out_of_range
 from ...input_paths import PATHS_AGREE_WITHIN
 from ...pipeline_start import start_checks
@@ -37,7 +37,7 @@ def precompute(
     start = pipeline_start(params)
     return [
         *_path_checks(raw, params),
-        *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
+        *pooled_item_checks(raw, params),
         *_default_checks(raw, params),
         *start_checks(start, params.item_name),
         *_precision_checks(params, raised_precision=raised_precision, started=bool(start.on)),

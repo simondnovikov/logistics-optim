@@ -414,6 +414,14 @@ def pooled_units_checks(item: str, quantity_per_system: int, number_of_systems: 
     ]
 
 
+def pooled_item_checks(raw: object, params: Any) -> list[Check]:
+    """`pooled_units_checks` for a model of one item, by the raw input's `items` row; none where a caller holds only
+    the final input."""
+    if not hasattr(raw, "items"):
+        return []
+    return pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems)
+
+
 def below_zero_checks(table: pd.DataFrame, item: str) -> list[Check]:
     """A `warning` when `single_lru_availability` (Model 6's column) is below
     zero somewhere in `table`: more expected backorders than systems. A
