@@ -228,6 +228,15 @@ def test_postcheck_reports_availability_below_zero_as_the_sources_count():
     assert table["availability"].iloc[0] == pytest.approx(1 - 11 / 10)
 
 
+def test_a_warning_of_availability_below_zero_alone_leaves_the_record_that_all_is_in_range_in_front():
+    params = peak(20.0)
+
+    in_range, *others = postcheck(params, analytic_shopping_list(params))
+
+    assert in_range.level == "info" and "is within its valid range" in in_range.finding
+    assert [check.finding.split(" in ")[0] for check in others if check.level == "warning"] == ["availability is below 0"]
+
+
 @pytest.mark.parametrize("raised_precision", [False, True])
 def test_postcheck_finds_no_residue_in_the_example(raised_precision):
     params = resolve(EXAMPLE)
