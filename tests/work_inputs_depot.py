@@ -1,12 +1,17 @@
-"""The timing cases of Models 3, 5, 6, 9, 10 and 11 (tests/test_work.py)."""
+"""The timing cases and random inputs of Models 3, 5, 6, 9, 10 and 11 (tests/test_work.py)."""
+
+import random
 
 from pydantic import BaseModel
-from work_inputs_one_site import RESIDUE_SRUS, Variant
+from work_inputs_one_site import RESIDUE_SRUS, Variant, random_srus, some_stock, spread
 
 from logistics_optim.models.depot_multi_site_multi_lru.schema import (
     LRUItem as Model10Item,
 )
 from logistics_optim.models.depot_multi_site_multi_lru.schema import SiteStock
+from logistics_optim.models.depot_multi_site_multi_lru_multi_sru.schema import (
+    LRUItem as Model11Item,
+)
 from logistics_optim.models.depot_multi_site_multi_lru_multi_sru.schema import SRUStock
 from logistics_optim.models.depot_multi_site_single_lru.schema import Site
 from logistics_optim.models.depot_multi_site_single_lru_multi_sru.schema import (
@@ -15,6 +20,7 @@ from logistics_optim.models.depot_multi_site_single_lru_multi_sru.schema import 
 from logistics_optim.models.depot_single_site_multi_lru_operating_program.schema import (
     OperatingPeriod,
 )
+from logistics_optim.models.single_site_single_lru_multi_sru.schema import SRU
 
 
 def held(item: BaseModel, depot: int, sites: dict[str, int] | None = None, srus: dict[str, int] | None = None) -> BaseModel:
@@ -54,6 +60,21 @@ def model_3(p: BaseModel) -> list[Variant]:
         ("12 sites, fleet of 200", p.model_copy(update={"sites": sites(12), "cost_cap": p.cost_cap / 3, "number_of_systems": 200}), False),
         ("raised precision, fleet of 100", p.model_copy(update={"cost_cap": p.cost_cap / 2, "number_of_systems": 100}), True),
     ]
+
+
+def random_model_3(p: BaseModel, rng: random.Random) -> BaseModel:
+    sites = [Site(site_name=f"b{j}", demand_rate=spread(rng, -2, 0.7)) for j in range(rng.randint(1, 12))]
+    return p.model_copy(
+        update={
+            "sites": sites,
+            "unit_price": spread(rng, 0, 3),
+            "cost_cap": spread(rng, 1, 4),
+            "repair_turnaround_time": spread(rng, -1, 1.5),
+            "transit_time_site_to_depot": rng.choice([0.0, spread(rng, -1, 1)]),
+            "transit_time_depot_to_site": rng.choice([0.0, spread(rng, -1, 1)]),
+            "approximation": rng.choice(["metric", "vari-metric"]),
+        }
+    )
 
 
 def model_5(p: BaseModel) -> list[Variant]:
@@ -141,6 +162,25 @@ def model_5(p: BaseModel) -> list[Variant]:
     ]
 
 
+def random_model_5(p: BaseModel, rng: random.Random) -> BaseModel:
+    srus = random_srus(rng)
+    sites = [
+        Model5Site(site_name=f"b{j}", demand_rate=spread(rng, -2, 0.7), unit_price=spread(rng, 0, 4))
+        for j in range(rng.randint(1, 6))
+    ]
+    return p.model_copy(
+        update={
+            "srus": srus,
+            "sites": sites,
+            "depot_unit_price": spread(rng, 0, 4),
+            "repair_turnaround_time_sru_in_stock": rng.choice([0.0, spread(rng, -1, 1.5)]),
+            "transit_time_site_to_depot": rng.choice([0.0, spread(rng, -1, 1)]),
+            "transit_time_depot_to_site": rng.choice([0.0, spread(rng, -1, 1)]),
+            "cost_cap": spread(rng, 1, 5),
+        }
+    )
+
+
 def model_9(p: BaseModel) -> list[Variant]:
     def items(count: int, scale: int = 1) -> list[BaseModel]:
         return [
@@ -226,6 +266,37 @@ def model_9(p: BaseModel) -> list[Variant]:
     ]
 
 
+def random_model_9(p: BaseModel, rng: random.Random) -> BaseModel:
+    items = [
+        p.items[0].model_copy(
+            update={
+                "item_name": f"i{j}",
+                "unit_price": spread(rng, 0, 4),
+                "removals_per_operating_hour": spread(rng, -4, -1),
+                "quantity_per_system": rng.choice([1, 1, 2, 4]),
+                "depot_repair_share": rng.random(),
+                "site_repair_turnaround_time": rng.randint(0, 10),
+                "order_and_shipping_time": rng.randint(0, 15),
+                "depot_repair_and_transit_time": rng.randint(0, 60),
+                "max_stock_level": rng.randint(0, 60),
+            }
+        )
+        for j in range(rng.randint(1, 8))
+    ]
+    days = sorted(rng.sample(range(1, 40), rng.randint(0, 4)))
+    program = [OperatingPeriod(from_day=day, operating_hours_per_day=spread(rng, 0, 3)) for day in [0, *days]]
+    return p.model_copy(
+        update={
+            "items": items,
+            "operating_program": program,
+            "evaluation_day": rng.randint(0, 50),
+            "number_of_systems": rng.randint(1, 100),
+            "cost_cap": spread(rng, 1, 6),
+            "approximation": rng.choice(["metric", "vari-metric"]),
+        }
+    )
+
+
 def model_6(p: BaseModel) -> list[Variant]:
     def sites(count: int) -> list[Site]:
         return [Site(site_name=f"b{i}", demand_rate=p.sites[i % 3].demand_rate) for i in range(count)]
@@ -238,6 +309,21 @@ def model_6(p: BaseModel) -> list[Variant]:
         # the pooled system's pipeline above 500 where Model 3's are not
         ("pooled above 500", p.model_copy(update={"transit_time_depot_to_site": 800.0}), False),
     ]
+
+
+def random_model_6(p: BaseModel, rng: random.Random) -> BaseModel:
+    sites = [Site(site_name=f"b{j}", demand_rate=spread(rng, -2, 0.7)) for j in range(rng.randint(2, 12))]
+    return p.model_copy(
+        update={
+            "sites": sites,
+            "unit_price": spread(rng, 0, 3),
+            "cost_cap": spread(rng, 1, 4),
+            "repair_turnaround_time": spread(rng, -1, 1.5),
+            "transit_time_site_to_depot": rng.choice([0.0, spread(rng, -1, 1)]),
+            "transit_time_depot_to_site": spread(rng, -1, 1.5),
+            "lateral_transit_time": rng.choice([0.0, spread(rng, -1, 1)]),
+        }
+    )
 
 
 MODEL_10 = "depot_multi_site_multi_lru"
@@ -298,6 +384,33 @@ def model_10(p: BaseModel) -> list[Variant]:
             True,
         ),
     ]
+
+
+def random_model_10(p: BaseModel, rng: random.Random) -> BaseModel:
+    sites = [f"b{j}" for j in range(rng.randint(1, 6))]
+    items = [
+        held(
+            Model10Item(
+                item_name=f"i{i}",
+                unit_price=spread(rng, 0, 3),
+                repair_turnaround_time=spread(rng, -1, 1.5),
+                sites=[Site(site_name=site, demand_rate=spread(rng, -2, 0.7)) for site in sites],
+                max_stock_level=rng.randint(0, 40),
+            ),
+            some_stock(rng),
+            {site: some_stock(rng) for site in sites},
+        )
+        for i in range(rng.randint(2, 8))
+    ]
+    return p.model_copy(
+        update={
+            "items": items,
+            "cost_cap": spread(rng, 1, 4),
+            "transit_time_site_to_depot": rng.choice([0.0, spread(rng, -1, 1)]),
+            "transit_time_depot_to_site": rng.choice([0.0, spread(rng, -1, 1)]),
+            "approximation": rng.choice(["metric", "vari-metric"]),
+        }
+    )
 
 
 MODEL_11 = "depot_multi_site_multi_lru_multi_sru"
@@ -384,3 +497,33 @@ def model_11(p: BaseModel) -> list[Variant]:
             True,
         ),
     ]
+
+
+def random_model_11(p: BaseModel, rng: random.Random) -> BaseModel:
+    sites = [f"b{j}" for j in range(rng.randint(1, 5))]
+    items = [
+        Model11Item(
+            item_name=f"i{i}",
+            unit_price=spread(rng, 0, 3),
+            repair_turnaround_time_sru_in_stock=rng.choice([0.0, spread(rng, -1, 1.5)]),
+            sites=[Site(site_name=site, demand_rate=spread(rng, -2, 0.7)) for site in sites],
+            srus=[
+                SRU(sru_name=f"i{i}s{k}", demand_rate=spread(rng, -2, 0.5), repair_turnaround_time=spread(rng, -1, 2), unit_price=spread(rng, -1, 3))
+                for k in range(rng.randint(1, 4))
+            ],
+            max_item_cost=spread(rng, 1, 4.5),
+        )
+        for i in range(rng.randint(2, 6))
+    ]
+    items = [
+        held(item, some_stock(rng), {site: some_stock(rng) for site in sites}, {sru.sru_name: some_stock(rng) for sru in item.srus})
+        for item in items
+    ]
+    return p.model_copy(
+        update={
+            "items": items,
+            "cost_cap": spread(rng, 1, 4.5),
+            "transit_time_site_to_depot": rng.choice([0.0, spread(rng, -1, 1)]),
+            "transit_time_depot_to_site": rng.choice([0.0, spread(rng, -1, 1)]),
+        }
+    )

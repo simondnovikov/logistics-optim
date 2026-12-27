@@ -18,6 +18,12 @@ from work_inputs_depot import (
     model_9,
     model_10,
     model_11,
+    random_model_3,
+    random_model_5,
+    random_model_6,
+    random_model_9,
+    random_model_10,
+    random_model_11,
 )
 from work_inputs_one_site import (
     MODEL_8,
@@ -27,6 +33,11 @@ from work_inputs_one_site import (
     model_4,
     model_7,
     model_8,
+    random_model_1,
+    random_model_2,
+    random_model_4,
+    random_model_7,
+    random_model_8,
 )
 
 from logistics_optim.availability import (
@@ -34,27 +45,11 @@ from logistics_optim.availability import (
     fleet_systems_at,
     fleet_systems_down_work,
 )
-from logistics_optim.models.depot_multi_site_multi_lru.schema import (
-    LRUItem as Model10Item,
-)
-from logistics_optim.models.depot_multi_site_multi_lru_multi_sru.schema import (
-    LRUItem as Model11Item,
-)
 from logistics_optim.models.depot_multi_site_single_lru.compute import (
     negative_binomial_columns,
 )
-from logistics_optim.models.depot_multi_site_single_lru.schema import Site
 from logistics_optim.models.depot_multi_site_single_lru_multi_sru.schema import (
     Site as Model5Site,
-)
-from logistics_optim.models.depot_single_site_multi_lru_operating_program.schema import (
-    OperatingPeriod,
-)
-from logistics_optim.models.single_site_multi_lru.schema import LRUItem
-from logistics_optim.models.single_site_multi_lru_aircraft_availability.schema import (
-    Application,
-    Item,
-    ProductVariant,
 )
 from logistics_optim.models.single_site_single_lru_multi_sru.schema import SRU
 from logistics_optim.pipeline_start import FIELD
@@ -83,210 +78,20 @@ VARIANTS: dict[str, Callable[[BaseModel], list[Variant]]] = {
     MODEL_11: model_11,
 }
 
-
-def random_input(name: str, p: BaseModel, rng: random.Random) -> BaseModel:
-    """An input of `name` with prices, rates and times spread over orders of magnitude."""
-
-    def spread(low: float, high: float) -> float:
-        return 10 ** rng.uniform(low, high)
-
-    def some_stock(most: int = 30) -> int:
-        return rng.choice([0, 0, rng.randint(0, most)])
-
-    if name == "single_site_single_lru":
-        return p.model_copy(
-            update={"demand_rate": spread(-2, 2), "repair_turnaround_time": spread(-1, 2), "max_stock_level": rng.randint(1, 10_000)}
-        )
-    if name == "single_site_multi_lru":
-        items = [
-            LRUItem(
-                item_name=f"i{j}",
-                demand_rate=spread(-2, 1),
-                repair_turnaround_time=spread(-1, 2.5),
-                unit_price=spread(0, 4),
-                max_stock_level=(level := rng.randint(1, 2000)),
-                existing_quantity=some_stock(min(level, 30)),
-            )
-            for j in range(rng.randint(2, 40))
-        ]
-        return p.model_copy(update={"items": items, "cost_cap": spread(1, 6)})
-    if name == MODEL_8:
-        product_variants = [
-            ProductVariant(product_variant_name=f"s{k}", number_of_systems=rng.randint(1, 40), operating_hours_per_system=spread(-1, 1))
-            for k in range(rng.randint(1, 4))
-        ]
-        items = [
-            Item(
-                item_name=f"i{j}",
-                demand_rate=spread(-2, 1),
-                repair_turnaround_time=spread(-1, 2),
-                unit_price=spread(0, 4),
-                max_stock_level=(level := rng.randint(1, 2000)),
-                existing_quantity=some_stock(min(level, 30)),
-            )
-            for j in range(rng.randint(1, 30))
-        ]
-        applications = [
-            Application(item_name=item.item_name, product_variant_name=kind.product_variant_name, quantity_per_system=rng.randint(1, 4), application_share=rng.choice([1.0, spread(-1, 0)]))
-            for item in items
-            for kind in product_variants
-            if kind is product_variants[0] or rng.random() < 0.5
-        ]
-        return p.model_copy(update={"items": items, "product_variants": product_variants, "applications": applications, "cost_cap": spread(1, 6)})
-    if name == "depot_multi_site_single_lru":
-        sites = [Site(site_name=f"b{j}", demand_rate=spread(-2, 0.7)) for j in range(rng.randint(1, 12))]
-        return p.model_copy(
-            update={
-                "sites": sites,
-                "unit_price": spread(0, 3),
-                "cost_cap": spread(1, 4),
-                "repair_turnaround_time": spread(-1, 1.5),
-                "transit_time_site_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transit_time_depot_to_site": rng.choice([0.0, spread(-1, 1)]),
-                "approximation": rng.choice(["metric", "vari-metric"]),
-            }
-        )
-    if name == MODEL_10:
-        sites = [f"b{j}" for j in range(rng.randint(1, 6))]
-        items = [
-            held(
-                Model10Item(
-                    item_name=f"i{i}",
-                    unit_price=spread(0, 3),
-                    repair_turnaround_time=spread(-1, 1.5),
-                    sites=[Site(site_name=site, demand_rate=spread(-2, 0.7)) for site in sites],
-                    max_stock_level=rng.randint(0, 40),
-                ),
-                some_stock(),
-                {site: some_stock() for site in sites},
-            )
-            for i in range(rng.randint(2, 8))
-        ]
-        return p.model_copy(
-            update={
-                "items": items,
-                "cost_cap": spread(1, 4),
-                "transit_time_site_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transit_time_depot_to_site": rng.choice([0.0, spread(-1, 1)]),
-                "approximation": rng.choice(["metric", "vari-metric"]),
-            }
-        )
-    if name == MODEL_11:
-        sites = [f"b{j}" for j in range(rng.randint(1, 5))]
-        items = [
-            Model11Item(
-                item_name=f"i{i}",
-                unit_price=spread(0, 3),
-                repair_turnaround_time_sru_in_stock=rng.choice([0.0, spread(-1, 1.5)]),
-                sites=[Site(site_name=site, demand_rate=spread(-2, 0.7)) for site in sites],
-                srus=[
-                    SRU(sru_name=f"i{i}s{k}", demand_rate=spread(-2, 0.5), repair_turnaround_time=spread(-1, 2), unit_price=spread(-1, 3))
-                    for k in range(rng.randint(1, 4))
-                ],
-                max_item_cost=spread(1, 4.5),
-            )
-            for i in range(rng.randint(2, 6))
-        ]
-        items = [
-            held(item, some_stock(), {site: some_stock() for site in sites}, {sru.sru_name: some_stock() for sru in item.srus})
-            for item in items
-        ]
-        return p.model_copy(
-            update={
-                "items": items,
-                "cost_cap": spread(1, 4.5),
-                "transit_time_site_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transit_time_depot_to_site": rng.choice([0.0, spread(-1, 1)]),
-            }
-        )
-    if name == "depot_single_site_multi_lru_operating_program":
-        items = [
-            p.items[0].model_copy(
-                update={
-                    "item_name": f"i{j}",
-                    "unit_price": spread(0, 4),
-                    "removals_per_operating_hour": spread(-4, -1),
-                    "quantity_per_system": rng.choice([1, 1, 2, 4]),
-                    "depot_repair_share": rng.random(),
-                    "site_repair_turnaround_time": rng.randint(0, 10),
-                    "order_and_shipping_time": rng.randint(0, 15),
-                    "depot_repair_and_transit_time": rng.randint(0, 60),
-                    "max_stock_level": rng.randint(0, 60),
-                }
-            )
-            for j in range(rng.randint(1, 8))
-        ]
-        days = sorted(rng.sample(range(1, 40), rng.randint(0, 4)))
-        program = [OperatingPeriod(from_day=day, operating_hours_per_day=spread(0, 3)) for day in [0, *days]]
-        return p.model_copy(
-            update={
-                "items": items,
-                "operating_program": program,
-                "evaluation_day": rng.randint(0, 50),
-                "number_of_systems": rng.randint(1, 100),
-                "cost_cap": spread(1, 6),
-                "approximation": rng.choice(["metric", "vari-metric"]),
-            }
-        )
-    if name == "depot_multi_site_single_lru_lateral":
-        sites = [Site(site_name=f"b{j}", demand_rate=spread(-2, 0.7)) for j in range(rng.randint(2, 12))]
-        return p.model_copy(
-            update={
-                "sites": sites,
-                "unit_price": spread(0, 3),
-                "cost_cap": spread(1, 4),
-                "repair_turnaround_time": spread(-1, 1.5),
-                "transit_time_site_to_depot": rng.choice([0.0, spread(-1, 1)]),
-                "transit_time_depot_to_site": spread(-1, 1.5),
-                "lateral_transit_time": rng.choice([0.0, spread(-1, 1)]),
-            }
-        )
-    if name == "finite_fleet_repair_channels":
-        return p.model_copy(
-            update={
-                "number_of_systems": rng.randint(1, 300),
-                "demand_rate_per_system": spread(-3, 0),
-                "share_to_site_repair": rng.choice([1.0, rng.uniform(0.01, 1)]),
-                "share_site_repair_to_depot": rng.choice([0.0, 1.0, rng.uniform(0, 1)]),
-                "site_mean_repair_time": spread(-1, 1.5),
-                "depot_mean_repair_time": spread(-1, 2),
-                "unit_price": spread(0, 4),
-                "site_channel_cost": spread(0, 4),
-                "depot_channel_cost": spread(0, 4),
-                "max_stock_level": rng.randint(0, 100),
-                "max_site_channels": rng.randint(1, 40),
-                "max_depot_channels": rng.randint(1, 40),
-            }
-        )
-    srus = [
-        SRU(sru_name=f"s{j}", demand_rate=spread(-2, 0.5), repair_turnaround_time=spread(-1, 2.5), unit_price=spread(-1, 4))
-        for j in range(rng.randint(1, 6))
-    ]
-    if name == "single_site_single_lru_multi_sru":
-        return p.model_copy(
-            update={
-                "srus": srus,
-                "unit_price": spread(0, 4),
-                "repair_turnaround_time_sru_in_stock": spread(-1, 1.5),
-                "cost_cap": spread(1, 5),
-                "approximation": rng.choice(["metric", "vari-metric"]),
-            }
-        )
-    sites = [
-        Model5Site(site_name=f"b{j}", demand_rate=spread(-2, 0.7), unit_price=spread(0, 4))
-        for j in range(rng.randint(1, 6))
-    ]
-    return p.model_copy(
-        update={
-            "srus": srus,
-            "sites": sites,
-            "depot_unit_price": spread(0, 4),
-            "repair_turnaround_time_sru_in_stock": rng.choice([0.0, spread(-1, 1.5)]),
-            "transit_time_site_to_depot": rng.choice([0.0, spread(-1, 1)]),
-            "transit_time_depot_to_site": rng.choice([0.0, spread(-1, 1)]),
-            "cost_cap": spread(1, 5),
-        }
-    )
+# an input of the model with prices, rates and times spread over orders of magnitude
+RANDOM_INPUT_OF: dict[str, Callable[[BaseModel, random.Random], BaseModel]] = {
+    "single_site_single_lru": random_model_1,
+    "single_site_multi_lru": random_model_2,
+    "depot_multi_site_single_lru": random_model_3,
+    "single_site_single_lru_multi_sru": random_model_4,
+    "depot_multi_site_single_lru_multi_sru": random_model_5,
+    "depot_multi_site_single_lru_lateral": random_model_6,
+    "finite_fleet_repair_channels": random_model_7,
+    MODEL_8: random_model_8,
+    "depot_single_site_multi_lru_operating_program": random_model_9,
+    MODEL_10: random_model_10,
+    MODEL_11: random_model_11,
+}
 
 
 # random inputs per model, each with at most this much work, so that they run fast
@@ -301,7 +106,7 @@ def random_variants(name: str, p: BaseModel) -> list[Variant]:
     rng = random.Random(name)
     variants = []
     while len(variants) < RANDOM_INPUTS:
-        params, raised = random_input(name, p, rng), rng.random() < 0.2
+        params, raised = RANDOM_INPUT_OF[name](p, rng), rng.random() < 0.2
         try:
             spec.precompute(None, params, raised_precision=raised)
         except ValueError:

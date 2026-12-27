@@ -1,4 +1,6 @@
-"""The timing cases of Models 1, 2, 4, 7 and 8 (tests/test_work.py)."""
+"""The timing cases and random inputs of Models 1, 2, 4, 7 and 8 (tests/test_work.py)."""
+
+import random
 
 from pydantic import BaseModel
 
@@ -11,6 +13,23 @@ from logistics_optim.models.single_site_multi_lru_aircraft_availability.schema i
 from logistics_optim.models.single_site_single_lru_multi_sru.schema import SRU
 
 Variant = tuple[str, BaseModel, bool]
+
+
+def spread(rng: random.Random, low: float, high: float) -> float:
+    """A number between 10 ** `low` and 10 ** `high`, spread over the orders of magnitude."""
+    return 10 ** rng.uniform(low, high)
+
+
+def some_stock(rng: random.Random, most: int = 30) -> int:
+    return rng.choice([0, 0, rng.randint(0, most)])
+
+
+def random_srus(rng: random.Random) -> list[SRU]:
+    return [
+        SRU(sru_name=f"s{j}", demand_rate=spread(rng, -2, 0.5), repair_turnaround_time=spread(rng, -1, 2.5), unit_price=spread(rng, -1, 4))
+        for j in range(rng.randint(1, 6))
+    ]
+
 
 # SRUs whose backorder probabilities run out (cheap) or are left (dear) long
 # before the cap: while Model 1's tables were the recursions in doubles, Step 1
@@ -62,6 +81,12 @@ def model_1(p: BaseModel) -> list[Variant]:
     ]
 
 
+def random_model_1(p: BaseModel, rng: random.Random) -> BaseModel:
+    return p.model_copy(
+        update={"demand_rate": spread(rng, -2, 2), "repair_turnaround_time": spread(rng, -1, 2), "max_stock_level": rng.randint(1, 10_000)}
+    )
+
+
 def model_2(p: BaseModel) -> list[Variant]:
     def items(count: int, scale: int) -> list[BaseModel]:
         return [
@@ -106,6 +131,21 @@ def model_2(p: BaseModel) -> list[Variant]:
     ]
 
 
+def random_model_2(p: BaseModel, rng: random.Random) -> BaseModel:
+    items = [
+        LRUItem(
+            item_name=f"i{j}",
+            demand_rate=spread(rng, -2, 1),
+            repair_turnaround_time=spread(rng, -1, 2.5),
+            unit_price=spread(rng, 0, 4),
+            max_stock_level=(level := rng.randint(1, 2000)),
+            existing_quantity=some_stock(rng, min(level, 30)),
+        )
+        for j in range(rng.randint(2, 40))
+    ]
+    return p.model_copy(update={"items": items, "cost_cap": spread(rng, 1, 6)})
+
+
 def model_4(p: BaseModel) -> list[Variant]:
     def srus(count: int) -> list[BaseModel]:
         return [p.srus[i % 3].model_copy(update={"sru_name": f"s{i}"}) for i in range(count)]
@@ -120,6 +160,18 @@ def model_4(p: BaseModel) -> list[Variant]:
         ("fleet of 2000", p.model_copy(update={"number_of_systems": 2000}), False),
         ("raised precision, fleet of 500", p.model_copy(update={"srus": srus(3), "cost_cap": 5e5, "number_of_systems": 500}), True),
     ]
+
+
+def random_model_4(p: BaseModel, rng: random.Random) -> BaseModel:
+    return p.model_copy(
+        update={
+            "srus": random_srus(rng),
+            "unit_price": spread(rng, 0, 4),
+            "repair_turnaround_time_sru_in_stock": spread(rng, -1, 1.5),
+            "cost_cap": spread(rng, 1, 5),
+            "approximation": rng.choice(["metric", "vari-metric"]),
+        }
+    )
 
 
 MODEL_8 = "single_site_multi_lru_aircraft_availability"
@@ -235,6 +287,31 @@ def model_8(p: BaseModel) -> list[Variant]:
     ]
 
 
+def random_model_8(p: BaseModel, rng: random.Random) -> BaseModel:
+    product_variants = [
+        ProductVariant(product_variant_name=f"s{k}", number_of_systems=rng.randint(1, 40), operating_hours_per_system=spread(rng, -1, 1))
+        for k in range(rng.randint(1, 4))
+    ]
+    items = [
+        Item(
+            item_name=f"i{j}",
+            demand_rate=spread(rng, -2, 1),
+            repair_turnaround_time=spread(rng, -1, 2),
+            unit_price=spread(rng, 0, 4),
+            max_stock_level=(level := rng.randint(1, 2000)),
+            existing_quantity=some_stock(rng, min(level, 30)),
+        )
+        for j in range(rng.randint(1, 30))
+    ]
+    applications = [
+        Application(item_name=item.item_name, product_variant_name=kind.product_variant_name, quantity_per_system=rng.randint(1, 4), application_share=rng.choice([1.0, spread(rng, -1, 0)]))
+        for item in items
+        for kind in product_variants
+        if kind is product_variants[0] or rng.random() < 0.5
+    ]
+    return p.model_copy(update={"items": items, "product_variants": product_variants, "applications": applications, "cost_cap": spread(rng, 1, 6)})
+
+
 def model_7(p: BaseModel) -> list[Variant]:
     # a symmetric network at M = 30, its box 2M on every variable
     symmetric = p.model_copy(
@@ -267,3 +344,22 @@ def model_7(p: BaseModel) -> list[Variant]:
         ("raised precision, no spares, a square box", p.model_copy(update={"number_of_systems": 30, "max_stock_level": 0, "max_site_channels": 30, "max_depot_channels": 30}), True),
         ("raised precision, 1000 systems, 110 site channels", p.model_copy(update={"number_of_systems": 1000, "max_stock_level": 0, "max_site_channels": 110, "max_depot_channels": 2}), True),
     ]
+
+
+def random_model_7(p: BaseModel, rng: random.Random) -> BaseModel:
+    return p.model_copy(
+        update={
+            "number_of_systems": rng.randint(1, 300),
+            "demand_rate_per_system": spread(rng, -3, 0),
+            "share_to_site_repair": rng.choice([1.0, rng.uniform(0.01, 1)]),
+            "share_site_repair_to_depot": rng.choice([0.0, 1.0, rng.uniform(0, 1)]),
+            "site_mean_repair_time": spread(rng, -1, 1.5),
+            "depot_mean_repair_time": spread(rng, -1, 2),
+            "unit_price": spread(rng, 0, 4),
+            "site_channel_cost": spread(rng, 0, 4),
+            "depot_channel_cost": spread(rng, 0, 4),
+            "max_stock_level": rng.randint(0, 100),
+            "max_site_channels": rng.randint(1, 40),
+            "max_depot_channels": rng.randint(1, 40),
+        }
+    )
