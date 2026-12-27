@@ -15,7 +15,7 @@ from logistics_optim.tails import (
     pipeline_backorders,
 )
 
-# mean, excess and how many rows from stock 0: every distribution above, Poisson ones (an excess of at most 0),
+# mean, excess and how many rows from stock 0: every distribution of `NEGATIVE_BINOMIALS`, Poisson ones (an excess of at most 0),
 # no mean, means below 1 and far out, tables that end below the mean, at it and far past it, and of one row
 PIPELINES = [
     *((mean, excess, math.floor(mean + 10 * math.sqrt(mean * (1 + excess)) + 11)) for mean, excess in NEGATIVE_BINOMIALS),
