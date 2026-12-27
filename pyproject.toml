@@ -1,6 +1,6 @@
 [project]
 name = "logistics-optim"
-version = "0.34.0"
+version = "0.34.1"
 description = "Analytic spare-parts inventory optimization models"
 readme = "README.md"
 authors = [
@@ -10,7 +10,6 @@ requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.11.1",
     "pandas>=2.2,<3",
-    "pandas-stubs>=2.2,<3",
     "pydantic>=2.13.4",
 ]
 
@@ -21,6 +20,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "openpyxl>=3.1.5",
+    "pandas-stubs>=2.2,<3",
     "pytest>=9.1.1",
     "pytest-xdist>=3.9.0",
     "ruff>=0.16.1",

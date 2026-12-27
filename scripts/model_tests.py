@@ -22,6 +22,11 @@ their test file, or a test file it imports, changed too.
 
 A change of nothing but the version, in `pyproject.toml` and the lock, runs nothing by itself.
 
+Before any test, also with `--all`, the Python files that changed are held to the limits of a file (`LIMITS`): at most
+500 lines of code, without blank lines, comments and docstrings, and 50 functions, methods and nested ones among
+them. A file that was over a limit where the branch left `origin/main` may not have more than it had there; one that
+was moved is a new file.
+
 Every test is run when a changed file is imported by no test and by no model (a dependency in the lock, an
 example workbook), and when the imports cannot be read: a file that does not parse, or a module named by a
 string that is put together, other than a model's."""
@@ -29,10 +34,12 @@ string that is put together, other than a model's."""
 import argparse
 import ast
 import functools
+import io
 import re
 import shlex
 import subprocess
 import sys
+import tokenize
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -57,6 +64,8 @@ NO_TESTS = 5
 TIMED = "timed"
 # what `--models` takes for no model (tests/conftest.py)
 NO_MODEL = "none"
+# the most that a Python file may have of each (`_counts`)
+LIMITS = {"lines of code": 500, "functions": 50}
 DOTTED_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+")
 
 
@@ -325,13 +334,52 @@ def changed(root: Path = ROOT) -> list[str]:
     return sorted({path for path in [*tracked, *untracked] if path and not (path in VERSIONED and only_the_version(path, base, root))})
 
 
+def _counts(source: str) -> dict[str, int]:
+    """What `LIMITS` limits. A line with code and a comment is code, and so are the lines of a string that is no docstring."""
+    lines = source.split("\n")
+    nodes = list(ast.walk(ast.parse(source)))
+    no_code = {
+        token.start[0]
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT and not lines[token.start[0] - 1][: token.start[1]].strip()
+    }
+    for node in nodes:
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and ast.get_docstring(node) is not None:
+            no_code |= set(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+    return {
+        "lines of code": sum(bool(line.strip()) and number not in no_code for number, line in enumerate(lines, start=1)),
+        "functions": sum(isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) for node in nodes),
+    }
+
+
+def over_limits(paths: list[str], root: Path = ROOT) -> list[str]:
+    """Those of the changed files `paths` that are over a limit, a line for each limit, but for a file that was over
+    it already where the branch left `origin/main` and has no more now."""
+    found = []
+    for path in paths:
+        if not path.endswith(".py") or not (root / path).is_file():
+            continue
+        over = {what: count for what, count in _counts((root / path).read_text()).items() if count > LIMITS[what]}
+        if not over:
+            continue
+        base = git("merge-base", BASE, "HEAD", root=root).strip()
+        was_there = git("ls-tree", "--name-only", base, "--", path, root=root)
+        before = _counts(git("show", f"{base}:{path}", root=root) if was_there else "")
+        for what, count in over.items():
+            if count > max(before[what], LIMITS[what]):
+                had = f"; it had {before[what]} already, and may not have more" if before[what] > LIMITS[what] else ""
+                found.append(f"{path} has {count} {what}, over the limit of {LIMITS[what]}{had}")
+    return found
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--list", action="store_true", help="say what would be run, and run nothing")
     parser.add_argument("--all", action="store_true", help="run every test, whatever changed")
     args = parser.parse_args()
 
-    planned = Plan(whole=tuple(test_files())) if args.all else plan(changed())
+    paths = changed()
+    planned = Plan(whole=tuple(test_files())) if args.all else plan(paths)
     to_run = parts(planned)
     every = len(test_files())
     if not to_run:
@@ -350,6 +398,9 @@ def main() -> int:
         if subprocess.run(command, cwd=ROOT, check=False).returncode:
             print(f"FAILED: {shlex.join(command)}")
             return 1
+    if over := over_limits(paths):
+        print("\n".join(over), "FAILED: a changed file is over a limit, and no test was run", sep="\n")
+        return 1
     failed = failures({part: subprocess.run(part.command(), cwd=ROOT, check=False).returncode for part in to_run})
     for part in failed:
         print(f"FAILED: {shlex.join(part.command()[: -len(part.files)])} (of {len(part.files)} test files)")

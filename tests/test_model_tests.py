@@ -1,10 +1,11 @@
-"""Which tests a change runs, and how (`scripts/model_tests.py`, and `--models` of tests/conftest.py), on a made-up
-repository: what the real models are built on is theirs to change."""
+"""Which tests a change runs, and how, and the limits of a file (`scripts/model_tests.py`, and `--models` of
+tests/conftest.py), on a made-up repository: what the real models are built on is theirs to change."""
 
 import importlib.util
 import shutil
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -419,6 +420,155 @@ def test_a_change_of_the_version_alone_is_no_change(repo: Path, monkeypatch: pyt
     _write(repo, {"uv.lock": lock.replace("0.1.0", "0.1.1").replace("2.0.0", "2.0.1").replace('"a"', '"b"')})
     _write(repo, {"pyproject.toml": 'name = "logistics-optim"\nversion = "0.1.1"\nrequires = "x"\n'})
     assert model_tests.changed(repo) == ["pyproject.toml", f"{MODELS}leaf/compute.py", "uv.lock"]
+
+
+COUNTED = '''"""A docstring
+of two lines."""
+
+# a comment
+import os  # line 1
+
+TEXT = """line 2
+# line 3, of a string
+
+line 4"""
+
+
+class Some:  # line 5
+    "its docstring"
+
+    @property  # line 6
+    def one(self):  # line 7
+        """One line."""
+        return [  # line 8
+            # a comment
+            1,  # line 9
+        ]  # line 10
+
+    async def two(self):  # line 11
+        def three(): ...  # line 12
+        "no docstring, line 13"
+        return three, lambda: 0  # line 14
+'''
+
+
+def test_what_counts_as_a_line_of_code_and_as_a_function() -> None:
+    assert model_tests._counts(COUNTED) == {"lines of code": 14, "functions": 3}
+
+
+LONG = f"{PACKAGE}long.py"
+
+
+def _source(lines: int, functions: int) -> str:
+    """This many lines of code, and of functions."""
+    return '"""A docstring."""\n\n# a comment\n' + "def f(): ...\n" * functions + "x = 1\n" * (lines - functions)
+
+
+@pytest.fixture
+def branch(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A branch that has just left `main`, where one file is over both limits, by two."""
+    _write(repo, {LONG: _source(502, 52)})
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "start")
+    _git(repo, "checkout", "-q", "-b", "branch")
+    monkeypatch.setattr(model_tests, "BASE", "main")
+    return repo
+
+
+def _over_limits(repo: Path) -> list[str]:
+    return model_tests.over_limits(model_tests.changed(repo), repo)
+
+
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize(
+    ("lines", "functions", "over"),
+    [
+        (500, 50, []),
+        (501, 50, ["has 501 lines of code, over the limit of 500"]),
+        (500, 51, ["has 51 functions, over the limit of 50"]),
+        (501, 51, ["has 501 lines of code, over the limit of 500", "has 51 functions, over the limit of 50"]),
+    ],
+)
+def test_a_file_may_be_at_a_limit_and_not_over_it(branch: Path, lines: int, functions: int, over: list[str], committed: bool) -> None:
+    # a new file, and one that was within the limits
+    paths = [f"{PACKAGE}new.py", f"{PACKAGE}tails.py"]
+    _write(branch, dict.fromkeys(paths, _source(lines, functions)))
+    if committed:
+        _git(branch, "add", "-A")
+        _git(branch, "commit", "-q", "-m", "two files")
+
+    assert _over_limits(branch) == [f"{path} {said}" for path in paths for said in over]
+
+
+@pytest.mark.parametrize(
+    ("lines", "functions", "over"),
+    [
+        (502, 52, []),
+        (501, 51, []),
+        (503, 52, ["has 503 lines of code, over the limit of 500; it had 502 already, and may not have more"]),
+        (502, 53, ["has 53 functions, over the limit of 50; it had 52 already, and may not have more"]),
+        # within one limit now, and further over the other
+        (500, 53, ["has 53 functions, over the limit of 50; it had 52 already, and may not have more"]),
+    ],
+)
+def test_a_file_that_was_over_a_limit_may_not_grow(branch: Path, lines: int, functions: int, over: list[str]) -> None:
+    _write(branch, {LONG: _source(lines, functions) + "# changed\n"})
+
+    assert model_tests.changed(branch) == [LONG]
+    assert _over_limits(branch) == [f"{LONG} {said}" for said in over]
+
+
+def test_a_moved_file_is_a_new_one_and_one_that_is_gone_is_none(branch: Path) -> None:
+    _git(branch, "mv", LONG, f"{PACKAGE}moved.py")
+
+    assert model_tests.changed(branch) == [LONG, f"{PACKAGE}moved.py"]
+    assert _over_limits(branch) == [
+        f"{PACKAGE}moved.py has 502 lines of code, over the limit of 500",
+        f"{PACKAGE}moved.py has 52 functions, over the limit of 50",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("on_main", "lines", "over"),
+    [
+        # what `main` has since then allows no more, and takes nothing away
+        (510, 503, ["has 503 lines of code, over the limit of 500; it had 502 already, and may not have more"]),
+        (400, 502, []),
+    ],
+)
+def test_a_file_is_held_to_what_it_had_where_the_branch_left_main(branch: Path, on_main: int, lines: int, over: list[str]) -> None:
+    _git(branch, "checkout", "-q", "main")
+    _write(branch, {LONG: _source(on_main, 52)})
+    _git(branch, "commit", "-q", "-a", "-m", "main moves on")
+    _git(branch, "checkout", "-q", "branch")
+    _write(branch, {LONG: _source(lines, 52) + "# changed\n"})
+
+    assert _over_limits(branch) == [f"{LONG} {said}" for said in over]
+
+
+@pytest.mark.parametrize("options", [[], ["--all"]])
+def test_no_test_is_run_with_a_file_over_a_limit(
+    branch: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, options: list[str]
+) -> None:
+    _write(branch, {f"{PACKAGE}new.py": _source(501, 0)})
+    ran = []
+
+    def run(command: list[str], *, check: bool, **keywords: object) -> subprocess.CompletedProcess:
+        if command[0] == "git":
+            return subprocess.run(command, check=check, **keywords)
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(model_tests, "changed", partial(model_tests.changed, branch))
+    monkeypatch.setattr(model_tests, "over_limits", partial(model_tests.over_limits, root=branch))
+    monkeypatch.setattr(model_tests, "plan", lambda paths: TWO_FILES)
+    monkeypatch.setattr(model_tests, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setattr(sys, "argv", ["model_tests.py", *options])
+
+    assert model_tests.main() == 1
+    assert [command[:2] for command in ran] == [["uv", "sync"], ["uv", "run"]] and "ruff" in ran[1]
+    assert f"{PACKAGE}new.py has 501 lines of code, over the limit of 500\n" in capsys.readouterr().out
 
 
 CASES = """import pytest

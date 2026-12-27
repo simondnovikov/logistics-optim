@@ -210,8 +210,9 @@ in the package itself:
   again when the first row meets a target (`restart_below_start`, above);
 - `logistics_optim.input_paths` — alternative ways of giving one quantity;
 - `logistics_optim.names` — names that must differ, or that the results
-  reserve, prices against the cost cap, and the cost cap's default
-  (`default_cost_cap`), refused where it is not a finite number;
+  reserve, a word in any case (`in_any_case`), prices against the cost cap,
+  and the cost cap's default (`default_cost_cap`), refused where it is not a
+  finite number;
 - `logistics_optim.units` — time units to days.
 
 ## Availability
@@ -681,6 +682,14 @@ only the cases of those models, which is what `pytest --models=<name>,<name>`
 does. A change of nothing but the version runs nothing by itself, and a change
 the script cannot place (a dependency in the lock, an example workbook) runs
 everything. `--list` says what would be run, and `--all` runs everything.
+
+No Python file has over 500 lines of code (blank lines, comments and
+docstrings are not counted) or 50 functions (methods and nested ones are). The
+script holds the files that changed to these limits, after the lint and before
+any test, and runs no test when one is over. A model's test file that would be
+is cut by subject: `tests/test_<model_name>.py` keeps the end-to-end test as
+its last, `tests/test_<model_name>_<subject>.py` have the rest, and what
+several of them use is in `tests/<model_name>_cases.py`.
 
 The tests that assert a measured time would fail for what other workers do, so
 the script runs them after the others, by themselves, in one process. They
