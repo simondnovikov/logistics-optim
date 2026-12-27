@@ -11,13 +11,20 @@ via `logistics_optim.units`.
 from __future__ import annotations
 
 import math
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    model_validator,
+)
 
 from logistics_optim.checks import Check
 from logistics_optim.input_paths import check_input_paths, complete_path
-from logistics_optim.names import refuse_repeated, refuse_reserved
+from logistics_optim.names import in_any_case, refuse_repeated, refuse_reserved
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, days
 
@@ -39,6 +46,32 @@ from .schema import (
     Approximation,
     DepotMultiSiteSingleLRUInput,
 )
+
+# settings that Models 3, 5, 6, 10 and 11 describe alike, each among its own columns; a default stays in the class,
+# where a type checker looks for it
+TransitToDepot = Annotated[float, Field(ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit.")]
+TransitToDepotUnit = Annotated[TimeUnit, Field(description="Time unit of transit_time_site_to_depot.")]
+TransitToSite = Annotated[float, Field(ge=0, description=f"{TRANSIT_TO_SITE_DESCRIPTION} In its _unit.")]
+TransitToSiteUnit = Annotated[TimeUnit, Field(description="Time unit of transit_time_depot_to_site.")]
+FleetSize = Annotated[
+    int | None,
+    Field(gt=0, description="Fleet size across all sites, for availability targets; if omitted, the sites' added up."),
+]
+
+
+def distinct_site_names(sites: list[Any]) -> list[Any]:
+    """A raw input's `sites`, refused where two share a name or one has the depot's."""
+    names = [site.site_name for site in sites]
+    refuse_repeated(names, "site_name", "sites")
+    refuse_reserved(names, "site_name", "site", {DEPOT: "depot"})
+    return sites
+
+
+def fleet_size(raw: Any) -> int | None:
+    """The raw input's `number_of_systems`; if omitted, its `sites`' added up when each gives one."""
+    if raw.number_of_systems is None and all(site.number_of_systems is not None for site in raw.sites):
+        return sum(site.number_of_systems for site in raw.sites)
+    return raw.number_of_systems
 
 
 class ItemRawInput(BaseModel):
@@ -106,46 +139,21 @@ class DepotMultiSiteSingleLRURawInput(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     items: list[ItemRawInput] = Field(min_length=1, max_length=1)
-    sites: list[SiteRawInput] = Field(min_length=1)
-    transit_time_site_to_depot: float = Field(
-        ge=0, description=f"{TRANSIT_TO_DEPOT_DESCRIPTION} In its _unit."
-    )
-    transit_time_site_to_depot_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_site_to_depot."
-    )
-    transit_time_depot_to_site: float = Field(
-        ge=0, description=f"{TRANSIT_TO_SITE_DESCRIPTION} In its _unit."
-    )
-    transit_time_depot_to_site_unit: TimeUnit = Field(
-        default="day", description="Time unit of transit_time_depot_to_site."
-    )
+    sites: Annotated[list[SiteRawInput], AfterValidator(distinct_site_names)] = Field(min_length=1)
+    transit_time_site_to_depot: TransitToDepot
+    transit_time_site_to_depot_unit: TransitToDepotUnit = "day"
+    transit_time_depot_to_site: TransitToSite
+    transit_time_depot_to_site_unit: TransitToSiteUnit = "day"
     cost_cap: float | None = Field(
         default=None,
         gt=0,
         description="C^max; if omitted, the cost of enough spares to cover all pipelines with a wide margin.",
     )
-    approximation: Approximation = Field(
+    approximation: Annotated[Approximation, BeforeValidator(in_any_case)] = Field(
         default="vari-metric",
         description="vari-metric (negative binomial site pipelines when the depot holds stock) or metric (Poisson).",
     )
-    number_of_systems: int | None = Field(
-        default=None,
-        gt=0,
-        description="Fleet size across all sites, for availability targets; if omitted, the sites' added up.",
-    )
-
-    @field_validator("approximation", mode="before")
-    @classmethod
-    def _approximation_in_any_case(cls, value: Any) -> Any:
-        return value.strip().lower() if isinstance(value, str) else value
-
-    @field_validator("sites")
-    @classmethod
-    def _site_names(cls, sites: list[SiteRawInput]) -> list[SiteRawInput]:
-        names = [site.site_name for site in sites]
-        refuse_repeated(names, "site_name", "sites")
-        refuse_reserved(names, "site_name", "site", {DEPOT: "depot"})
-        return sites
+    number_of_systems: FleetSize = None
 
 
 def resolve(raw: DepotMultiSiteSingleLRURawInput) -> DepotMultiSiteSingleLRUInput:
@@ -168,9 +176,6 @@ def resolve(raw: DepotMultiSiteSingleLRURawInput) -> DepotMultiSiteSingleLRUInpu
     cost_cap = raw.cost_cap
     if cost_cap is None:
         cost_cap = item.unit_price * default_max_stock_level(fleet_pipeline)
-    number_of_systems = raw.number_of_systems
-    if number_of_systems is None and all(site.number_of_systems is not None for site in raw.sites):
-        number_of_systems = sum(site.number_of_systems for site in raw.sites)
 
     return DepotMultiSiteSingleLRUInput(
         item_name=item.item_name,
@@ -183,6 +188,6 @@ def resolve(raw: DepotMultiSiteSingleLRURawInput) -> DepotMultiSiteSingleLRUInpu
         ],
         cost_cap=cost_cap,
         approximation=raw.approximation,
-        number_of_systems=number_of_systems,
+        number_of_systems=fleet_size(raw),
         start_at_pipeline_mean=item.start_at_pipeline_mean,
     )

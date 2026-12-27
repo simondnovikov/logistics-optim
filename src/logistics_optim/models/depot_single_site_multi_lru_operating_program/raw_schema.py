@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from typing import Any, ClassVar
+from typing import Annotated, ClassVar
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     ValidationError,
@@ -31,7 +33,7 @@ from logistics_optim.input_paths import (
     complete_path,
     complete_paths,
 )
-from logistics_optim.names import default_cost_cap, refuse_repeated
+from logistics_optim.names import default_cost_cap, distinct_item_names, in_any_case
 from logistics_optim.pipeline_start import START_DESCRIPTION
 from logistics_optim.units import TimeUnit, convert_duration
 
@@ -50,6 +52,11 @@ from .schema import (
     shared_column_message,
     shared_stock_columns,
 )
+
+# not used in this module, but can be imported from it
+# isort: off
+from logistics_optim.names import refuse_repeated  # noqa: F401
+# isort: on
 
 # a time within this many days of a whole number of days is that number
 WHOLE_DAY_TOLERANCE = 1e-9
@@ -205,7 +212,7 @@ class DepotSingleSiteMultiLRUOperatingProgramRawInput(BaseModel):
 
     model_config = ConfigDict(allow_inf_nan=False)
 
-    items: list[ItemRawInput] = Field(min_length=1)
+    items: Annotated[list[ItemRawInput], AfterValidator(distinct_item_names)] = Field(min_length=1)
     operating_program: list[OperatingPeriodRawInput] = Field(min_length=1)
     evaluation_day: int = Field(
         ge=0, description="The day at whose end backorders and availability are computed (day 0: routine operation)."
@@ -217,21 +224,10 @@ class DepotSingleSiteMultiLRUOperatingProgramRawInput(BaseModel):
         description="The shopping list stops at the first spare taking its cost to this; if omitted, every "
         "item's max_stock_level is bought.",
     )
-    approximation: Approximation = Field(
+    approximation: Annotated[Approximation, BeforeValidator(in_any_case)] = Field(
         default="vari-metric",
         description="vari-metric (negative binomial site pipeline when the depot holds stock) or metric (Poisson).",
     )
-
-    @field_validator("approximation", mode="before")
-    @classmethod
-    def _approximation_in_any_case(cls, value: Any) -> Any:
-        return value.strip().lower() if isinstance(value, str) else value
-
-    @field_validator("items")
-    @classmethod
-    def _item_names_differ(cls, items: list[ItemRawInput]) -> list[ItemRawInput]:
-        refuse_repeated([item.item_name for item in items], "item_name", "items")
-        return items
 
     @field_validator("operating_program")
     @classmethod

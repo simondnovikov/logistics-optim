@@ -202,8 +202,10 @@ in the package itself:
 - `logistics_optim.pipeline_start` — starting a table at the pipelines'
   means, `start_at_pipeline_mean`: the stocks to start from, within the
   input's limits (`ItemStart`, `starting_stocks`, a `PipelineStart`; or
-  `no_start`), the checks that record them (`start_checks`), their cost in
-  the table (`pay_for_start`, and `after_start` for a model of one item),
+  `no_start`; and `items_start` for many items at one site, as in Models 2
+  and 8), the checks that record them (`start_checks`), their cost in
+  the table (`pay_for_start`, `after_start` for a model of one item, and
+  `items_after_start` for the input after `items_start`),
   the input with the option off (`without_start`), and the input to compute
   again when the first row meets a target (`restart_below_start`, above);
 - `logistics_optim.input_paths` — alternative ways of giving one quantity;

@@ -85,6 +85,14 @@ class AircraftAvailabilityInput(BaseModel):
         """Aircraft of every product variant (N(h))."""
         return sum(product_variant.number_of_systems for product_variant in self.product_variants)
 
+    @property
+    def systems_by_variant(self) -> dict[str, int]:
+        """Each product variant's aircraft, by its name, built at each access."""
+        return {
+            product_variant.product_variant_name: product_variant.number_of_systems
+            for product_variant in self.product_variants
+        }
+
     @model_validator(mode="after")
     def _consistent(self) -> AircraftAvailabilityInput:
         items = [item.item_name for item in self.items]

@@ -21,12 +21,11 @@ from ...availability import (
 )
 from ...checks import Check, out_of_range
 from ...pipeline_start import (
-    ItemStart,
     PipelineStart,
-    no_start,
+    items_after_start,
+    items_start,
     pay_for_start,
     start_checks,
-    starting_stocks,
 )
 from ...precision import DECIMAL_DIGITS, decimal_context, rounded_sum
 from ..single_site_single_lru.compute import (
@@ -44,6 +43,11 @@ from ..single_site_single_lru.compute import precompute as _item_precompute
 from ..single_site_single_lru.schema import SingleSiteSingleLRUInput
 from .schema import LRUItem, SingleSiteMultiLRUInput
 
+# not used in this module, but can be imported from it
+# isort: off
+from ...pipeline_start import ItemStart, no_start, starting_stocks  # noqa: F401
+# isort: on
+
 
 def _as_model_1(item: LRUItem) -> SingleSiteSingleLRUInput:
     return SingleSiteSingleLRUInput(
@@ -56,35 +60,14 @@ def _as_model_1(item: LRUItem) -> SingleSiteSingleLRUInput:
 
 
 def _start(params: SingleSiteMultiLRUInput) -> PipelineStart:
-    if not any(item.start_at_pipeline_mean for item in params.items):
-        return no_start({item.item_name: {item.item_name: item.existing_quantity} for item in params.items})
-    return starting_stocks(
-        [
-            ItemStart(
-                item.item_name,
-                on=item.start_at_pipeline_mean,
-                means={item.item_name: item.demand_rate * item.repair_turnaround_time},
-                unit_prices={item.item_name: item.unit_price},
-                held={item.item_name: item.existing_quantity},
-                max_stock_level=item.max_stock_level,
-            )
-            for item in params.items
-        ],
-        params.cost_cap,
-    )
+    return items_start(params.items, params.cost_cap)
 
 
 def _from_start(params: SingleSiteMultiLRUInput) -> tuple[SingleSiteMultiLRUInput, float]:
     """This input with the stock the table starts from as its existing quantity
     and `cost_cap` less what that stock costs, and that cost."""
     start = _start(params)
-    if not start.on:
-        return params, 0.0
-    items = [
-        item.model_copy(update={"existing_quantity": start.stocks[item.item_name][item.item_name]})
-        for item in params.items
-    ]
-    return params.model_copy(update={"items": items, "cost_cap": params.cost_cap - start.cost}), start.cost
+    return items_after_start(params, start), start.cost
 
 
 def table_rows(params: SingleSiteMultiLRUInput, *, raised_precision: bool = False) -> int:

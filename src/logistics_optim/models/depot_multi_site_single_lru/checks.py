@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from ...availability import availability_findings, pooled_units_checks
+from ...availability import availability_findings, pooled_item_checks
 from ...checks import Check, out_of_range
 from ...pipeline_start import start_checks
 from ...precision import pipeline_precision_checks, rounding_checks
@@ -19,11 +19,10 @@ def precompute(raw: object, params: DepotMultiSiteSingleLRUInput, *, raised_prec
     cannot be computed at all (`check_computable`)."""
     check_computable(params, raised_precision=raised_precision)
     paths = [check for site in getattr(raw, "sites", []) for check in site.path_checks()]
-    pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
     start = pipeline_start(params)
     return [
         *paths,
-        *pooled,
+        *pooled_item_checks(raw, params),
         *start_checks(start, params.item_name),
         *precision_checks(pipeline_means(params), raised_precision=raised_precision, started=bool(start.on)),
         approximation_check(params),

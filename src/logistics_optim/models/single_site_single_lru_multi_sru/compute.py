@@ -19,11 +19,12 @@ from ...availability import (
     availability_findings,
     expected_backorders_beyond,
     insert_availability,
-    pooled_units_checks,
+    pooled_item_checks,
     share_up_availability,
     systems_down_from_backorders,
 )
 from ...checks import Check, out_of_range
+from ...input_paths import PATHS_AGREE_WITHIN
 from ...negative_binomial import (
     decimal_log_negative_binomial,
     decimal_probabilities_beyond,
@@ -80,6 +81,11 @@ from ..single_site_single_lru.compute import (
 )
 from ..single_site_single_lru.schema import SingleSiteSingleLRUInput
 from .schema import SingleSiteSingleLRUMultiSRUInput
+
+# not used in this module, but can be imported from it
+# isort: off
+from ...availability import pooled_units_checks  # noqa: F401
+# isort: on
 
 
 def lru_stock_column(params: SingleSiteSingleLRUMultiSRUInput) -> str:
@@ -295,7 +301,7 @@ def precompute(
     start = pipeline_start(params)
     return [
         *_path_checks(raw, params),
-        *(pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []),
+        *pooled_item_checks(raw, params),
         *start_checks(start, params.item_name),
         *pipeline_precision_checks(
             pipeline_means(params),
@@ -316,13 +322,13 @@ def _path_checks(raw: object, params: SingleSiteSingleLRUMultiSRUInput) -> list[
     checks = item.as_model_1().path_checks() if lru_rate is not None else []
     checks += [check for sru in raw.srus for check in sru.path_checks(lru_rate)]
     total = lru_demand_rate(params)
-    if lru_rate is not None and abs(total - lru_rate) > 0.01 * lru_rate:
+    if lru_rate is not None and abs(total - lru_rate) > PATHS_AGREE_WITHIN * lru_rate:
         checks.append(
             Check(
                 "precompute",
                 params.item_name,
-                f"The SRUs' demand rates add up to {total:g} per day, more than 1% away from the LRU's own "
-                f"{lru_rate:g}; the model has every removed LRU need exactly one of its SRUs replaced.",
+                f"The SRUs' demand rates add up to {total:g} per day, more than {PATHS_AGREE_WITHIN:.0%} away from "
+                f"the LRU's own {lru_rate:g}; the model has every removed LRU need exactly one of its SRUs replaced.",
                 "The SRUs' sum is used as the LRU's demand rate; check the SRUs' rates or shares.",
                 "warning",
             )

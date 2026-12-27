@@ -135,6 +135,30 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
     check, likewise), steps whose best benefit per unit price is beyond the
     largest double (a warning), and steps whose `marginal_value` is too
     small for a double."""
+    change = table["availability"].diff()
+    # per step: the best benefit per unit price, and whether availability was full before it, as far as doubles tell
+    scaled = table["scaled_marginal_value"].iloc[1:]
+    full = 1 - table["availability"].shift(1).iloc[1:] <= ROUNDING_FALL
+    checks = [
+        *_rounding_checks(params, table, change, raised_precision=raised_precision),
+        *_depot_variance_checks(params, table, raised_precision=raised_precision),
+        *_fall_checks(change),
+        *_no_benefit_checks(scaled <= 0, full, raised_precision=raised_precision),
+        *(_unresolved_checks(_unresolved_steps(params, table), full) if raised_precision else []),
+        *_beyond_double_checks(scaled),
+        *_below_zero_checks(params, table),
+    ]
+    if not [check for check in checks if check.level == "warning" and not _is_below_zero(check)]:
+        checks.insert(0, in_range_check(table, "all items"))
+    return checks + _underflow_checks(table, scaled)
+
+
+def _rounding_checks(
+    params: Params, table: pd.DataFrame, change: pd.Series, *, raised_precision: bool
+) -> list[Check]:
+    """A `warning` per finding that is rounding residue: a value outside its
+    range, expected backorders going up, and availability falling by at most
+    `ROUNDING_FALL` (`change`, its difference at each step)."""
     findings = out_of_range(table, {"expected_backorders": (0.0, None), "availability": (None, 1.0)})
     rises = table["expected_backorders"].astype(float).diff() > 0
     if rises.any():
@@ -142,48 +166,55 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             f"expected_backorders goes up at {int(rises.sum())} of {len(table) - 1} steps, the first at step "
             f"{rises.idxmax()}."
         )
-    change = table["availability"].diff()
     rounding = (change < 0) & (change >= -ROUNDING_FALL)
     if rounding.any():
         findings.append(
             f"availability goes down by at most {ROUNDING_FALL:g} at {int(rounding.sum())} of {len(table) - 1} "
             f"steps, the first at step {rounding.idxmax()}."
         )
-    checks = []
-    if findings:
-        if raised_precision:
-            decision = (
-                f"These steps lie below what the item tables' recursions resolve even in {DECIMAL_DIGITS}-digit "
-                "arithmetic, or below a double's resolution of availability near 1. Computed without raised "
-                "precision, the tables' rows are summed from their definitions, which resolve them; or read them as "
-                "no backorders and full availability"
-                f"{'' if pipeline_start(params).on else ', or lower cost_cap'}."
-            )
-            checks += [Check("postcheck", "all items", finding, decision, "warning") for finding in findings]
-        else:
-            decision = (
-                "This is rounding residue of double-precision arithmetic where the true value is close to its "
-                f"bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
-            )
-            checks += [Check("postcheck", "all items", finding, decision, "warning", True) for finding in findings]
-    checks += _depot_variance_checks(params, table, raised_precision=raised_precision)
-    falls = change < -ROUNDING_FALL
-    if falls.any():
-        checks.append(
-            Check(
-                "postcheck",
-                "all items",
-                f"availability goes down by more than {ROUNDING_FALL:g} at {int(falls.sum())} of "
-                f"{len(table) - 1} steps, the first at step {falls.idxmax()}.",
-                "The shopping list ranks spares by the source's first-order estimate of their benefit (4-19), "
-                "and splits each item's spares to minimize its expected backorders, not its systems down; a "
-                "row before such a step reaches its availability for less.",
-                "warning",
-            )
+    if not findings:
+        return []
+    if raised_precision:
+        decision = (
+            f"These steps lie below what the item tables' recursions resolve even in {DECIMAL_DIGITS}-digit "
+            "arithmetic, or below a double's resolution of availability near 1. Computed without raised "
+            "precision, the tables' rows are summed from their definitions, which resolve them; or read them as "
+            "no backorders and full availability"
+            f"{'' if pipeline_start(params).on else ', or lower cost_cap'}."
         )
-    scaled = table["scaled_marginal_value"].iloc[1:]
-    flat = scaled <= 0
-    full = 1 - table["availability"].shift(1).iloc[1:] <= ROUNDING_FALL
+    else:
+        decision = (
+            "This is rounding residue of double-precision arithmetic where the true value is close to its "
+            f"bound. Computing this model at raised precision ({DECIMAL_DIGITS} digits) removes it."
+        )
+    return [
+        Check("postcheck", "all items", finding, decision, "warning", not raised_precision) for finding in findings
+    ]
+
+
+def _fall_checks(change: pd.Series) -> list[Check]:
+    """A `warning` where availability falls at a step by more than rounding: the shopping list's choice."""
+    falls = change < -ROUNDING_FALL
+    if not falls.any():
+        return []
+    return [
+        Check(
+            "postcheck",
+            "all items",
+            f"availability goes down by more than {ROUNDING_FALL:g} at {int(falls.sum())} of "
+            f"{len(change) - 1} steps, the first at step {falls.idxmax()}.",
+            "The shopping list ranks spares by the source's first-order estimate of their benefit (4-19), "
+            "and splits each item's spares to minimize its expected backorders, not its systems down; a "
+            "row before such a step reaches its availability for less.",
+            "warning",
+        )
+    ]
+
+
+def _no_benefit_checks(flat: pd.Series, full: pd.Series, *, raised_precision: bool) -> list[Check]:
+    """The steps where no item's benefit is positive (`flat`): a `warning`
+    where availability is below 1, an `info` check where it is `full`."""
+    checks = []
     if (flat & ~full).any():
         decision = (
             "The source's benefit (4-19) finds no spare there that raises availability: the items left change no "
@@ -203,7 +234,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             Check(
                 "postcheck",
                 "all items",
-                f"No item's benefit per unit price is positive at {int((flat & ~full).sum())} of {len(table) - 1} "
+                f"No item's benefit per unit price is positive at {int((flat & ~full).sum())} of {len(flat)} "
                 f"steps where availability is below 1, the first at step {(flat & ~full).idxmax()}.",
                 decision,
                 "warning",
@@ -215,7 +246,7 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
             Check(
                 "postcheck",
                 "all items",
-                f"No item's benefit per unit price is positive at {int((flat & full).sum())} of {len(table) - 1} "
+                f"No item's benefit per unit price is positive at {int((flat & full).sum())} of {len(flat)} "
                 f"steps where availability is already within {ROUNDING_FALL:g} of 1, the first at step "
                 f"{(flat & full).idxmax()}.",
                 "No spare raises availability there by what this arithmetic resolves; which item the list buys "
@@ -223,64 +254,77 @@ def postcheck(params: Params, table: pd.DataFrame, *, raised_precision: bool = F
                 "info",
             )
         )
-    if raised_precision:
-        unresolved = _unresolved_steps(params, table)
-        for steps, where, level in (
-            (unresolved & ~full, "availability is below 1", "warning"),
-            (unresolved & full, f"availability is already within {ROUNDING_FALL:g} of 1", "info"),
-        ):
-            if not steps.any():
-                continue
-            consequence = (
-                ", so the rows after such a step can reach a target for more than it needs" if level == "warning" else ""
-            )
-            checks.append(
-                Check(
-                    "postcheck",
-                    "all items",
-                    f"The best benefit per unit price is positive but too small for {DECIMAL_DIGITS}-digit arithmetic "
-                    f"to rank the items by at {int(steps.sum())} of {len(table) - 1} steps where {where}, the first "
-                    f"at step {steps.idxmax()}.",
-                    "Where more than one item is still below its max_stock_level, rounding in the items' confidences "
-                    f"can decide which one the list buys{consequence}. Computed without raised precision, the "
-                    "confidences are summed from their definitions, which resolves benefits down to the range of a "
-                    "double.",
-                    level,
-                )
-            )
-    overflow = np.isposinf(scaled.astype(float))
-    if overflow.any():
-        checks.append(
-            Check(
-                "postcheck",
-                "all items",
-                f"The best benefit per unit price is beyond the largest double at {int(overflow.sum())} of "
-                f"{len(table) - 1} steps, the first at step {overflow.idxmax()}: a unit price is that much smaller "
-                "than the benefit of its spare.",
-                "Those items' ratios are all infinite there, so the list buys the first of them listed, whichever "
-                "is best. Give unit_price and cost_cap in a larger unit (thousands, say): every ratio is divided "
-                "by the same factor, so the ranking is the source's and the ratios are representable.",
-                "warning",
-            )
+    return checks
+
+
+def _unresolved_checks(unresolved: pd.Series, full: pd.Series) -> list[Check]:
+    """The steps whose best benefit is too small for raised precision to
+    rank the items by (`_unresolved_steps`): a `warning` where availability
+    is below 1, an `info` check where it is `full`."""
+    checks = []
+    for steps, where, level in (
+        (unresolved & ~full, "availability is below 1", "warning"),
+        (unresolved & full, f"availability is already within {ROUNDING_FALL:g} of 1", "info"),
+    ):
+        if not steps.any():
+            continue
+        consequence = (
+            ", so the rows after such a step can reach a target for more than it needs" if level == "warning" else ""
         )
-    checks += _below_zero_checks(params, table)
-    if not [check for check in checks if check.level == "warning" and not _is_below_zero(check)]:
-        checks.insert(0, in_range_check(table, "all items"))
-    underflow = (table["marginal_value"].iloc[1:] == 0) & (scaled != 0)
-    if underflow.any():
         checks.append(
             Check(
                 "postcheck",
                 "all items",
-                f"marginal_value is smaller in magnitude than the smallest positive double at {int(underflow.sum())} "
-                f"of {len(table) - 1} steps, the first at step {underflow.idxmax()}, and is stored as 0 there.",
-                "The list ranks the items by scaled_marginal_value, the same benefit with every weight divided by "
-                "the step's probability of at most number_of_systems systems down: the order is the same, and "
-                "it stays representable.",
-                "info",
+                f"The best benefit per unit price is positive but too small for {DECIMAL_DIGITS}-digit arithmetic "
+                f"to rank the items by at {int(steps.sum())} of {len(steps)} steps where {where}, the first "
+                f"at step {steps.idxmax()}.",
+                "Where more than one item is still below its max_stock_level, rounding in the items' confidences "
+                f"can decide which one the list buys{consequence}. Computed without raised precision, the "
+                "confidences are summed from their definitions, which resolves benefits down to the range of a "
+                "double.",
+                level,
             )
         )
     return checks
+
+
+def _beyond_double_checks(scaled: pd.Series) -> list[Check]:
+    """A `warning` where the best benefit per unit price (`scaled`) is beyond the largest double."""
+    overflow = np.isposinf(scaled.astype(float))
+    if not overflow.any():
+        return []
+    return [
+        Check(
+            "postcheck",
+            "all items",
+            f"The best benefit per unit price is beyond the largest double at {int(overflow.sum())} of "
+            f"{len(scaled)} steps, the first at step {overflow.idxmax()}: a unit price is that much smaller "
+            "than the benefit of its spare.",
+            "Those items' ratios are all infinite there, so the list buys the first of them listed, whichever "
+            "is best. Give unit_price and cost_cap in a larger unit (thousands, say): every ratio is divided "
+            "by the same factor, so the ranking is the source's and the ratios are representable.",
+            "warning",
+        )
+    ]
+
+
+def _underflow_checks(table: pd.DataFrame, scaled: pd.Series) -> list[Check]:
+    """An `info` check where `marginal_value` is 0 and the benefit it was formed from (`scaled`) is not."""
+    underflow = (table["marginal_value"].iloc[1:] == 0) & (scaled != 0)
+    if not underflow.any():
+        return []
+    return [
+        Check(
+            "postcheck",
+            "all items",
+            f"marginal_value is smaller in magnitude than the smallest positive double at {int(underflow.sum())} "
+            f"of {len(scaled)} steps, the first at step {underflow.idxmax()}, and is stored as 0 there.",
+            "The list ranks the items by scaled_marginal_value, the same benefit with every weight divided by "
+            "the step's probability of at most number_of_systems systems down: the order is the same, and "
+            "it stays representable.",
+            "info",
+        )
+    ]
 
 
 def _depot_variance_checks(params: Params, table: pd.DataFrame, *, raised_precision: bool) -> list[Check]:

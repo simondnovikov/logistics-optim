@@ -18,7 +18,7 @@ from ...availability import (
     below_zero_checks,
     in_range_check,
     insert_availability,
-    pooled_units_checks,
+    pooled_item_checks,
     single_lru_availability,
 )
 from ...checks import Check, out_of_range
@@ -38,6 +38,11 @@ from ..single_site_single_lru.compute import (
 )
 from ..single_site_single_lru.schema import SingleSiteSingleLRUInput
 from .schema import POOLED, DepotMultiSiteSingleLRULateralInput
+
+# not used in this module, but can be imported from it
+# isort: off
+from ...availability import pooled_units_checks  # noqa: F401
+# isort: on
 
 # Eq. 3-2: A = 0.279 (8/S)^0.486 (30/R)^0.127 (D/0.22)^0.356, S and R in days, D per day
 REGRESSION_CONSTANT = 0.279
@@ -293,14 +298,13 @@ def precompute(
     (`check_computable`)."""
     check_computable(params, raised_precision=raised_precision)
     paths = [check for site in getattr(raw, "sites", []) for check in site.path_checks()]
-    pooled = pooled_units_checks(params.item_name, raw.items[0].quantity_per_system, params.number_of_systems) if hasattr(raw, "items") else []
     start = pipeline_start(params)
     precision = model_3.precision_checks(
         pipeline_means(params), raised_precision=raised_precision, started=bool(start.on)
     )
     return [
         *paths,
-        *pooled,
+        *pooled_item_checks(raw, params),
         *start_checks(start, params.item_name),
         *precision,
         _bounds_check(),
