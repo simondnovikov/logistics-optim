@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import sys
 from dataclasses import replace
+from decimal import Decimal
 from typing import Any
 
 import numpy as np
@@ -33,6 +34,9 @@ from .slots import (
     starting_backorders,
 )
 
+# what Model 1 records of raised precision
+REQUESTED = "Raised precision was requested."
+
 
 def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precision: bool = False) -> list[Check]:
     """How this input's result will be computed, as a record: the items' input
@@ -47,14 +51,7 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
     # the raw input's paths are recorded first; a caller holding only the final input has none
     paths = raw.path_checks() if hasattr(raw, "path_checks") else []
     in_decimal, installed, factors, exact = _arithmetic(params, raised_precision)
-    automatic = in_decimal and not raised_precision
-    items = [
-        check
-        for item in params.items
-        for check in _item_precompute(None, _as_model_1(item), raised_precision=in_decimal, decimal_values=in_decimal)
-    ]
-    beyond = beyond_doubles(exact)
-    large = beyond_largest_double(params)
+    beyond, large = beyond_doubles(exact), beyond_largest_double(params)
     causes = [
         *(["a use factor is beyond the range of doubles"] if beyond else []),
         *(
@@ -63,20 +60,40 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             else []
         ),
     ]
-    if automatic:
-        # Model 1 records raised precision as requested; here the input asked for it
-        reason = f"Raised precision is used: {' and '.join(causes)}."
-        items = [
-            replace(check, finding=reason) if check.finding == "Raised precision was requested." else check
-            for check in items
-        ]
+    reason = REQUESTED if raised_precision else f"Raised precision is used: {' and '.join(causes)}."
+    items = [
+        # Model 1 records raised precision as requested, also where the input asked for it
+        replace(check, finding=reason) if check.finding == REQUESTED else check
+        for item in params.items
+        for check in _item_precompute(None, _as_model_1(item), raised_precision=in_decimal, decimal_values=in_decimal)
+    ]
     start = pipeline_start(params)
     params = _from_start(params, start)
-    starts_at = "the stock it starts from" if start.on else "its existing quantity"
     backorders = starting_backorders(params, raised_precision=in_decimal)
     check_slots(params, backorders, installed=installed, factors=factors)
-    starting = log_item_availability(params, backorders, in_decimal=in_decimal, installed=installed, factors=factors)
-    edges = [
+    log_starting = log_item_availability(
+        params, backorders, in_decimal=in_decimal, installed=installed, factors=factors
+    )
+    return [
+        *paths,
+        *items,
+        *start_checks(start),
+        *_starting_stock_checks(params, log_starting, started=bool(start.on)),
+        *_beyond_double_checks(beyond, large, raised_precision=raised_precision),
+        _use_factor_check(params, exact),
+        _arithmetic_check(reason if in_decimal else None),
+    ]
+
+
+def _starting_stock_checks(
+    params: AircraftAvailabilityInput, log_starting: dict[str, Any], *, started: bool
+) -> list[Check]:
+    """A `warning` per item with no availability at the stock it starts from
+    (`log_starting`, the logarithms there), then one per item with no stock to
+    buy. `params` is the input from the start on; `started`, whether some
+    item starts at its pipeline's mean."""
+    starts_at = "the stock it starts from" if started else "its existing quantity"
+    unavailable = [
         Check(
             "precompute",
             item.item_name,
@@ -92,51 +109,52 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "warning",
         )
         for item in params.items
-        if starting.get(item.item_name) == -math.inf
+        if log_starting.get(item.item_name) == -math.inf
     ]
-    edges += [
+    return unavailable + [
         Check(
             "precompute",
             item.item_name,
             f"{item.item_name} has no stock to buy: its max_stock_level is "
-            f"{starts_at if start.on else 'its existing_quantity'}, {item.existing_quantity}.",
-            f"Its component availability stays at {starts_at if start.on else 'its existing quantity'}'s in every step. "
+            f"{starts_at if started else 'its existing_quantity'}, {item.existing_quantity}.",
+            f"Its component availability stays at {starts_at}'s in every step. "
             "Raise max_stock_level to let the list buy it.",
             "warning",
         )
         for item in params.items
         if item.max_stock_level == item.existing_quantity
     ]
+
+
+def _beyond_double_checks(
+    beyond: dict[tuple[str, str], Decimal], large: list[str], *, raised_precision: bool
+) -> list[Check]:
+    """The use factors (`beyond_doubles`) and the numbers of units (`beyond_largest_double`) for which the run is
+    computed at raised precision: a `warning` each, or an `info` check where that was asked for."""
+    findings = []
     if beyond:
-        edges.append(
-            Check(
-                "precompute",
-                "all items",
-                "These use factors are beyond the range of doubles (they would round to 0, a subnormal or "
-                "infinity): "
-                + "; ".join(
-                    f"{name} on {product_variant}: {_text(value)}" for (name, product_variant), value in beyond.items()
-                )
-                + ".",
-                f"The whole run is computed at raised precision ({DECIMAL_DIGITS} digits)"
-                + (", as requested." if raised_precision else ", as if it had been requested."),
-                "warning" if automatic else "info",
+        findings.append(
+            "These use factors are beyond the range of doubles (they would round to 0, a subnormal or "
+            "infinity): "
+            + "; ".join(
+                f"{name} on {product_variant}: {_text(value)}" for (name, product_variant), value in beyond.items()
             )
+            + "."
         )
     if large:
-        edges.append(
-            Check(
-                "precompute",
-                "all items",
-                "These are beyond the largest double (they would overflow): " + "; ".join(large) + ".",
-                f"The whole run is computed at raised precision ({DECIMAL_DIGITS} digits)"
-                + (", as requested." if raised_precision else ", as if it had been requested."),
-                "warning" if automatic else "info",
-            )
-        )
+        findings.append("These are beyond the largest double (they would overflow): " + "; ".join(large) + ".")
+    decision = f"The whole run is computed at raised precision ({DECIMAL_DIGITS} digits)" + (
+        ", as requested." if raised_precision else ", as if it had been requested."
+    )
+    level = "info" if raised_precision else "warning"
+    return [Check("precompute", "all items", finding, decision, level) for finding in findings]
+
+
+def _use_factor_check(params: AircraftAvailabilityInput, exact: dict[tuple[str, str], Decimal]) -> Check:
+    """Which items' backorders follow operating hours, and between which use factors (`exact`)."""
     by_hour = [item.item_name for item in params.items if item.demand_per_operating_hour]
     if not by_hour:
-        use = Check(
+        return Check(
             "precompute",
             "all items",
             "No item's demand rate was given per operating hour.",
@@ -144,36 +162,37 @@ def precompute(raw: object, params: AircraftAvailabilityInput, *, raised_precisi
             "(equation 2.1).",
             "info",
         )
-    else:
-        hourly = [value for (name, _), value in exact.items() if name in by_hour]
-        use = Check(
-            "precompute",
-            "all items",
-            f"The demand rates of {', '.join(by_hour)} are treated as per operating hour: a complete input path gives "
-            "them so.",
-            "Their backorders fall on their installed units in proportion to the hours they operate (use factors, "
-            f"equation 2.3), from {_text(min(hourly))} to {_text(max(hourly))}; every other item's use factor is 1 "
-            "(equation 2.1).",
-            "info",
-        )
-    if in_decimal:
-        arithmetic = Check(
-            "precompute",
-            "all items",
-            "Raised precision was requested." if raised_precision else f"Raised precision is used: {' and '.join(causes)}.",
-            f"The component availabilities, their logarithms, the sort values and the totals are computed in "
-            f"{DECIMAL_DIGITS}-digit arithmetic from the item tables' unrounded values.",
-            "info",
-        )
-    else:
-        arithmetic = Check(
+    hourly = [value for (name, _), value in exact.items() if name in by_hour]
+    return Check(
+        "precompute",
+        "all items",
+        f"The demand rates of {', '.join(by_hour)} are treated as per operating hour: a complete input path gives "
+        "them so.",
+        "Their backorders fall on their installed units in proportion to the hours they operate (use factors, "
+        f"equation 2.3), from {_text(min(hourly))} to {_text(max(hourly))}; every other item's use factor is 1 "
+        "(equation 2.1).",
+        "info",
+    )
+
+
+def _arithmetic_check(raised_because: str | None) -> Check:
+    """The arithmetic of the list: raised precision with its reason, or double precision without one."""
+    if raised_because is None:
+        return Check(
             "precompute",
             "all items",
             "No raised precision was requested.",
             "The component availabilities, sort values and totals are computed in double precision.",
             "info",
         )
-    return [*paths, *items, *start_checks(start), *edges, use, arithmetic]
+    return Check(
+        "precompute",
+        "all items",
+        raised_because,
+        f"The component availabilities, their logarithms, the sort values and the totals are computed in "
+        f"{DECIMAL_DIGITS}-digit arithmetic from the item tables' unrounded values.",
+        "info",
+    )
 
 
 def _never_available(
