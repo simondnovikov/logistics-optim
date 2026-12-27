@@ -259,18 +259,18 @@ wheels = [
 
 [[package]]
 name = "logistics-optim"
-version = "0.34.0"
+version = "0.34.1"
 source = { editable = "." }
 dependencies = [
     { name = "matplotlib" },
     { name = "pandas" },
-    { name = "pandas-stubs" },
     { name = "pydantic" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "openpyxl" },
+    { name = "pandas-stubs" },
     { name = "pytest" },
     { name = "pytest-xdist" },
     { name = "ruff" },
@@ -280,13 +280,13 @@ dev = [
 requires-dist = [
     { name = "matplotlib", specifier = ">=3.11.1" },
     { name = "pandas", specifier = ">=2.2,<3" },
-    { name = "pandas-stubs", specifier = ">=2.2,<3" },
     { name = "pydantic", specifier = ">=2.13.4" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "openpyxl", specifier = ">=3.1.5" },
+    { name = "pandas-stubs", specifier = ">=2.2,<3" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-xdist", specifier = ">=3.9.0" },
     { name = "ruff", specifier = ">=0.16.1" },
