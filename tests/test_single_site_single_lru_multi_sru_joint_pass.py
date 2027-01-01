@@ -90,14 +90,15 @@ def joint_pass(params: SingleSiteSingleLRUMultiSRUInput, ebo: dict[Stock, float]
         stocks.append(best)
 
 
-def boundary_at(points: list[Point], cost: float) -> float:
-    """The southwestern boundary of the points at `cost`; beyond its last vertex, that vertex's backorders."""
-    return float(np.interp(cost, *zip(*lower_hull(points), strict=True)))
+def boundary_at(points: list[Point], costs: list[float]) -> list[float]:
+    """The southwestern boundary of the points at each cost; beyond its last vertex, that vertex's backorders."""
+    return np.interp(costs, *zip(*lower_hull(points), strict=True)).tolist()
 
 
 def missed(vertices: list[Point], points: list[Point]) -> list[Point]:
     """The vertices of every stock's boundary that the boundary of `points` passes above."""
-    return [(cost, ebo) for cost, ebo in vertices if boundary_at(points, cost) > ebo * (1 + TOLERANCE)]
+    boundary = boundary_at(points, [cost for cost, _ in vertices])
+    return [vertex for vertex, above in zip(vertices, boundary, strict=True) if above > vertex[1] * (1 + TOLERANCE)]
 
 
 def random_case(rng: random.Random, approximation: str, *, equal_prices: bool) -> SingleSiteSingleLRUMultiSRUInput:
@@ -129,13 +130,18 @@ def random_case(rng: random.Random, approximation: str, *, equal_prices: bool) -
 
 @dataclass(frozen=True)
 class PassResult:
-    """One case's pass, against the model's table and the boundary of every stock."""
+    """One case's pass, against the model's table and the boundary of every stock. `sequence_replaced` is the model's
+    second stage, every LRU stock within the cap, on the SRU stocks that the pass reaches, `sequence_extended` the same
+    beside the model's own table."""
 
     outside_sequence: set[Stock]
     largest_drop: float
     undominated: bool
     missed_vertices_found: int
     misses_a_vertex: bool
+    added_misses_a_vertex: bool
+    sequence_replaced_misses_a_vertex: bool
+    sequence_extended_misses_a_vertex: bool
 
 
 @dataclass(frozen=True)
@@ -147,24 +153,30 @@ class CaseResult:
 
 def compared(params: SingleSiteSingleLRUMultiSRUInput) -> CaseResult:
     ebo = every_stock(params)
-    within = [(cost, y) for stock, y in ebo.items() if (cost := cost_of(params, stock)) <= params.cost_cap]
-    vertices = lower_hull(within)
+    within = {stock: (cost, y) for stock, y in ebo.items() if (cost := cost_of(params, stock)) <= params.cost_cap}
+    vertices = lower_hull(list(within.values()))
     table = analytic_efficient_curve(params)
     rows = list(zip(table["cumulative_cost"], table["expected_backorders"], strict=True))
     sequence = {stock_of(row, params) for _, row in sru_solutions(params).iterrows()}
     missed_by_table = missed(vertices, rows)
 
     def result(stocks: list[Stock]) -> PassResult:
-        points = [(cost_of(params, stock), ebo[stock]) for stock in stocks]
+        points = [within[stock] for stock in stocks]
+        reached = {stock[1:] for stock in stocks}
+        replaced = [point for stock, point in within.items() if stock[1:] in reached]
+        boundary = boundary_at(rows, [cost for cost, _ in points])
         return PassResult(
-            outside_sequence={stock[1:] for stock in stocks} - sequence,
-            largest_drop=max(1 - y / boundary_at(rows, cost) for cost, y in points),
+            outside_sequence=reached - sequence,
+            largest_drop=max(1 - y / above for (_, y), above in zip(points, boundary, strict=True)),
             undominated=any(
                 all(row_cost > cost or row_ebo > y * (1 + TOLERANCE) for row_cost, row_ebo in rows)
                 for cost, y in points
             ),
             missed_vertices_found=len(missed_by_table) - len(missed(missed_by_table, points)),
             misses_a_vertex=bool(missed(vertices, points)),
+            added_misses_a_vertex=bool(missed(vertices, rows + points)),
+            sequence_replaced_misses_a_vertex=bool(missed(vertices, replaced)),
+            sequence_extended_misses_a_vertex=bool(missed(vertices, rows + replaced)),
         )
 
     stop, skip = (result(joint_pass(params, ebo, skip=ending)) for ending in (False, True))
@@ -190,6 +202,9 @@ class Counts:
     missed_vertices_found: int
     missed_vertices: int
     pass_misses: int
+    added_misses: int
+    sequence_replaced_misses: int
+    sequence_extended_misses: int
 
 
 def counted(approximation: str, prices: str, ending: str) -> Counts:
@@ -206,19 +221,22 @@ def counted(approximation: str, prices: str, ending: str) -> Counts:
         missed_vertices_found=sum(p.missed_vertices_found for p in passes),
         missed_vertices=sum(case.vertices_missed for case in cases),
         pass_misses=sum(p.misses_a_vertex for p in passes),
+        added_misses=sum(p.added_misses_a_vertex for p in passes),
+        sequence_replaced_misses=sum(p.sequence_replaced_misses_a_vertex for p in passes),
+        sequence_extended_misses=sum(p.sequence_extended_misses_a_vertex for p in passes),
     )
 
 
 # in the order of `Counts`
 COUNTS = {
-    ("metric", "equal", "stop"): Counts(0, 0, 0, None, None, 0, 0, 0, 195),
-    ("metric", "equal", "skip"): Counts(0, 0, 0, None, None, 0, 0, 0, 174),
-    ("metric", "unequal", "stop"): Counts(84, 7, 6, 0.8, 39.6, 7, 6, 101, 228),
-    ("metric", "unequal", "skip"): Counts(84, 68, 49, 4.7, 42.4, 57, 40, 101, 200),
-    ("vari-metric", "equal", "stop"): Counts(30, 16, 15, 4.4, 16.7, 15, 17, 48, 186),
-    ("vari-metric", "equal", "skip"): Counts(30, 23, 22, 3.1, 16.7, 22, 23, 48, 168),
-    ("vari-metric", "unequal", "stop"): Counts(102, 26, 26, 4.1, 68.9, 26, 37, 137, 219),
-    ("vari-metric", "unequal", "skip"): Counts(102, 85, 68, 5.2, 68.9, 77, 70, 137, 191),
+    ("metric", "equal", "stop"): Counts(0, 0, 0, None, None, 0, 0, 0, 195, 0, 72, 0),
+    ("metric", "equal", "skip"): Counts(0, 0, 0, None, None, 0, 0, 0, 174, 0, 29, 0),
+    ("metric", "unequal", "stop"): Counts(84, 7, 6, 0.8, 39.6, 7, 6, 101, 228, 81, 131, 80),
+    ("metric", "unequal", "skip"): Counts(84, 68, 49, 4.7, 42.4, 57, 40, 101, 200, 56, 77, 55),
+    ("vari-metric", "equal", "stop"): Counts(30, 16, 15, 4.4, 16.7, 15, 17, 48, 186, 19, 69, 14),
+    ("vari-metric", "equal", "skip"): Counts(30, 23, 22, 3.1, 16.7, 22, 23, 48, 168, 14, 24, 9),
+    ("vari-metric", "unequal", "stop"): Counts(102, 26, 26, 4.1, 68.9, 26, 37, 137, 219, 85, 110, 79),
+    ("vari-metric", "unequal", "skip"): Counts(102, 85, 68, 5.2, 68.9, 77, 70, 137, 191, 58, 58, 52),
 }
 
 
@@ -303,17 +321,17 @@ def test_the_readme_has_these_counts():
     readme = (files("logistics_optim.models.single_site_single_lru_multi_sru") / "README.md").read_text()
 
     for (approximation, prices, ending), counts in COUNTS.items():
+        setting = [f"`{approximation}`, {prices}", ending]
         drops = "—" if counts.median_drop is None else f"{counts.median_drop}%, {counts.largest_drop}%"
-        cells = [
-            f"`{approximation}`, {prices}",
-            ending,
+        found = f"{counts.missed_vertices_found} of {counts.missed_vertices}"
+        gains = [counts.outside_sequence, counts.below_boundary, drops, counts.undominated, found]
+        misses = [
             counts.table_misses,
-            counts.outside_sequence,
-            counts.below_boundary,
-            drops,
-            counts.undominated,
-            f"{counts.missed_vertices_found} of {counts.missed_vertices}",
             counts.pass_misses,
+            counts.added_misses,
+            counts.sequence_replaced_misses,
+            counts.sequence_extended_misses,
         ]
-        assert f"| {' | '.join(map(str, cells))} |\n" in readme
+        for cells in (gains, misses):
+            assert f"| {' | '.join(map(str, setting + cells))} |\n" in readme
     assert f"{CASES} random cases" in readme
