@@ -134,10 +134,61 @@ stock. It can miss efficient solutions in two ways:
   for a budget is often not one of them. Most misses found by enumerating
   every stock of small cases are of this kind.
 - Under VARI-METRIC, the best SRU stock can depend on the LRU stock, which
-  the source assumes it does not. Under METRIC that assumption holds.
+  the source assumes it does not. Under METRIC that assumption holds: the
+  best SRU stock for a given SRU cost is the same whatever the LRU stock.
 
 A point the curve marks efficient can then lie above the boundary of all
 solutions. The tests keep one such case.
+
+The tests also compare the curve with another heuristic, a single greedy
+pass, which is not part of the package: from no stock, it buys one spare at a
+time, of the LRU or of an SRU, each time the one that lowers the LRU's
+expected backorders most per unit of cost given the stocks so far. Near the
+cost cap it has two endings. With *stop* it ends when the spare it chooses
+would cross the cap, as the SRU sequence here does. With *skip* it goes on
+with the best spare that the cap still pays for. Both heuristics are held to
+every stock within the cap. Each row is of 300 random cases:
+
+| Distribution, SRU prices | Ending | Curve misses a vertex | Pass leaves the SRU sequence | Pass below the curve | Median, largest drop | Pass undominated | Missed vertices that the pass finds | Pass misses a vertex |
+|---|---|---|---|---|---|---|---|---|
+| `metric`, equal | stop | 0 | 0 | 0 | — | 0 | 0 of 0 | 195 |
+| `metric`, equal | skip | 0 | 0 | 0 | — | 0 | 0 of 0 | 174 |
+| `metric`, unequal | stop | 84 | 7 | 6 | 0.8%, 39.6% | 7 | 6 of 101 | 228 |
+| `metric`, unequal | skip | 84 | 68 | 49 | 4.7%, 42.4% | 57 | 40 of 101 | 200 |
+| `vari-metric`, equal | stop | 30 | 16 | 15 | 4.4%, 16.7% | 15 | 17 of 48 | 186 |
+| `vari-metric`, equal | skip | 30 | 23 | 22 | 3.1%, 16.7% | 22 | 23 of 48 | 168 |
+| `vari-metric`, unequal | stop | 102 | 26 | 26 | 4.1%, 68.9% | 26 | 37 of 137 | 219 |
+| `vari-metric`, unequal | skip | 102 | 85 | 68 | 5.2%, 68.9% | 77 | 70 of 137 | 191 |
+
+- A vertex is one of the boundary of every stock within the cap. The curve
+  or the pass misses it when its own boundary lies above it there.
+- The pass leaves the SRU sequence when it reaches an SRU stock that is not
+  in `sru_solutions`.
+- It is below the curve when one of its solutions has fewer expected
+  backorders than the curve's boundary at the same cost, which is level past
+  the curve's last efficient point. The drop is relative to that boundary,
+  the largest of each case.
+- It is undominated when no row of `analytic_efficient_curve` has as few
+  expected backorders as one of its solutions for as little cost.
+- All but the drops and the vertices are numbers of cases. A relative
+  difference of up to a billionth counts as none.
+- The cases have 2 or 3 SRUs, with prices of 1 to 4, demand rates of 0.1 to 1
+  and repair times of 0.5 to 4. The LRU's price is 2 to 6 and its own repair
+  time 0 to 2, and the cap is 8 to 24. Other ranges give other counts.
+
+So the pass finds solutions that the curve lacks, but by itself it misses a
+vertex in more cases than the curve does, in every row. With unequal SRU
+prices it is below the curve in far more cases when it spends what is left
+under the cap (*skip*).
+
+Under METRIC with equal SRU prices the pass buys the SRUs in the order of
+`sru_solutions`, in every case. With unequal prices it need not: the best SRU
+stock for a given SRU cost does not depend on the LRU stock, but the ranking
+of the next spares per unit of cost can. The LRU's expected backorders fall
+less than in proportion to the SRUs', so one dear spare that lowers the SRUs'
+backorders a lot can rank first for the SRUs alone and behind a cheaper spare
+once LRUs are in stock. The tests keep one such case, in which the cap plays
+no part.
 
 ### `max_sru_stock(params)`
 
